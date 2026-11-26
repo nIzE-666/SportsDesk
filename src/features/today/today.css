@@ -42,22 +42,6 @@
   font-weight: var(--weight-bold);
 }
 
-.today-block.catchup-panel .section-heading {
-  margin-bottom: var(--space-12);
-}
-
-/* The broadcast design styles every .section-heading h2 as a page title; a block heading stays small. */
-.app-root .today-block.catchup-panel .section-heading h2 {
-  margin: 0;
-  font-size: var(--text-16);
-  letter-spacing: 0;
-}
-
-.today-block.catchup-panel .section-heading h2 svg {
-  width: 16px;
-  height: 16px;
-}
-
 .today-events {
   display: grid;
   gap: var(--space-4);
@@ -115,6 +99,7 @@
   line-height: var(--line-body);
   white-space: normal;
   text-align: left;
+  overflow-wrap: anywhere;
 }
 
 .today-event-title.ui-button:hover:not(:disabled) {
@@ -123,7 +108,7 @@
   color: var(--color-accent);
 }
 
-.today-event .ui-button {
+.today-event > .ui-button {
   white-space: nowrap;
 }
 
@@ -187,15 +172,14 @@
 
 .today-team-name {
   grid-area: name;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
   font-size: var(--text-13);
   font-weight: var(--weight-semibold);
 }
 
 .today-team-place {
   grid-area: place;
+  align-self: start;
   color: var(--color-accent);
   font-size: var(--text-12);
   font-variant-numeric: tabular-nums;
@@ -203,9 +187,7 @@
 
 .today-team-line {
   grid-area: last;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
   font-size: var(--text-12);
 }
 

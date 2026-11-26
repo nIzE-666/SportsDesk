@@ -138,7 +138,7 @@
   --showcase-font-28: 28px;
   --showcase-font-30: 30px;
   --showcase-font-40: 40px;
-  --showcase-font-hero: clamp(44px, 5cqw, 68px);
+  --showcase-font-hero: clamp(var(--showcase-font-30), 4.2cqw, 3rem);
 
   /* Font. */
   --font-family: 'Manrope Variable', 'Segoe UI', sans-serif;

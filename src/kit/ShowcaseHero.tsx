@@ -87,7 +87,8 @@ export function ShowcaseHero({
             title
           ) : (
             <>
-              {home.name.trim()} <span className="ui-showcase-hero__dash">—</span>{' '}
+              {home.name.trim()} <span className="ui-showcase-hero__dash">—</span>
+              {'\u00a0'}
               {away.name.trim()}
             </>
           )}

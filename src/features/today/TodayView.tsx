@@ -479,7 +479,7 @@ function TodayOverview({
   const layout = useHomeLayout('classic', 'today');
   const [editing, setEditing] = useState(false);
   const blocks: Record<HomeWidgetId, ReactNode> = {
-    catchup: <CatchUpPanel headingCount block />,
+    catchup: <CatchUpPanel block />,
     live: (
       <LiveNowBlock matches={liveMatches} pitchMatches={pitchMatches} onOpenMatch={onOpenMatch} />
     ),

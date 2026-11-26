@@ -81,6 +81,12 @@
 .mini-list .ui-match-row--compact .ui-match-row__team {
   gap: 6px;
 }
+
+.mini-list .ui-match-row__team-name {
+  overflow: visible;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
 .mini-list .ui-match-row--compact .ui-match-row__meta {
   width: var(--match-row-meta);
   justify-self: end;
@@ -94,18 +100,34 @@
 }
 @media (max-width: 480px) {
   .mini-list .ui-match-row--compact {
-    --match-row-when: 76px;
     --match-row-score: 44px;
-    grid-template-columns: var(--match-row-when) minmax(0, 1fr) var(--match-row-score) minmax(
-        0,
-        1fr
-      );
+    grid-template-columns: minmax(0, 1fr) var(--match-row-score) minmax(0, 1fr);
+  }
+  .mini-list .ui-match-row--compact .ui-match-row__when {
+    grid-column: 1 / 3;
+    grid-row: 1;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--space-4) var(--space-8);
+  }
+  .mini-list .ui-match-row__team--home {
+    grid-area: 2 / 1;
+  }
+  .mini-list .ui-match-row__score {
+    grid-area: 2 / 2;
+  }
+  .mini-list .ui-match-row__team--away {
+    grid-area: 2 / 3;
   }
   .mini-list .ui-match-row--compact .ui-match-row__meta {
-    grid-column: 1 / -1;
-    grid-row: 2;
-    width: auto;
-    justify-self: start;
+    grid-area: 1 / 3;
+    width: 100%;
+  }
+  .mini-list .ui-match-row--compact .ui-match-row__competition {
+    overflow: visible;
+    overflow-wrap: anywhere;
+    white-space: normal;
   }
 }
 .mini-list::-webkit-scrollbar {

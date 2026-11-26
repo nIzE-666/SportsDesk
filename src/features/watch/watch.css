@@ -540,7 +540,7 @@ main.shell-content:has(.watch-root) {
   z-index: var(--layer-sticky);
 }
 
-.hide-controls .watch-player-controls,
+.hide-controls .watch-player-controls:not(:focus-within),
 .hide-controls .watch-player-title {
   opacity: 0;
   transform: translateY(var(--space-8));

@@ -70,12 +70,12 @@ const catchUp = {
   ],
 };
 
-async function openToday(page: Page) {
+async function openToday(page: Page, summary = catchUp) {
   await page.setViewportSize({ width: 1100, height: 720 });
   const errors = await setupVisualFixture(page, 'dark', true);
   await page.route('**/bridge/command', async (route) => {
     const body = route.request().postDataJSON();
-    if (body.command === 'catchup_summary') return route.fulfill({ json: catchUp });
+    if (body.command === 'catchup_summary') return route.fulfill({ json: summary });
     if (body.command === 'catchup_dismiss') return route.fulfill({ json: {} });
     return route.fallback();
   });
@@ -183,5 +183,34 @@ test('four content blocks, mode tabs, a club tile and the live source choice', a
   );
 
   expect(sportScoreRequests).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
+test('a long catch-up list leaves room for the schedule and expands from the keyboard', async ({
+  page,
+}) => {
+  const items = Array.from({ length: 16 }, (_, index) => ({
+    ...catchUp.items[0]!,
+    id: `result-${index}`,
+  }));
+  const errors = await openToday(page, { ...catchUp, items });
+  const panel = page.getByRole('region', { name: 'Пока вас не было' });
+  const rows = panel.getByRole('listitem');
+  const toggle = panel.getByRole('button', { name: 'Показать все', exact: true });
+  await expect(rows).toHaveCount(3);
+  await expect(page.getByRole('heading', { name: 'Ближайшее' })).toBeInViewport();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+
+  await toggle.focus();
+  await page.keyboard.press('Enter');
+  const collapse = panel.getByRole('button', { name: 'Свернуть список', exact: true });
+  await expect(collapse).toBeFocused();
+  await expect(collapse).toHaveAttribute('aria-expanded', 'true');
+  await expect(rows).toHaveCount(16);
+  await page.keyboard.press('Enter');
+  await expect(toggle).toBeFocused();
+  await expect(rows).toHaveCount(3);
+  await panel.getByRole('button', { name: 'Скрыть', exact: true }).click();
+  await expect(panel).toHaveCount(0);
   expect(errors).toEqual([]);
 });

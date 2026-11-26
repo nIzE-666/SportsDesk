@@ -511,23 +511,23 @@ export function PlayerPane({ channel, onOpenSite, onOpenSitePage }: PlayerPanePr
     };
   }, [playing, bumpControls]);
 
-  // Player shortcuts leave dialogs and interactive controls in charge of their own keys.
+  // Letter shortcuts work after selecting a channel. Space still activates focused controls.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      const target = e.target instanceof Element ? e.target : null;
       if (
         e.defaultPrevented ||
+        e.isComposing ||
         e.ctrlKey ||
         e.altKey ||
         e.metaKey ||
         document.querySelector('[aria-modal="true"]') ||
-        (e.target instanceof Element &&
-          e.target.closest(
-            'input, textarea, select, button, a[href], [contenteditable], [role="button"]',
-          ))
+        target?.closest('input, textarea, select, [contenteditable]')
       ) {
         return;
       }
       if (e.key === ' ' || e.code === 'Space') {
+        if (target?.closest('button, a[href], [role="button"]')) return;
         e.preventDefault();
         togglePlay();
         bumpControls();

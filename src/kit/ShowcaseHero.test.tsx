@@ -94,7 +94,9 @@ describe('ShowcaseHero', () => {
 
   it('uses the team names with the accent dash when the title is omitted', async () => {
     await app.render(<ShowcaseHero home={HOME} away={AWAY} />);
-    expect(app.host.querySelector('.ui-showcase-hero__title')?.textContent).toBe('Арсенал — Челси');
+    expect(app.host.querySelector('.ui-showcase-hero__title')?.textContent).toBe(
+      'Арсенал —\u00a0Челси',
+    );
     expect(app.host.querySelector('.ui-showcase-hero__dash')?.textContent).toBe('—');
   });
 });

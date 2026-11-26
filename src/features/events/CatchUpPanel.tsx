@@ -1,11 +1,12 @@
-import { useEffect, useState } from 'react';
-import { History } from 'lucide-react';
+import { useEffect, useId, useState } from 'react';
+import { ChevronDown, History } from 'lucide-react';
 import { isTauriRuntime, rpc } from '../../lib/bridge';
 import { Badge, Button, Panel } from '../../kit';
 import { formatHumanDateTime } from '../../lib/humanDate';
 import { getUserTimezone } from '../football/storage';
 import type { SportsEvent } from './EventCenter';
 import { spoilerSafeBody, useSpoilerSet } from '../spoilers/spoilerStore';
+import './catchup.css';
 
 export interface CatchUpSummary {
   from: number;
@@ -54,17 +55,15 @@ export function parseCatchUpSummary(value: unknown): CatchUpSummary | null {
 }
 
 const when = (ms: number) => formatHumanDateTime(ms, getUserTimezone());
+const PREVIEW_SIZE = 3;
 
 export function CatchUpPanel({
   refreshKey = 0,
   onOpen,
-  headingCount = false,
   block = false,
 }: {
   refreshKey?: number;
   onOpen?: (event: SportsEvent) => void;
-  /** Показывает число пропущенных результатов в заголовке экрана «Сегодня». */
-  headingCount?: boolean;
   /** Помечает панель блоком «Сегодня» для настройки порядка. */
   block?: boolean;
 }) {
@@ -72,6 +71,8 @@ export function CatchUpPanel({
     [tick, setTick] = useState(0),
     [error, setError] = useState(''),
     [busy, setBusy] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const listId = useId();
   useEffect(() => {
     let active = true;
     void rpc<unknown>('catchup_summary')
@@ -104,6 +105,8 @@ export function CatchUpPanel({
   const spoilers = useSpoilerSet();
   if (!summary || (!summary.items.length && !summary.footballIncomplete && !summary.f1Incomplete))
     return null;
+  const hasPreview = block && summary.items.length > PREVIEW_SIZE;
+  const items = hasPreview && !expanded ? summary.items.slice(0, PREVIEW_SIZE) : summary.items;
   const dismiss = async () => {
     if (busy) return;
     setBusy(true);
@@ -111,6 +114,7 @@ export function CatchUpPanel({
     try {
       await rpc('catchup_dismiss');
       setSummary(null);
+      setExpanded(false);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Не удалось скрыть сводку.');
     } finally {
@@ -123,18 +127,34 @@ export function CatchUpPanel({
       data-block={block ? 'catchup' : undefined}
       aria-label="Пока вас не было"
     >
-      <div className="section-heading">
-        <h2>
-          <History size={20} /> Пока вас не было
-          {headingCount ? ` · ${summary.items.length}` : ''}
-        </h2>
-        <Button small variant="quiet" disabled={busy} onClick={() => void dismiss()}>
-          Скрыть
-        </Button>
+      <div className="catchup-heading">
+        <div>
+          <h2>
+            <History size={16} aria-hidden="true" /> Пока вас не было
+            {block ? ` · ${summary.items.length}` : ''}
+          </h2>
+          <p className="catchup-period muted small">
+            {when(summary.from)} — {when(summary.to)}
+          </p>
+        </div>
+        <div className="catchup-actions">
+          {hasPreview && (
+            <Button
+              small
+              variant="quiet"
+              aria-expanded={expanded}
+              aria-controls={listId}
+              icon={<ChevronDown size={14} aria-hidden="true" />}
+              onClick={() => setExpanded((value) => !value)}
+            >
+              {expanded ? 'Свернуть список' : 'Показать все'}
+            </Button>
+          )}
+          <Button small variant="quiet" disabled={busy} onClick={() => void dismiss()}>
+            Скрыть
+          </Button>
+        </div>
       </div>
-      <p className="muted small">
-        {when(summary.from)} — {when(summary.to)}
-      </p>
       {summary.truncated && <p className="muted small">Показаны последние 72 часа.</p>}
       {summary.footballIncomplete && (
         <p className="muted small">Футбол: неполные данные, догрузим при следующей проверке.</p>
@@ -142,14 +162,20 @@ export function CatchUpPanel({
       {summary.f1Incomplete && (
         <p className="muted small">Формула 1: итоги некоторых сессий ещё недоступны.</p>
       )}
-      {error && <p className="muted small">{error}</p>}
-      {summary.items.length > 0 && (
-        <ul className="catchup-list">
-          {summary.items.map((e) => (
+      {error && (
+        <p role="alert" className="muted small">
+          {error}
+        </p>
+      )}
+      {items.length > 0 && (
+        <ul id={listId} className="catchup-list">
+          {items.map((e) => (
             <li key={e.id}>
-              <Badge>{e.sport === 'f1' ? 'Формула 1' : 'Футбол'}</Badge>{' '}
-              <time dateTime={new Date(e.occurredAt).toISOString()}>{when(e.occurredAt)}</time>
-              <div>
+              <div className="catchup-event-meta">
+                <Badge>{e.sport === 'f1' ? 'Формула 1' : 'Футбол'}</Badge>
+                <time dateTime={new Date(e.occurredAt).toISOString()}>{when(e.occurredAt)}</time>
+              </div>
+              <div className="catchup-event-text">
                 <b>{e.title}</b> · {spoilerSafeBody(spoilers, e)}
               </div>
               {onOpen && (e.matchId || (e.season && e.round)) && (

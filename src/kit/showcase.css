@@ -435,7 +435,7 @@
   align-items: flex-start;
   gap: 12px;
   max-width: 58%;
-  padding: 30px 0 52px 40px;
+  padding: var(--space-32) 0 var(--space-48) clamp(var(--space-16), 3cqw, 40px);
 }
 
 .showcase .ui-showcase-hero__kicker {
@@ -484,8 +484,10 @@
 .showcase .ui-showcase-hero__title {
   margin: 2px 0 0;
   color: var(--showcase-text);
-  font: italic 800 var(--showcase-font-hero) / 0.98 var(--showcase-font-display);
+  font: italic 700 var(--showcase-font-hero) / 1.1 var(--showcase-font-display);
   letter-spacing: -0.015em;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
   text-shadow: var(--showcase-title-shadow);
 }
 
@@ -520,8 +522,9 @@
 
 .showcase .ui-showcase-hero__row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 20px;
+  gap: var(--space-12) var(--space-16);
   margin-top: 10px;
 }
 
@@ -531,8 +534,9 @@
 
 .showcase .ui-showcase-hero__actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 20px;
+  gap: var(--space-8) var(--space-12);
 }
 
 @container (max-width: 1240px) {
