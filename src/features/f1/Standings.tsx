@@ -1,7 +1,7 @@
 import { ChevronDown, Star } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useViewState } from '../../lib/useViewState';
-import { Badge, IconButton, Panel, PanelHeader, Tabs } from '../../kit';
+import { Badge, Button, IconButton, Panel, PanelHeader, Tabs } from '../../kit';
 import { useApiResource } from './api';
 import { parseConstructorStandings, parseDriverStandings } from './parsing';
 import { useSeason } from './SeasonContext';
@@ -34,20 +34,55 @@ function FavoriteToggle({
   );
 }
 
+function parseRank(value: string | null | undefined): number {
+  if (!value || !value.trim()) return 999;
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? n : 999;
+}
+
 function DriverRow({ s }: { s: JolpicaDriverStanding }) {
   const [open, setOpen] = useState(false);
   const [favs, toggleFav] = useFavoriteDrivers();
   const fav = favs.includes(s.Driver.driverId);
+  const fullName = `${s.Driver.givenName} ${s.Driver.familyName}`;
   return (
     <>
       <tr
         className={`f1-clickable${fav ? ' ui-table__favorite' : ''}`}
         onClick={() => setOpen((v) => !v)}
       >
-        <td className="f1-col-toggle">{open ? <ChevronDown size={14} /> : null}</td>
+        <td className="f1-col-toggle">
+          <IconButton
+            small
+            aria-expanded={open}
+            aria-label={`${open ? 'Скрыть' : 'Показать'} подробности: ${fullName}`}
+            icon={
+              <ChevronDown
+                size={14}
+                className={open ? 'f1-chevron is-open' : 'f1-chevron'}
+                aria-hidden="true"
+              />
+            }
+            onClick={(e) => {
+              e.stopPropagation();
+              setOpen((v) => !v);
+            }}
+          />
+        </td>
         <td className="f1-cell-position">{s.position ?? '—'}</td>
         <td>
-          <DriverName givenName={s.Driver.givenName} familyName={s.Driver.familyName} />
+          <Button
+            variant="quiet"
+            small
+            className="f1-row-trigger"
+            aria-expanded={open}
+            onClick={(e) => {
+              e.stopPropagation();
+              setOpen((v) => !v);
+            }}
+          >
+            <DriverName givenName={s.Driver.givenName} familyName={s.Driver.familyName} />
+          </Button>
         </td>
         <td>
           {(s.Constructors ?? []).map((c) => (
@@ -107,13 +142,41 @@ function ConstructorRow({ s }: { s: JolpicaConstructorStanding }) {
         className={`f1-clickable${fav ? ' ui-table__favorite' : ''}`}
         onClick={() => setOpen((v) => !v)}
       >
-        <td className="f1-col-toggle">{open ? <ChevronDown size={14} /> : null}</td>
+        <td className="f1-col-toggle">
+          <IconButton
+            small
+            aria-expanded={open}
+            aria-label={`${open ? 'Скрыть' : 'Показать'} подробности: ${s.Constructor.name}`}
+            icon={
+              <ChevronDown
+                size={14}
+                className={open ? 'f1-chevron is-open' : 'f1-chevron'}
+                aria-hidden="true"
+              />
+            }
+            onClick={(e) => {
+              e.stopPropagation();
+              setOpen((v) => !v);
+            }}
+          />
+        </td>
         <td className="f1-cell-position">{s.position ?? '—'}</td>
         <td>
-          <span className="f1-team-inline">
-            <TeamDot color={teamColor(s.Constructor.constructorId)} />
-            <b className="f1-strong">{s.Constructor.name}</b>
-          </span>
+          <Button
+            variant="quiet"
+            small
+            className="f1-row-trigger"
+            aria-expanded={open}
+            onClick={(e) => {
+              e.stopPropagation();
+              setOpen((v) => !v);
+            }}
+          >
+            <span className="f1-team-inline">
+              <TeamDot color={teamColor(s.Constructor.constructorId)} />
+              <b className="f1-strong">{s.Constructor.name}</b>
+            </span>
+          </Button>
         </td>
         <td className="f1-cell-points">{s.points ?? '—'}</td>
         <td className="f1-cell-num">{s.wins ?? '—'}</td>
@@ -178,7 +241,7 @@ export function Standings() {
         const fa = favDrivers.includes(a.Driver.driverId) ? 0 : 1;
         const fb = favDrivers.includes(b.Driver.driverId) ? 0 : 1;
         if (fa !== fb) return fa - fb;
-        return Number(a.position ?? 999) - Number(b.position ?? 999);
+        return parseRank(a.position) - parseRank(b.position);
       }),
     [drivers, favDrivers],
   );
@@ -189,7 +252,7 @@ export function Standings() {
         const fa = favTeams.includes(a.Constructor.constructorId) ? 0 : 1;
         const fb = favTeams.includes(b.Constructor.constructorId) ? 0 : 1;
         if (fa !== fb) return fa - fb;
-        return Number(a.position ?? 999) - Number(b.position ?? 999);
+        return parseRank(a.position) - parseRank(b.position);
       }),
     [teams, favTeams],
   );
@@ -201,7 +264,7 @@ export function Standings() {
     <Panel className="f1-standings" aria-label="Зачёты сезона">
       <PanelHeader
         title="Зачёты сезона"
-        action={d.data?.round ? <Badge>После раунда {d.data.round}</Badge> : undefined}
+        action={active.data?.round ? <Badge>После этапа {active.data.round}</Badge> : undefined}
       />
       <Tabs
         ariaLabel="Зачёты сезона"
@@ -230,7 +293,7 @@ export function Standings() {
                   <th></th>
                   <th className="ui-table__num">Поз.</th>
                   <th>Пилот</th>
-                  <th>Команда(ы) в сезоне</th>
+                  <th>Команда</th>
                   <th className="ui-table__num">Очки</th>
                   <th className="ui-table__num">Победы</th>
                   <th></th>

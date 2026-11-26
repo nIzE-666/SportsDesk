@@ -10,7 +10,9 @@ import { useApiResource } from './api';
 import { RetryButton, SourceBar, State, tyreClass, type F1Style } from './shared';
 import { Badge, Panel, PanelHeader } from '../../kit';
 import { openF1Color } from './teamColors';
-import { formatDate, parseUtc } from './time';
+import { getTimeZone } from './time';
+import { countryLabel } from './calendarModel';
+import { formatHumanDate } from '../../lib/humanDate';
 import { parseOpenF1Drivers, parseOpenF1Laps, parseOpenF1Pits, parseOpenF1Stints } from './openf1';
 import type { AnalysisSelection } from './useAnalysisSelection';
 import type { OpenF1Driver } from './types';
@@ -76,16 +78,23 @@ export function Session({
   const driverList = useMemo(() => drivers.data ?? [], [drivers.data]);
 
   useEffect(() => {
-    if (driverNumber !== null) return;
+    if (driverList.length === 0) return;
+    if (driverNumber !== null && driverList.some((d) => d.driver_number === driverNumber)) return;
     const first = driverList[0];
     if (first) setDriverNumber(first.driver_number);
-  }, [driverList, driverNumber]);
+  }, [driverList, driverNumber, setDriverNumber]);
 
-  const driverParam = driverNumber !== null ? `&driver_number=${driverNumber}` : '';
+  const effectiveDriverNumber =
+    driverNumber !== null &&
+    (driverList.length === 0 || driverList.some((d) => d.driver_number === driverNumber))
+      ? driverNumber
+      : (driverList[0]?.driver_number ?? null);
+  const driverParam =
+    effectiveDriverNumber !== null ? `&driver_number=${effectiveDriverNumber}` : '';
 
   const laps = useApiResource(
-    `openf1-laps-${sessionKey ?? 'none'}-${driverNumber ?? 'none'}`,
-    sessionKey !== null && driverNumber !== null
+    `openf1-laps-${sessionKey ?? 'none'}-${effectiveDriverNumber ?? 'none'}`,
+    sessionKey !== null && effectiveDriverNumber !== null
       ? `laps?session_key=${sessionKey}${driverParam}`
       : null,
     parseOpenF1Laps,
@@ -93,8 +102,8 @@ export function Session({
   );
 
   const stints = useApiResource(
-    `openf1-stints-${sessionKey ?? 'none'}-${driverNumber ?? 'none'}`,
-    sessionKey !== null && driverNumber !== null
+    `openf1-stints-${sessionKey ?? 'none'}-${effectiveDriverNumber ?? 'none'}`,
+    sessionKey !== null && effectiveDriverNumber !== null
       ? `stints?session_key=${sessionKey}${driverParam}`
       : null,
     parseOpenF1Stints,
@@ -102,8 +111,8 @@ export function Session({
   );
 
   const pits = useApiResource(
-    `openf1-pits-${sessionKey ?? 'none'}-${driverNumber ?? 'none'}`,
-    sessionKey !== null && driverNumber !== null
+    `openf1-pits-${sessionKey ?? 'none'}-${effectiveDriverNumber ?? 'none'}`,
+    sessionKey !== null && effectiveDriverNumber !== null
       ? `pit?session_key=${sessionKey}${driverParam}`
       : null,
     parseOpenF1Pits,
@@ -111,8 +120,8 @@ export function Session({
   );
 
   const selectedDriver = useMemo(
-    () => driverList.find((d) => d.driver_number === driverNumber) ?? null,
-    [driverList, driverNumber],
+    () => driverList.find((d) => d.driver_number === effectiveDriverNumber) ?? null,
+    [driverList, effectiveDriverNumber],
   );
 
   const lapRows = useMemo(() => laps.data ?? [], [laps.data]);
@@ -219,11 +228,11 @@ export function Session({
               <Badge>{selectedMeeting.circuit_short_name}</Badge>
             ) : null}
             {selectedMeeting.country_name ? (
-              <span className="f1-muted">{selectedMeeting.country_name}</span>
+              <span className="f1-muted">{countryLabel(selectedMeeting.country_name)}</span>
             ) : null}
             {selectedMeeting.date_end ? (
               <span className="f1-muted">
-                Завершено: {formatDate(parseUtc(selectedMeeting.date_end.slice(0, 10)))}
+                Завершено: {formatHumanDate(selectedMeeting.date_end.slice(0, 10), getTimeZone())}
               </span>
             ) : null}
             {!isMeetingCompleted(selectedMeeting, Date.now()) ? (
@@ -361,12 +370,12 @@ export function Session({
                 <table className="ui-table">
                   <thead>
                     <tr>
-                      <th>Круг</th>
-                      <th>Время</th>
-                      <th>S1</th>
-                      <th>S2</th>
-                      <th>S3</th>
-                      <th>Скорость (км/ч)</th>
+                      <th className="ui-table__num">Круг</th>
+                      <th className="ui-table__num">Время</th>
+                      <th className="ui-table__num">S1</th>
+                      <th className="ui-table__num">S2</th>
+                      <th className="ui-table__num">S3</th>
+                      <th className="ui-table__num">Скорость (км/ч)</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -482,8 +491,8 @@ export function Session({
                 <table className="ui-table">
                   <thead>
                     <tr>
-                      <th>Круг</th>
-                      <th>Длительность</th>
+                      <th className="ui-table__num">Круг</th>
+                      <th className="ui-table__num">Длительность</th>
                     </tr>
                   </thead>
                   <tbody>

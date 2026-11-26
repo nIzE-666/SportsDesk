@@ -44,31 +44,45 @@ fn endpoint(app: &AppHandle) -> String {
 }
 
 #[tauri::command]
-pub fn updater_settings(app: AppHandle) -> Value {
-    json!({"endpoint":endpoint(&app),"version":app.package_info().version.to_string()})
+pub async fn updater_settings(app: AppHandle) -> Result<Value, String> {
+    let version = app.package_info().version.to_string();
+    let ep = tauri::async_runtime::spawn_blocking(move || endpoint(&app))
+        .await
+        .map_err(|_| "Не удалось прочитать настройки обновлений.".to_string())?;
+    Ok(json!({"endpoint":ep,"version":version}))
 }
 
 #[tauri::command]
-pub fn set_update_source(app: AppHandle, source: String) -> Result<Value, String> {
+pub async fn set_update_source(app: AppHandle, source: String) -> Result<Value, String> {
     let endpoint = validate_source(&source)?
         .map(|u| u.to_string())
         .unwrap_or_default();
-    let dir = app
-        .path()
-        .app_local_data_dir()
-        .map_err(|_| "Каталог настроек недоступен.")?;
-    std::fs::create_dir_all(&dir).map_err(|_| "Не удалось сохранить источник обновлений.")?;
-    std::fs::write(
-        dir.join("updater-settings.json"),
-        json!({"endpoint":endpoint}).to_string(),
-    )
-    .map_err(|_| "Не удалось сохранить источник обновлений.")?;
+    let saved = endpoint.clone();
+    tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+        let dir = app
+            .path()
+            .app_local_data_dir()
+            .map_err(|_| "Каталог настроек недоступен.")?;
+        std::fs::create_dir_all(&dir).map_err(|_| "Не удалось сохранить источник обновлений.")?;
+        std::fs::write(
+            dir.join("updater-settings.json"),
+            json!({"endpoint":saved}).to_string(),
+        )
+        .map_err(|_| "Не удалось сохранить источник обновлений.")?;
+        Ok(())
+    })
+    .await
+    .map_err(|_| "Не удалось сохранить источник обновлений.".to_string())??;
     Ok(json!({"ok":true,"endpoint":endpoint}))
 }
 
 #[tauri::command]
 pub async fn check_for_update(webview: Webview) -> Result<Option<Value>, String> {
-    let url = validate_source(&endpoint(webview.app_handle()))?
+    let app = webview.app_handle().clone();
+    let raw_endpoint = tauri::async_runtime::spawn_blocking(move || endpoint(&app))
+        .await
+        .map_err(|_| "Не удалось прочитать источник обновлений.".to_string())?;
+    let url = validate_source(&raw_endpoint)?
         .ok_or("Источник обновлений ещё не подключён.")?;
     let updater = webview
         .updater_builder()

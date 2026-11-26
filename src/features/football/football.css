@@ -273,7 +273,7 @@
   flex-wrap: wrap;
   align-items: flex-end;
   gap: var(--space-16);
-  width: fit-content;
+  width: 100%;
   max-width: 100%;
   padding: var(--space-12) var(--space-16);
 }

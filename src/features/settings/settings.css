@@ -29,6 +29,10 @@
   min-width: 0;
 }
 
+.settings-category .ui-field--inline .ui-field__control {
+  max-width: 360px;
+}
+
 .settings-category-hint {
   margin: 0;
 }
@@ -108,8 +112,13 @@
 .module-switches {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  align-items: start;
   gap: var(--space-12);
   margin-top: var(--space-12);
+}
+
+.module-switches .ui-switch {
+  align-items: flex-start;
 }
 
 .module-group {

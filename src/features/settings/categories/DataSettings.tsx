@@ -1,6 +1,7 @@
 import { lazy, Suspense, useState } from 'react';
 import { Download, Upload } from 'lucide-react';
 import { rpc } from '../../../lib/bridge';
+import { countRu } from '../../../lib/plural';
 import { Badge, Button, Disclosure, Panel, PanelHeader, Skeleton } from '../../../kit';
 import { BackupPanel } from '../BackupPanel';
 import { applyProfile, profileEntries } from '../profileBackup';
@@ -58,7 +59,9 @@ export function DataSettings() {
         a.click();
         URL.revokeObjectURL(url);
       }
-      setProfileMessage(`Профиль сохранён (${entries.length} настроек).`);
+      setProfileMessage(
+        `Профиль сохранён (${countRu(entries.length, ['настройка', 'настройки', 'настроек'])}).`,
+      );
     } catch (e) {
       setProfileMessage(e instanceof Error ? e.message : 'Экспорт не удался.');
     } finally {
@@ -117,7 +120,7 @@ export function DataSettings() {
               <Download size={16} aria-hidden /> Резервная копия профиля
             </>
           }
-          action={<Badge>json</Badge>}
+          action={<Badge>JSON</Badge>}
         />
         <p className="muted small">Настройки и избранное без ключей.</p>
         <div className="settings-actions">

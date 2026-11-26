@@ -4,6 +4,7 @@ import { retainResource } from '../../lib/resourceHealth';
 import { LoadingBlock } from '../../components/StateViews';
 import { SourceLine } from '../../components/SourceLine';
 import { Button, Panel } from '../../kit';
+import { pluralRu } from '../../lib/plural';
 import { useViewState } from '../../lib/useViewState';
 import {
   buildXg,
@@ -259,7 +260,8 @@ export function MatchAnalysis({
                       Удары: {list.length} · xG по ударам {decimal(xg.total)}
                     </span>
                     <small className="muted">
-                      {xg.known} из {xg.count} ударов с xG
+                      {xg.known} из {xg.count} {pluralRu(xg.count, ['удара', 'ударов', 'ударов'])} с
+                      xG
                       {xg.incomplete ? ' · неполные данные' : ''}
                     </small>
                   </div>
@@ -305,17 +307,21 @@ export function MatchAnalysis({
                 </caption>
                 <thead>
                   <tr>
-                    <th scope="col">Минута</th>
+                    <th scope="col" className="ui-table__num">
+                      Минута
+                    </th>
                     <th scope="col">Команда и игрок</th>
                     <th scope="col">Исход</th>
-                    <th scope="col">xG</th>
+                    <th scope="col" className="ui-table__num">
+                      xG
+                    </th>
                     <th scope="col">Карта</th>
                   </tr>
                 </thead>
                 <tbody>
                   {visible.map((s) => (
                     <tr key={s.id} className={selected === s.id ? 'selected' : ''}>
-                      <td>
+                      <td className="ui-table__num">
                         {shotMinute(s)}
                         <small>{periodLabel(s.period)}</small>
                       </td>
@@ -331,7 +337,7 @@ export function MatchAnalysis({
                         {s.player}
                       </td>
                       <td>{shotOutcome(s)}</td>
-                      <td>{decimal(s.xg)}</td>
+                      <td className="ui-table__num">{decimal(s.xg)}</td>
                       <td>
                         {s.x !== null ? (
                           <Button
@@ -493,14 +499,14 @@ function PressureChart({ data, detail }: { data: PressureData; detail: MatchDeta
         : [0, 45, 90];
   // Use the published scale unchanged; no invented normalisation or interpolated gaps.
   const scale = Math.max(1, ...data.points.map((p) => Math.abs(p.value)));
-  const left = 48;
-  const plotWidth = 512;
+  const left = 56;
+  const plotWidth = 872;
   const xAt = (minute: number) => left + (minute / end) * plotWidth;
   return (
     <>
       <svg
         className="analysis-chart analysis-pressure-chart"
-        viewBox="0 0 600 180"
+        viewBox="0 0 960 180"
         role="img"
         aria-label={`Давление: ${detail.home_team.name} выше нуля, ${detail.away_team.name} ниже нуля; численные значения в раскрываемой таблице`}
       >
@@ -546,15 +552,19 @@ function PressureChart({ data, detail }: { data: PressureData; detail: MatchDeta
             <caption>Исходные значения давления</caption>
             <thead>
               <tr>
-                <th scope="col">Минута источника</th>
-                <th scope="col">Индекс давления</th>
+                <th scope="col" className="ui-table__num">
+                  Минута источника
+                </th>
+                <th scope="col" className="ui-table__num">
+                  Индекс давления
+                </th>
               </tr>
             </thead>
             <tbody>
               {data.points.map((p) => (
                 <tr key={p.minute}>
-                  <td>{p.minute}′</td>
-                  <td>{p.value}</td>
+                  <td className="ui-table__num">{p.minute}′</td>
+                  <td className="ui-table__num">{p.value}</td>
                 </tr>
               ))}
             </tbody>

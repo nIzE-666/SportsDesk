@@ -1,5 +1,5 @@
 import { CalendarPlus, MoreHorizontal, RefreshCw, Star } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { SourceLine } from '../../components/SourceLine';
 import {
   Badge,
@@ -18,7 +18,6 @@ import { isTauriRuntime, rpc } from '../../lib/bridge';
 import { isMatchesFilter, MATCHES_FILTER_VIEW_KEY, type MatchesFilter } from '../../lib/navigation';
 import { classifyMatchStatus } from '../../lib/sportsIdentity';
 import { useViewState } from '../../lib/useViewState';
-import { viewState } from '../../lib/viewState';
 import { useResultHidden } from '../spoilers/spoilerStore';
 import {
   buildCalendar,
@@ -27,7 +26,7 @@ import {
   selectCalendarMatches,
 } from './calendar';
 import { matchInvolvesFavorite, useFavorites } from './FavoritesProvider';
-import { getUserTimezone } from './storage';
+import { useUserTimezone } from './storage';
 import type { MatchSummary } from './types';
 import type { UseFootballResult } from './useFootballData';
 import { LivePanel, minuteLabel } from './LivePanel';
@@ -112,13 +111,20 @@ export function MatchesView({
   pitchMatches = [],
   initialFilter,
 }: MatchesViewProps) {
-  const timezone = getUserTimezone();
+  const timezone = useUserTimezone();
   const { isTeamFavorite, toggleTeam, favoriteTeamNames } = useFavorites();
   const [filter, setFilter] = useViewState<MatchesFilter>(
     MATCHES_FILTER_VIEW_KEY,
     initialFilter ?? 'all',
     isMatchesFilter,
   );
+  const appliedInitialFilter = useRef<MatchesFilter | undefined>(undefined);
+  useEffect(() => {
+    if (initialFilter && initialFilter !== appliedInitialFilter.current) {
+      appliedInitialFilter.current = initialFilter;
+      setFilter(initialFilter);
+    }
+  }, [initialFilter, setFilter]);
   const scope = `football.matches.${data.selectedLeagueId}.${data.season ?? 'current'}`;
   const [round, setRound] = useViewState(`${scope}.round`, '');
   const [team, setTeam] = useViewState(`${scope}.team`, '');
@@ -393,10 +399,7 @@ export function MatchesView({
                     awayFavorite={isTeamFavorite(match.away_team.id)}
                     onToggleHome={() => toggleTeam(match.home_team.id)}
                     onToggleAway={() => toggleTeam(match.away_team.id)}
-                    onOpen={() => {
-                      viewState.write(`match.${match.id}.tab`, 'stats');
-                      onOpenMatch(match.id);
-                    }}
+                    onOpen={() => onOpenMatch(match.id)}
                   />
                 </div>
               )}
@@ -502,9 +505,9 @@ function FixtureRow({
           small
           className="mt-open"
           onClick={onOpen}
-          aria-label={`Разбор матча: ${label}`}
+          aria-label={state === 'scheduled' ? `Открыть матч: ${label}` : `Разбор матча: ${label}`}
         >
-          Разбор
+          {state === 'scheduled' ? 'Открыть' : 'Разбор'}
         </Button>
       }
     />

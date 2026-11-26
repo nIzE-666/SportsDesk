@@ -166,10 +166,12 @@ export function RacePacePanel({
           )
         }
       />
-      <span className="f1-muted f1-analysis-current">
-        {sessionPlace ? `${sessionName} · ${sessionPlace}` : sessionName}
-      </span>
-      <p className="analysis-description">Круги, шины и пит-стопы.</p>
+      <p className="analysis-description">
+        <span className="f1-analysis-current">
+          {sessionPlace ? `${sessionName} · ${sessionPlace}` : sessionName}
+        </span>{' '}
+        · Круги, шины и пит-стопы.
+      </p>
       <div className="pace-driver-selectors">
         {(
           [
@@ -344,31 +346,40 @@ export function RacePacePanel({
             <p className="muted">Нет подходящих кругов с временем.</p>
           )}
           <div className="pace-tyres">
-            {(['a', 'b'] as const).map((side) => (
-              <div key={side}>
-                <strong>{side === 'a' ? nameA : nameB}</strong>
-                <div
-                  className="pace-tyre-track"
-                  style={{ '--lap-count': comparison.rows.length } as F1Style}
-                  aria-label={`Шины: ${side === 'a' ? nameA : nameB}`}
-                >
-                  {segments(comparison, side).map((s, i) => (
-                    <span
-                      key={i}
-                      className={`f1-tyre f1-tyre--${tyreClass(s.compound)}`}
-                      title={`${compoundName(s.compound)} · круги ${s.start}–${s.end}`}
-                      style={
-                        {
-                          '--stint-grid': `${s.start} / span ${s.end - s.start + 1}`,
-                        } as F1Style
-                      }
-                    >
-                      {s.compound.slice(0, 1)}
-                    </span>
-                  ))}
+            {(['a', 'b'] as const).map((side) => {
+              const sideSegments = segments(comparison, side);
+              const lapCount = Math.max(
+                comparison.rows.length,
+                ...comparison.rows.map((r) => r.lapNumber),
+                ...sideSegments.map((s) => s.end),
+                1,
+              );
+              return (
+                <div key={side}>
+                  <strong>{side === 'a' ? nameA : nameB}</strong>
+                  <div
+                    className="pace-tyre-track"
+                    style={{ '--lap-count': lapCount } as F1Style}
+                    aria-label={`Шины: ${side === 'a' ? nameA : nameB}`}
+                  >
+                    {sideSegments.map((s, i) => (
+                      <span
+                        key={i}
+                        className={`f1-tyre f1-tyre--${tyreClass(s.compound)}`}
+                        title={`${compoundName(s.compound)} · круги ${s.start}–${s.end}`}
+                        style={
+                          {
+                            '--stint-grid': `${s.start} / span ${s.end - s.start + 1}`,
+                          } as F1Style
+                        }
+                      >
+                        {s.compound.slice(0, 1)}
+                      </span>
+                    ))}
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
           <span className="muted small">Пунктир — пит-лейн.</span>
           <details className="pace-lap-details">
@@ -377,33 +388,33 @@ export function RacePacePanel({
               <table className="ui-table">
                 <thead>
                   <tr>
-                    <th>Круг</th>
-                    <th>{nameA}</th>
+                    <th className="ui-table__num">Круг</th>
+                    <th className="ui-table__num">{nameA}</th>
                     <th>Шины / боксы</th>
-                    <th>{nameB}</th>
+                    <th className="ui-table__num">{nameB}</th>
                     <th>Шины / боксы</th>
-                    <th>A − B</th>
+                    <th className="ui-table__num">A − B</th>
                   </tr>
                 </thead>
                 <tbody>
                   {comparison.rows.map((r) => (
                     <tr key={r.lapNumber}>
-                      <td>{r.lapNumber}</td>
-                      <td>{duration(r.a.durationSeconds)}</td>
+                      <td className="ui-table__num">{r.lapNumber}</td>
+                      <td className="ui-table__num">{duration(r.a.durationSeconds)}</td>
                       <td>
                         {r.a.compound ? compoundName(r.a.compound) : '—'}
                         {r.a.pitIn ? ' · заезд' : ''}
                         {r.a.pitOut ? ' · выезд' : ''}
                         {r.a.pitLaneSeconds !== null ? ` · пит-лейн ${r.a.pitLaneSeconds} с` : ''}
                       </td>
-                      <td>{duration(r.b.durationSeconds)}</td>
+                      <td className="ui-table__num">{duration(r.b.durationSeconds)}</td>
                       <td>
                         {r.b.compound ? compoundName(r.b.compound) : '—'}
                         {r.b.pitIn ? ' · заезд' : ''}
                         {r.b.pitOut ? ' · выезд' : ''}
                         {r.b.pitLaneSeconds !== null ? ` · пит-лейн ${r.b.pitLaneSeconds} с` : ''}
                       </td>
-                      <td>{seconds(r.deltaSeconds)}</td>
+                      <td className="ui-table__num">{seconds(r.deltaSeconds)}</td>
                     </tr>
                   ))}
                 </tbody>

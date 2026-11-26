@@ -477,8 +477,14 @@ pub async fn commit_auth(_state: &Arc<AppStateInner>, id: &str) -> Result<(), Ki
     session_command(move |session| session.commit(&id, replace_tokens)).await
 }
 
+async fn load_config_async() -> Result<ClientConfig, KinoError> {
+    tauri::async_runtime::spawn_blocking(load_config)
+        .await
+        .map_err(|_| KinoError::Secret)?
+}
+
 pub async fn start_auth(_state: &Arc<AppStateInner>, id: &str) -> Result<DeviceCode, KinoError> {
-    let cfg = load_config()?;
+    let cfg = load_config_async().await?;
     let kctx = ctx()?;
     kctx.session
         .lock()
@@ -554,7 +560,7 @@ pub async fn start_auth(_state: &Arc<AppStateInner>, id: &str) -> Result<DeviceC
 }
 
 pub async fn poll_auth(_state: &Arc<AppStateInner>, id: &str) -> Result<PollReply, KinoError> {
-    let cfg = load_config()?;
+    let cfg = load_config_async().await?;
     let kctx = ctx()?;
     let code = kctx
         .session
@@ -635,12 +641,7 @@ async fn refresh_locked(
     }
     let body: Value = res.json().await.map_err(|_| KinoError::RefreshFailed)?;
     let saved = parse_tokens(&body, &cfg.base_url).map_err(|_| KinoError::RefreshFailed)?;
-    let result = kctx
-        .session
-        .lock()
-        .map_err(|_| KinoError::Network)?
-        .store_refresh(revision, saved, replace_tokens);
-    result
+    session_command(move |session| session.store_refresh(revision, saved, replace_tokens)).await
 }
 
 /// Called (usually after a 401 or expiry) with a token the caller observed as
@@ -650,16 +651,21 @@ async fn refresh_locked(
 async fn refresh_token(cfg: &ClientConfig, stale: &Tokens) -> Result<Tokens, KinoError> {
     let kctx = ctx()?;
     let _guard = kctx.refresh_guard.lock().await;
-    let (base, revision) = {
-        let mut session = kctx.session.lock().map_err(|_| KinoError::Network)?;
+    let cfg_base = cfg.base_url.clone();
+    let stale_refresh = stale.refresh_token.clone();
+    let next = session_command(move |session| {
         let current = session
             .tokens()
-            .filter(|token| token_matches(token, cfg))
+            .filter(|token| token.base_url.is_empty() || token.base_url == cfg_base)
             .ok_or(KinoError::NoSession)?;
-        if current.refresh_token != stale.refresh_token && now_ms() < current.expires_at {
-            return Ok(current);
+        if current.refresh_token != stale_refresh && now_ms() < current.expires_at {
+            return Ok((current, None));
         }
-        (current, session.credential_revision)
+        Ok((current, Some(session.credential_revision)))
+    })
+    .await?;
+    let (base, Some(revision)) = next else {
+        return Ok(next.0);
     };
     let refreshed = refresh_locked(cfg, &base, revision).await?;
     token_matches(&refreshed, cfg)
@@ -672,14 +678,14 @@ fn token_matches(token: &Tokens, cfg: &ClientConfig) -> bool {
 }
 
 async fn active_tokens(cfg: &ClientConfig) -> Result<Tokens, KinoError> {
-    let kctx = ctx()?;
-    let tokens = kctx
-        .session
-        .lock()
-        .map_err(|_| KinoError::Network)?
-        .tokens()
-        .filter(|token| token_matches(token, cfg))
-        .ok_or(KinoError::NoSession)?;
+    let cfg_base = cfg.base_url.clone();
+    let tokens = session_command(move |session| {
+        session
+            .tokens()
+            .filter(|token| token.base_url.is_empty() || token.base_url == cfg_base)
+            .ok_or(KinoError::NoSession)
+    })
+    .await?;
     if now_ms() < tokens.expires_at {
         return Ok(tokens);
     }
@@ -746,7 +752,7 @@ fn extract_channels(body: &Value) -> Vec<KinoChannel> {
 }
 
 pub async fn channels(_state: &Arc<AppStateInner>) -> Result<Vec<KinoChannel>, KinoError> {
-    let cfg = load_config()?;
+    let cfg = load_config_async().await?;
     let kctx = ctx()?;
     let mut tokens = active_tokens(&cfg).await?;
     let mut attempt = 0;

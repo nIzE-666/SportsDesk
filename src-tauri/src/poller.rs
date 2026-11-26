@@ -222,6 +222,8 @@ pub struct FlatMatch {
     pub time: Option<String>,
     #[serde(default)]
     pub competition: Option<String>,
+    #[serde(default)]
+    pub league_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, serde::Serialize)]
@@ -407,6 +409,14 @@ pub(crate) fn pitch_match(value: &Value) -> Option<FlatMatch> {
             .and_then(|l| l.get("name"))
             .and_then(Value::as_str)
             .map(str::to_owned),
+        league_id: value
+            .get("league")
+            .and_then(|l| l.get("id"))
+            .and_then(|v| {
+                v.as_str()
+                    .map(str::to_owned)
+                    .or_else(|| v.as_i64().map(|n| n.to_string()))
+            }),
     })
 }
 pub(crate) fn favorite_ids(m: &FlatMatch, cfg: &PollConfig) -> Vec<String> {
@@ -1038,6 +1048,7 @@ fn watched_event(
     title: &str,
     body: &str,
     match_id: &str,
+    league_id: Option<String>,
     at: i64,
 ) -> crate::event_center::Event {
     crate::event_center::Event {
@@ -1049,7 +1060,7 @@ fn watched_event(
         occurred_at: at,
         read: false,
         match_id: Some(match_id.into()),
-        league_id: None,
+        league_id,
         season: None,
         round: None,
     }
@@ -1523,10 +1534,18 @@ impl Poller {
             if self.config().result_hidden(&watch.match_id) {
                 continue;
             }
+            let league_id = detail
+                .get("league")
+                .and_then(|l| l.get("id"))
+                .and_then(|v| {
+                    v.as_str()
+                        .map(str::to_owned)
+                        .or_else(|| v.as_i64().map(|n| n.to_string()))
+                });
             crate::event_center::record(
                 app,
                 &self.state.cache,
-                &watched_event(&key, &title, &body, &watch.match_id, now_ms()),
+                &watched_event(&key, &title, &body, &watch.match_id, league_id, now_ms()),
             );
             if self.delivery_allowed("goal", &[home_id, away_id]) {
                 pending_goals.push(PendingNotification {
@@ -3065,7 +3084,7 @@ mod tests {
             watched_goal_notification(&first[0], "m", "Home", "Away", 0).unwrap();
         let at = now_ms();
         assert!(cache
-            .insert_event(&watched_event(&key_a, &title_a, &body_a, "m", at), at)
+            .insert_event(&watched_event(&key_a, &title_a, &body_a, "m", None, at), at)
             .unwrap());
         let mut queue = NotificationQueue::load(&cache);
         let mut item_a = pending(&key_a);
@@ -3093,7 +3112,7 @@ mod tests {
             watched_goal_notification(&second[0], "m", "Home", "Away", 1).unwrap();
         assert!(cache
             .insert_event(
-                &watched_event(&key_b, &title_b, &body_b, "m", at + 1),
+                &watched_event(&key_b, &title_b, &body_b, "m", None, at + 1),
                 at + 1
             )
             .unwrap());
@@ -3105,8 +3124,9 @@ mod tests {
         assert_eq!(cache.list_events(at + 1).unwrap().len(), 2);
 
         // Neutral score events likewise have distinct event-center IDs.
-        let first_score = watched_event(&score_key("m", 1, 0, 0), "Score", "1:0", "m", at + 2);
-        let second_score = watched_event(&score_key("m", 1, 0, 1), "Score", "1:0", "m", at + 3);
+        let first_score = watched_event(&score_key("m", 1, 0, 0), "Score", "1:0", "m", None, at + 2);
+        let second_score =
+            watched_event(&score_key("m", 1, 0, 1), "Score", "1:0", "m", None, at + 3);
         assert!(cache.insert_event(&first_score, at + 2).unwrap());
         assert!(cache.insert_event(&second_score, at + 3).unwrap());
         assert_eq!(cache.list_events(at + 3).unwrap().len(), 4);

@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import { isTauriRuntime, rpc } from '../../lib/bridge';
+import { formatHumanDateTime } from '../../lib/humanDate';
 import { Button, Panel, PanelHeader, Switch } from '../../kit';
+import { useUserTimezone } from '../football/storage';
 import { profileEntries, restoreFullBackup, withProfileMirrorPaused } from './profileBackup';
 interface Settings {
   enabled: boolean;
@@ -10,6 +12,7 @@ interface Settings {
   error: string | null;
 }
 export function BackupPanel() {
+  const timezone = useUserTimezone();
   const [settings, setSettings] = useState<Settings | null>(null),
     [message, setMessage] = useState(''),
     [busy, setBusy] = useState(false);
@@ -126,7 +129,7 @@ export function BackupPanel() {
       />
       <p className="muted small">
         Последняя копия:{' '}
-        {settings?.lastAt ? new Date(settings.lastAt).toLocaleString('ru-RU') : 'ещё не создана'}
+        {settings?.lastAt ? formatHumanDateTime(settings.lastAt, timezone) : 'ещё не создана'}
       </p>
       {(message || settings?.error) && (
         <p role="status" className="settings-note">

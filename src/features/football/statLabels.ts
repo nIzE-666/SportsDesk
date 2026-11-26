@@ -12,6 +12,7 @@ const labels: Record<string, string> = {
   aerials_won: 'Выигранные верховые единоборства',
   dribbles_succeeded: 'Успешные обводки',
   duel_won: 'Выигранные единоборства',
+  duels_won: 'Выигранные единоборства',
   duel_lost: 'Проигранные единоборства',
   ground_duels_won: 'Выигранные единоборства внизу',
   expected_goals: 'Ожидаемые голы (xG)',
@@ -23,6 +24,7 @@ const labels: Record<string, string> = {
   offsides: 'Офсайды',
   accurate_crosses: 'Точные навесы',
   accurate_passes: 'Точные передачи',
+  long_balls: 'Длинные передачи',
   long_balls_accurate: 'Точные длинные передачи',
   opposition_half_passes: 'Передачи на чужой половине',
   own_half_passes: 'Передачи на своей половине',
@@ -104,6 +106,7 @@ const labels: Record<string, string> = {
 const groupNames: Record<string, string> = {
   defence: 'Оборона',
   defense: 'Оборона',
+  defending: 'Оборона',
   discipline: 'Дисциплина',
   duels: 'Единоборства',
   'expected goals (xg)': 'Ожидаемые голы (xG)',
@@ -125,6 +128,8 @@ const groupNames: Record<string, string> = {
 const labelAliases: Record<string, string> = {
   'ball possession': 'ballpossesion',
   'accurate passes': 'accurate_passes',
+  'duels won': 'duels_won',
+  'long balls': 'long_balls',
   'xg + xa': 'xg_and_xa',
   shotmap: 'shotmap',
   'fouls committed': 'fouls',
@@ -151,17 +156,29 @@ export function formatDistanceStat(value: number, total?: number): string {
     ? `${distance} (${((value / total) * 100).toLocaleString('ru-RU', { maximumFractionDigits: 1 })}%)`
     : distance;
 }
-export function formatTeamStat(raw: string, type?: string): string {
+const PERCENT_KEYS = new Set(['ballpossesion', 'ball_possession', 'possession']);
+
+export function formatTeamStat(raw: string, type?: string, key?: string): string {
   if (raw == null || raw === '') return '—';
   const text = String(raw).trim();
+  const normalizedKey = (key ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/^matchstats\.headers\./, '');
+  let formatted: string;
   if (/^\d+(\.\d+)?$/.test(text)) {
     const n = Number(text);
     if (type === 'distance')
       return `${(n / 1000).toLocaleString('ru-RU', { maximumFractionDigits: 3 })} км`;
     if (type === 'speed') return `${n.toLocaleString('ru-RU', { maximumFractionDigits: 2 })} км/ч`;
-    return n.toLocaleString('ru-RU', { maximumFractionDigits: 2 });
+    formatted = n.toLocaleString('ru-RU', { maximumFractionDigits: 2 });
+  } else {
+    formatted = text.replace(/(\d)\.(?=\d)/g, '$1,');
   }
-  return text.replace(/(\d)\.(?=\d)/g, '$1,');
+  if (PERCENT_KEYS.has(normalizedKey) && formatted !== '—' && !formatted.endsWith('%')) {
+    return `${formatted}%`;
+  }
+  return formatted;
 }
 export function statLabel(key: string | undefined, fallback: string): string {
   const normalized = (key ?? '')

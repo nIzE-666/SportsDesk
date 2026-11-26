@@ -5,6 +5,7 @@ import { useNow } from '../../lib/useNow';
 import {
   calendarMonth,
   calendarPhase,
+  countryLabel,
   orderedCalendar,
   racePresentation,
   raceStart,
@@ -67,8 +68,12 @@ export function CalendarBoard({ races, year }: { races: JolpicaRace[]; year: num
           <PanelHeader title="Ближайший Гран-при" action={<Badge>Этап {next.round}</Badge>} />
           <div className="calendar-next-body">
             <div className="calendar-next-title">
-              <span className="calendar-country" title={next.Circuit.Location?.country}>
-                {racePresentation(next).flag}
+              <span
+                className="calendar-country"
+                title={countryLabel(next.Circuit.Location?.country)}
+                aria-hidden="true"
+              >
+                {racePresentation(next).country || 'F1'}
               </span>
               <div>
                 <strong className="ui-section-title">{racePresentation(next).title}</strong>
@@ -170,7 +175,11 @@ export function CalendarBoard({ races, year }: { races: JolpicaRace[]; year: num
                     <span className="calendar-stage-number">{race.round}</span>
                     <span className="calendar-stage-info">
                       <span className="calendar-stage-name">
-                        <span>{presentation.flag}</span>
+                        {presentation.country ? (
+                          <span className="calendar-country-code" aria-hidden="true">
+                            {presentation.country}
+                          </span>
+                        ) : null}
                         <strong>{presentation.title}</strong>
                       </span>
                       <span className="calendar-stage-track">{race.Circuit.circuitName}</span>

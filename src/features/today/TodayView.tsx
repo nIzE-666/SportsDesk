@@ -17,7 +17,7 @@ import { useFavorites } from '../football/FavoritesProvider';
 import { clubKey } from '../football/clubNames';
 import { HomeLayoutEditor } from '../football/HomeLayoutEditor';
 import { useHomeLayout, type HomeWidgetId } from '../football/homeLayout';
-import { isFollowedCompetition } from '../football/liveCompetitions';
+import { FOLLOWED_COMPETITION_IDS, isFollowedCompetition } from '../football/liveCompetitions';
 import { findPitchMatchId, useLiveMatches, type PitchMatchReference } from '../football/liveData';
 import { competitionLabel, minuteLabel } from '../football/LivePanel';
 import type { LiveMatch } from '../football/liveSources';
@@ -41,19 +41,6 @@ import {
 } from './todayModel';
 import './today.css';
 
-const LIVE_LEAGUE_IDS = [
-  'l_4WFCIZ',
-  'l_0ErfuF',
-  'l_0ALvwF',
-  'l_1Isor4',
-  'l_3FJFUl',
-  'l_0eg6C9',
-  'l_0bfbkO',
-  'l_38d9HA',
-  'l_2WZ2tt',
-  'l_1XLtP0',
-] as const;
-
 function shiftDay(day: string, days: number): string {
   const value = new Date(`${day}T00:00:00Z`);
   value.setUTCDate(value.getUTCDate() + days);
@@ -67,11 +54,19 @@ function eventTitle(event: ViewingEvent): string {
 }
 
 function clock(timestamp: number, tz: string): string {
-  return new Intl.DateTimeFormat('ru-RU', {
-    hour: '2-digit',
-    minute: '2-digit',
-    timeZone: tz,
-  }).format(timestamp);
+  try {
+    return new Intl.DateTimeFormat('ru-RU', {
+      hour: '2-digit',
+      minute: '2-digit',
+      timeZone: tz,
+    }).format(timestamp);
+  } catch {
+    return new Intl.DateTimeFormat('ru-RU', {
+      hour: '2-digit',
+      minute: '2-digit',
+      timeZone: 'UTC',
+    }).format(timestamp);
+  }
 }
 
 function EventRow({
@@ -354,6 +349,7 @@ function ClubTile({
   const nextText = next
     ? `${formatHumanDateTime(next.time_utc ?? next.date ?? null, tz, now)} · ${opponentName(next, team.id)}`
     : '—';
+  const hasAnyMatch = Boolean(last || next);
   return (
     <Button
       variant="quiet"
@@ -365,9 +361,15 @@ function ClubTile({
         <TeamBadge name={team.name} imageUrl={team.image_url} size={34} />
       </span>
       <span className="today-team-name">{team.name}</span>
-      <span className="today-team-place">{place ? `${place}-е` : '—'}</span>
-      <span className="today-team-line">{lastText}</span>
-      <span className="today-team-line muted">Далее · {nextText}</span>
+      {place ? <span className="today-team-place">{`${place}-е`}</span> : null}
+      {hasAnyMatch ? (
+        <>
+          <span className="today-team-line">{lastText}</span>
+          <span className="today-team-line muted">Далее · {nextText}</span>
+        </>
+      ) : (
+        <span className="today-team-line muted">Матчей пока нет</span>
+      )}
     </Button>
   );
 }
@@ -450,11 +452,12 @@ function TodayOverview({
 }) {
   const modules = useModules();
   const visibleLeagueIds = useMemo(
-    () => LIVE_LEAGUE_IDS.filter((id) => isCompetitionVisible(id)),
+    () => FOLLOWED_COMPETITION_IDS.filter((id) => isCompetitionVisible(id)),
     [modules],
   );
   const live = useLiveMatches({ leagueIds: visibleLeagueIds });
   const { favoriteTeamNames } = useFavorites();
+  const [f1TeamIds] = useFavoriteTeams();
   const favoriteKeys = useMemo(
     () => new Set(favoriteTeamNames.map((name) => clubKey(name))),
     [favoriteTeamNames],
@@ -478,8 +481,9 @@ function TodayOverview({
   );
   const layout = useHomeLayout('classic', 'today');
   const [editing, setEditing] = useState(false);
+  const [catchupVisible, setCatchupVisible] = useState(false);
   const blocks: Record<HomeWidgetId, ReactNode> = {
-    catchup: <CatchUpPanel block />,
+    catchup: <CatchUpPanel block onVisibilityChange={setCatchupVisible} />,
     live: (
       <LiveNowBlock matches={liveMatches} pitchMatches={pitchMatches} onOpenMatch={onOpenMatch} />
     ),
@@ -491,6 +495,15 @@ function TodayOverview({
     editorial: null,
   };
   const visible = layout.order.filter((id) => !layout.hidden.includes(id));
+  const hasUpcoming = data.plan.events.some((event) => event.state === 'upcoming');
+  const hasTeams =
+    data.football.teams.some((team) => teamMatchesFavorite(team.name, favoriteTeamNames)) ||
+    f1TeamIds.length > 0;
+  const anyVisibleContent =
+    (visible.includes('catchup') && catchupVisible) ||
+    (visible.includes('live') && liveMatches.length > 0) ||
+    (visible.includes('upcoming') && hasUpcoming) ||
+    (visible.includes('teams') && hasTeams);
   const liveFetchedAt = live.fetchedAt;
   const fetchedAt = [data.fetchedAt, liveFetchedAt]
     .filter((value): value is string => !!value && Number.isFinite(Date.parse(value)))
@@ -537,6 +550,15 @@ function TodayOverview({
           message="Нажмите «Настроить», чтобы вернуть нужные блоки."
         />
       )}
+      {visible.length > 0 &&
+        !anyVisibleContent &&
+        !data.football.matchesLoading &&
+        !data.football.matchesError && (
+          <EmptyBlock
+            title="На сегодня событий нет"
+            message="Ближайшие матчи и сессии появятся здесь, когда расписание обновится."
+          />
+        )}
       <SourceLine
         sources={sources}
         fetchedAt={fetchedAt ?? null}

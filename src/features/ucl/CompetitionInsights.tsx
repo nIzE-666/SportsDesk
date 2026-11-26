@@ -27,7 +27,13 @@ export function statSummaryTiles(f: CompetitionFigures): { id: StatTileId; value
     tiles.push(
       { id: 'played', value: String(f.played) },
       { id: 'goals', value: String(f.goals) },
-      { id: 'average', value: (f.goals / f.played).toFixed(2) },
+      {
+        id: 'average',
+        value: (f.goals / f.played).toLocaleString('ru-RU', {
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 2,
+        }),
+      },
     );
   if (f.teams > 0) tiles.push({ id: 'teams', value: String(f.teams) });
   return tiles;

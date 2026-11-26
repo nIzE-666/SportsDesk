@@ -232,7 +232,13 @@ main.shell-content:has(.watch-root) {
 
 .watch-filter-row > .ui-segmented {
   flex: 0 1 auto;
+  flex-wrap: nowrap;
   min-width: 0;
+}
+
+.watch-filter-row .ui-segmented__option {
+  padding: 0 var(--space-8);
+  font-size: var(--text-12);
 }
 
 .watch-view-toggle {
@@ -326,6 +332,11 @@ main.shell-content:has(.watch-root) {
   color: var(--color-text);
   font-size: var(--text-13);
   text-align: left;
+}
+
+.watch-channel .ui-button.watch-channel-main:hover:not(:disabled) {
+  border-color: transparent;
+  background: transparent;
 }
 
 .watch-channel-main .ui-button__label {
@@ -669,7 +680,7 @@ main.shell-content:has(.watch-root) {
 /* Responsive ------------------------------------------------------------- */
 @media (max-width: 1080px) {
   .watch-layout {
-    grid-template-columns: 250px minmax(0, 1fr);
+    grid-template-columns: 268px minmax(0, 1fr);
   }
   .watch-volume {
     width: 60px;

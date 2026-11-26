@@ -21,7 +21,6 @@ import { migrateClubTab, type ClubTab } from '../../lib/navigation';
 import { countRu, MATCHES, pluralRu } from '../../lib/plural';
 import { useNow } from '../../lib/useNow';
 import { useViewState } from '../../lib/useViewState';
-import { viewState } from '../../lib/viewState';
 import { spoilerKey, useResultHidden, useSpoilerSet } from '../spoilers/spoilerStore';
 import { buildLeagueTable, clubSnapshot } from '../today/todayModel';
 import { ClubPlayers } from './ClubPlayers';
@@ -35,7 +34,7 @@ import {
   type HistoryMatch,
 } from './history';
 import { MatchList, matchDayKey } from './MatchList';
-import { getUserTimezone, normalizeName } from './storage';
+import { normalizeName, useUserTimezone } from './storage';
 import type { MatchSummary } from './types';
 import type { TeamCatalogueEntry, UseFootballResult } from './useFootballData';
 
@@ -70,27 +69,36 @@ const CLUB_TAB_LABELS: ReadonlyArray<[ClubTab, string]> = [
 const COLLAPSED_MATCHES = 10;
 const COLLAPSED_H2H = 6;
 
+const FORM_LABELS: Record<FormResult, string> = {
+  W: 'В',
+  D: 'Н',
+  L: 'П',
+};
+
+function isTeamHome(match: MatchSummary, teamId: string, teamName: string): boolean | null {
+  if (teamId && match.home_team.id === teamId) return true;
+  if (teamId && match.away_team.id === teamId) return false;
+  const target = normalizeName(teamName);
+  if (!target) return null;
+  if (normalizeName(match.home_team.name) === target) return true;
+  if (normalizeName(match.away_team.name) === target) return false;
+  return null;
+}
+
 function outcomeForTeam(match: MatchSummary, teamId: string, teamName: string): FormResult | null {
   if (classifyMatchStatus(match.status) !== 'finished') return null;
   if (match.score_home == null || match.score_away == null) return null;
-  const isHome =
-    match.home_team.id === teamId ||
-    (!teamId && normalizeName(match.home_team.name) === normalizeName(teamName));
-  const isAway =
-    match.away_team.id === teamId ||
-    (!teamId && normalizeName(match.away_team.name) === normalizeName(teamName));
-  if (!isHome && !isAway) return null;
-  const own = isHome ? match.score_home : match.score_away;
-  const opp = isHome ? match.score_away : match.score_home;
+  const home = isTeamHome(match, teamId, teamName);
+  if (home === null) return null;
+  const own = home ? match.score_home : match.score_away;
+  const opp = home ? match.score_away : match.score_home;
   if (own > opp) return 'W';
   if (own < opp) return 'L';
   return 'D';
 }
 
 function involvesTeam(match: MatchSummary, teamId: string, teamName: string): boolean {
-  if (match.home_team.id === teamId || match.away_team.id === teamId) return true;
-  const n = normalizeName(teamName);
-  return normalizeName(match.home_team.name) === n || normalizeName(match.away_team.name) === n;
+  return isTeamHome(match, teamId, teamName) !== null;
 }
 
 function computeHistory(matches: MatchSummary[], teamId: string, teamName: string): TeamHistory {
@@ -114,7 +122,7 @@ function computeHistory(matches: MatchSummary[], teamId: string, teamName: strin
   for (const m of played) {
     const outcome = outcomeForTeam(m, teamId, teamName);
     if (!outcome) continue;
-    const isHome = m.home_team.id === teamId;
+    const isHome = isTeamHome(m, teamId, teamName) === true;
     const gf = (isHome ? m.score_home : m.score_away) ?? 0;
     const ga = (isHome ? m.score_away : m.score_home) ?? 0;
     goalsFor += gf;
@@ -199,7 +207,9 @@ function rowStatus(match: MatchSummary): MatchRowStatus {
 
 function resultBadge(outcome: FormResult | null) {
   return outcome ? (
-    <Badge variant={outcome === 'W' ? 'win' : outcome === 'D' ? 'draw' : 'loss'}>{outcome}</Badge>
+    <Badge variant={outcome === 'W' ? 'win' : outcome === 'D' ? 'draw' : 'loss'}>
+      {FORM_LABELS[outcome]}
+    </Badge>
   ) : undefined;
 }
 
@@ -208,7 +218,7 @@ function FormStrip({ form }: { form: FormResult[] }) {
     <span className="wdl-strip">
       {form.map((result, index) => (
         <Badge key={index} variant={result === 'W' ? 'win' : result === 'D' ? 'draw' : 'loss'}>
-          {result}
+          {FORM_LABELS[result]}
         </Badge>
       ))}
     </span>
@@ -216,7 +226,7 @@ function FormStrip({ form }: { form: FormResult[] }) {
 }
 
 export function TeamView({ teamId, data, onSelectTeam, onOpenMatch }: TeamViewProps) {
-  const timezone = getUserTimezone();
+  const timezone = useUserTimezone();
   const { isTeamFavorite, toggleTeam, seedFromCatalogue, teamIds } = useFavorites();
   useEffect(() => {
     seedFromCatalogue(data.teams);
@@ -370,14 +380,34 @@ function ClubPage({
   );
   const tab: ClubTab = migrateClubTab(storedTab) ?? 'overview';
 
+  const spoilers = useSpoilerSet();
   const seasonMatches = useMemo(() => data.matchesForLeague(team.leagueId), [data, team.leagueId]);
   const teamMatches = useMemo(
     () => seasonMatches.filter((match) => involvesTeam(match, team.id, team.name)),
     [seasonMatches, team.id, team.name],
   );
+  const hasHiddenTeamMatch = useMemo(
+    () => teamMatches.some((match) => spoilers.has(spoilerKey('football', match.id))),
+    [teamMatches, spoilers],
+  );
+  const visibleTeamMatches = useMemo(
+    () => teamMatches.filter((match) => !spoilers.has(spoilerKey('football', match.id))),
+    [teamMatches, spoilers],
+  );
   const history = useMemo(
-    () => computeHistory(teamMatches, team.id, team.name),
-    [teamMatches, team.id, team.name],
+    () => computeHistory(visibleTeamMatches, team.id, team.name),
+    [visibleTeamMatches, team.id, team.name],
+  );
+  const allPlayed = useMemo(
+    () =>
+      teamMatches
+        .filter((m) => classifyMatchStatus(m.status) === 'finished')
+        .sort(
+          (a, b) =>
+            new Date(b.time_utc ?? b.date ?? 0).getTime() -
+            new Date(a.time_utc ?? a.date ?? 0).getTime(),
+        ),
+    [teamMatches],
   );
   const now = useNow();
   const snapshot = useMemo(
@@ -385,8 +415,9 @@ function ClubPage({
     [teamMatches, team.id, now],
   );
   const position = useMemo(
-    () => buildLeagueTable(seasonMatches).get(team.id)?.position ?? null,
-    [seasonMatches, team.id],
+    () =>
+      hasHiddenTeamMatch ? null : (buildLeagueTable(seasonMatches).get(team.id)?.position ?? null),
+    [seasonMatches, team.id, hasHiddenTeamMatch],
   );
   const teamOptions = useMemo(
     () =>
@@ -411,7 +442,7 @@ function ClubPage({
           <div className="club-header__identity">
             <h2 className="ui-page-title">{team.name}</h2>
             <p className="muted small">
-              {`${team.leagueName} · ${position ? `${position}-е место` : 'место —'}`}
+              {`${team.leagueName} · ${hasHiddenTeamMatch ? 'место скрыто' : position ? `${position}-е место` : 'место —'}`}
             </p>
           </div>
           <div className="club-header__actions">
@@ -481,6 +512,8 @@ function ClubPage({
             leagueId={team.leagueId}
             season={season}
             history={history}
+            allPlayed={allPlayed}
+            hasHidden={hasHiddenTeamMatch}
             loading={data.matchesLoading && !teamMatches.length}
             error={data.matchesError}
             onRetry={data.reload}
@@ -584,6 +617,8 @@ function OverviewTab({
   leagueId,
   season,
   history,
+  allPlayed,
+  hasHidden,
   loading,
   error,
   onRetry,
@@ -592,6 +627,8 @@ function OverviewTab({
   leagueId: string;
   season: string | undefined;
   history: TeamHistory;
+  allPlayed: MatchSummary[];
+  hasHidden: boolean;
   loading: boolean;
   error: string | null;
   onRetry: () => void;
@@ -606,9 +643,10 @@ function OverviewTab({
     );
   }
   const hasTiles = history.form.length > 0 || history.results > 0 || history.played.length > 0;
-  const formHidden = history.played
+  const formHidden = allPlayed
     .slice(0, 10)
     .some((match) => spoilers.has(spoilerKey('football', match.id)));
+  const hiddenNote = hasHidden ? 'без скрытых матчей' : undefined;
   return (
     <div className="club-overview">
       {error && (
@@ -636,26 +674,34 @@ function OverviewTab({
             <StatTile
               label="Баланс побед"
               value={`${history.wins}–${history.draws}–${history.losses}`}
-              note="W–D–L по завершённым"
+              note={hiddenNote ?? 'В–Н–П по завершённым'}
             />
           )}
           {history.results > 0 && (
             <StatTile
               label="Голы"
               value={`${history.goalsFor} : ${history.goalsAgainst}`}
-              note="забито : пропущено"
+              note={hiddenNote ?? 'забито : пропущено'}
             />
           )}
           {history.played.length > 0 && (
-            <StatTile label="Матчи" value={history.played.length} note="завершено" />
+            <StatTile
+              label="Матчи"
+              value={history.played.length}
+              note={hiddenNote ?? 'завершено'}
+            />
           )}
         </div>
       )}
 
       {!hasTiles && !error && (
         <EmptyState
-          title="Матчей пока нет"
-          message="В загруженном сезоне нет завершённых матчей этого клуба."
+          title={hasHidden ? 'Результаты скрыты' : 'Матчей пока нет'}
+          message={
+            hasHidden
+              ? 'Завершённые матчи этого клуба скрыты в режиме «Без спойлеров».'
+              : 'В загруженном сезоне нет завершённых матчей этого клуба.'
+          }
         />
       )}
 
@@ -703,10 +749,17 @@ function PointsPanel({
     };
   }, [leagueId, season, key]);
 
+  const spoilers = useSpoilerSet();
   const current = result?.key === key ? result : null;
   const progression = useMemo(
-    () => (current?.rows ? pointsProgression(current.rows, teamId) : []),
-    [current, teamId],
+    () =>
+      current?.rows
+        ? pointsProgression(
+            current.rows.filter((row) => !spoilers.has(spoilerKey('football', row.id))),
+            teamId,
+          )
+        : [],
+    [current, teamId, spoilers],
   );
   if (!season) return null;
   if (!current) {
@@ -851,7 +904,7 @@ function ClubMatchRow({
   const state = classifyMatchStatus(match.status, match.status_text);
   const outcome = outcomeForTeam(match, team.id, team.name);
   const label = `${match.home_team.name} — ${match.away_team.name}`;
-  const isHome = match.home_team.id === team.id;
+  const isHome = isTeamHome(match, team.id, team.name) === true;
   const outcomeBadge = hidden ? undefined : resultBadge(outcome);
   return (
     <MatchRow
@@ -879,13 +932,10 @@ function ClubMatchRow({
         <Button
           variant="quiet"
           small
-          onClick={() => {
-            viewState.write(`match.${match.id}.tab`, 'stats');
-            onOpenMatch(match.id);
-          }}
-          aria-label={`Разбор матча: ${label}`}
+          onClick={() => onOpenMatch(match.id)}
+          aria-label={state === 'scheduled' ? `Открыть матч: ${label}` : `Разбор матча: ${label}`}
         >
-          Разбор
+          {state === 'scheduled' ? 'Открыть' : 'Разбор'}
         </Button>
       }
     />
@@ -972,10 +1022,15 @@ function HeadToHeadTab({
       .map((match) => loadedMeeting(match, team.leagueId, season, timezone))
       .filter((match): match is HistoryMatch => match !== null);
   }, [matches, team, rival, season, timezone]);
+  const spoilers = useSpoilerSet();
   const merged = useMemo(() => mergeHeadToHead(current?.rows ?? [], loaded), [current, loaded]);
+  const visibleForSummary = useMemo(
+    () => merged.filter((match) => !spoilers.has(spoilerKey('football', match.id))),
+    [merged, spoilers],
+  );
   const summary = useMemo(
-    () => (rivalId ? h2hSummary(merged, team.id, rivalId) : null),
-    [merged, rivalId, team.id],
+    () => (rivalId ? h2hSummary(visibleForSummary, team.id, rivalId) : null),
+    [visibleForSummary, rivalId, team.id],
   );
   const [expanded, setExpanded] = useState(false);
 
@@ -1081,7 +1136,9 @@ function H2HRow({
 }) {
   const hidden = useResultHidden('football', match.id);
   const known = match.homeScore >= 0 && match.awayScore >= 0;
-  const isHome = match.homeId === team.id;
+  const isHome =
+    match.homeId === team.id ||
+    (match.awayId !== team.id && normalizeName(match.homeName) === normalizeName(team.name));
   const own = isHome ? match.homeScore : match.awayScore;
   const opp = isHome ? match.awayScore : match.homeScore;
   const outcome: FormResult | null = known ? (own > opp ? 'W' : own < opp ? 'L' : 'D') : null;

@@ -30,7 +30,7 @@ it('keeps the statistics tab free of zeros and dashes', () => {
   expect(statSummaryTiles({ teams: 36, played: 4, goals: 10 })).toEqual([
     { id: 'played', value: '4' },
     { id: 'goals', value: '10' },
-    { id: 'average', value: '2.50' },
+    { id: 'average', value: '2,50' },
     { id: 'teams', value: '36' },
   ]);
 });

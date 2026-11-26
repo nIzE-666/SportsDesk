@@ -160,6 +160,12 @@ pub fn football_events(scan: &DayScan, cfg: &PollConfig, window: &Window) -> Out
             out.incomplete = true;
             format!("{}{MISSING_SCORE}", match_label(m))
         };
+        let league_id = m.league_id.clone().or_else(|| {
+            cfg.favorite_teams
+                .iter()
+                .find(|t| t.id == m.home_id || t.id == m.away_id)
+                .and_then(|t| t.league_id.clone())
+        });
         out.events.push(Event {
             id: format!("football|end|{}", m.id),
             sport: "football".into(),
@@ -169,7 +175,7 @@ pub fn football_events(scan: &DayScan, cfg: &PollConfig, window: &Window) -> Out
             occurred_at: kickoff,
             read: false,
             match_id: Some(m.id.clone()),
-            league_id: None,
+            league_id,
             season: None,
             round: None,
         });
@@ -571,16 +577,23 @@ pub fn start(app: AppHandle, poller: Arc<Poller>, state: Arc<AppStateInner>) {
 }
 
 #[tauri::command]
-pub fn catchup_summary(state: State<'_, AppState>) -> Result<Option<Summary>, String> {
-    let Some(text) = state.inner.cache.catchup_summary()? else {
+pub async fn catchup_summary(state: State<'_, AppState>) -> Result<Option<Summary>, String> {
+    let inner = state.inner.clone();
+    let Some(text) = tauri::async_runtime::spawn_blocking(move || inner.cache.catchup_summary())
+        .await
+        .map_err(|_| "Не удалось прочитать сводку пропущенных событий.".to_string())??
+    else {
         return Ok(None);
     };
     Ok(serde_json::from_str(&text).ok())
 }
 
 #[tauri::command]
-pub fn catchup_dismiss(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
-    state.inner.cache.set_catchup_summary(None, now_ms())?;
+pub async fn catchup_dismiss(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let inner = state.inner.clone();
+    tauri::async_runtime::spawn_blocking(move || inner.cache.set_catchup_summary(None, now_ms()))
+        .await
+        .map_err(|_| "Не удалось закрыть сводку.".to_string())??;
     let _ = app.emit(CHANGED_EVENT, ());
     Ok(())
 }

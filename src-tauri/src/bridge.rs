@@ -737,7 +737,16 @@ where
     let key = (source.clone(), path.clone());
     let flight = registry.join_or_create(key, || {
         Box::pin(async move {
-            if let Some(row) = state.cache.get(&source, &path) {
+            let cached = {
+                let state = Arc::clone(&state);
+                let source = source.clone();
+                let path = path.clone();
+                tokio::task::spawn_blocking(move || state.cache.get(&source, &path))
+                    .await
+                    .ok()
+                    .flatten()
+            };
+            if let Some(row) = cached {
                 let ttl = ttl_ms(&source, &path, &row.payload);
                 if now_ms() - row.fetched_at_ms < ttl {
                     return Ok(native::ApiReply {
@@ -753,15 +762,27 @@ where
             match fetch(Arc::clone(&state), source.clone(), path.clone()).await {
                 Ok(payload) => {
                     let fetched = now_ms();
-                    let _ = state.cache.put(&source, &path, &payload, fetched);
-                    if let Ok(mut stamp) = LAST_PRUNE.lock() {
+                    let prune_due = LAST_PRUNE.lock().ok().is_some_and(|mut stamp| {
                         let due = stamp
-                            .map(|t: i64| now_ms() - t > 6 * 60 * 60 * 1000)
+                            .map(|t: i64| fetched - t > 6 * 60 * 60 * 1000)
                             .unwrap_or(true);
                         if due {
-                            state.cache.prune(now_ms() - 30 * 24 * 60 * 60 * 1000);
-                            *stamp = Some(now_ms());
+                            *stamp = Some(fetched);
                         }
+                        due
+                    });
+                    {
+                        let state = Arc::clone(&state);
+                        let source = source.clone();
+                        let path = path.clone();
+                        let payload = payload.clone();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            let _ = state.cache.put(&source, &path, &payload, fetched);
+                            if prune_due {
+                                state.cache.prune(fetched - 30 * 24 * 60 * 60 * 1000);
+                            }
+                        })
+                        .await;
                     }
                     Ok(native::ApiReply {
                         payload,
@@ -773,7 +794,16 @@ where
                 }
                 Err(err) => {
                     crate::diagnostics::record(&source, &path, &err);
-                    if let Some(row) = state.cache.get(&source, &path) {
+                    let fallback = {
+                        let state = Arc::clone(&state);
+                        let source = source.clone();
+                        let path = path.clone();
+                        tokio::task::spawn_blocking(move || state.cache.get(&source, &path))
+                            .await
+                            .ok()
+                            .flatten()
+                    };
+                    if let Some(row) = fallback {
                         if now_ms() - row.fetched_at_ms < 24 * 60 * 60 * 1000 {
                             return Ok(native::ApiReply {
                                 payload: row.payload,

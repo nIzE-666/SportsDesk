@@ -37,6 +37,7 @@ vi.mock('../features/football/MatchDetailView', () => ({
 }));
 vi.mock('../features/ucl/data', () => ({
   currentUclSeason: () => '2026/2027',
+  uclSeasons: vi.fn(async () => ['2026/2027']),
   fetchUclSeason: vi.fn(async () => ({
     matches: [
       {

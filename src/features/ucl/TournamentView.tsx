@@ -34,13 +34,15 @@ import {
   fetchUclStandings,
   fetchUclPlayer,
   fetchUclScorers,
+  uclSeasons,
 } from './data';
 import type { UclSeasonData, UclScorer, UclTableRow } from './data';
 import { fetchBracketFor, fetchUclBracket } from './bracket';
 import type { BracketData, BracketFormat } from './bracket';
 import {
   CUP_COMPETITIONS,
-  currentSeasonFor,
+  cupSeasons,
+  currentCrossSeason,
   fetchCupSeason,
   fetchCupStandings,
   type CupTableRow,
@@ -122,10 +124,8 @@ export function TournamentView({
   const bracketFormat: BracketFormat = isUcl ? 'two-leg' : (cup?.bracketFormat ?? 'two-leg');
   const seasonKey = isUcl ? 'sportsdesk.ucl.season' : `sportsdesk.cup.${competitionId}.season`;
 
-  const [currentSeason, setCurrentSeason] = useState(() => (isUcl ? currentUclSeason() : ''));
-  const [season, setSeason] = useState(() =>
-    isUcl ? getString(seasonKey) || currentUclSeason() : getString(seasonKey) || '',
-  );
+  const [currentSeason, setCurrentSeason] = useState('');
+  const [season, setSeason] = useState(() => getString(seasonKey) || '');
   const [seasons, setSeasons] = useState<string[]>([]);
   const [data, setData] = useState<{
     matches: MatchSummary[];
@@ -182,20 +182,29 @@ export function TournamentView({
     previousContext.current = context;
   }, [tab, season, setSelectedMatch]);
 
-  // The cup catalogue resolves the current season asynchronously.
+  // Resolve available seasons from the catalogue first so a stale saved
+  // season or an unannounced cross-year season never traps the screen.
   useEffect(() => {
-    if (isUcl) return;
     let active = true;
-    currentSeasonFor(competitionId)
-      .then((value) => {
+    const loadCatalogue = isUcl
+      ? typeof uclSeasons === 'function'
+        ? uclSeasons()
+        : Promise.resolve([currentUclSeason()])
+      : cupSeasons(competitionId);
+    loadCatalogue
+      .then((list) => {
         if (!active) return;
-        if (!value) {
+        if (list.length === 0) {
+          setSeasons([]);
           setError('Сезоны турнира недоступны.');
           setLoading(false);
           return;
         }
-        setCurrentSeason(value);
-        setSeason((previous) => previous || value);
+        setSeasons(list);
+        const preferred = isUcl ? currentUclSeason() : currentCrossSeason();
+        const resolvedCurrent = list.includes(preferred) ? preferred : list[0]!;
+        setCurrentSeason(resolvedCurrent);
+        setSeason((previous) => (previous && list.includes(previous) ? previous : resolvedCurrent));
       })
       .catch((reason) => {
         if (!active) return;
@@ -386,7 +395,7 @@ export function TournamentView({
     onTabChange('matches');
   };
   const openMatch = (id: string) => {
-    if (matchId !== undefined && onOpenMatch) {
+    if (onOpenMatch) {
       onOpenMatch(id, competitionId);
       return;
     }

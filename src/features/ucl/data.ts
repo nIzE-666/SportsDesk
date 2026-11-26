@@ -166,6 +166,10 @@ function parseMatch(raw: unknown): MatchSummary | undefined {
   return match;
 }
 
+export async function uclSeasons(): Promise<string[]> {
+  return loadSeasons();
+}
+
 export async function fetchUclSeason(season: string): Promise<UclSeasonData> {
   const requested = season.trim();
   if (!requested) {

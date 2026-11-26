@@ -340,9 +340,11 @@ function ModulesStep() {
 
 function TimezoneStep() {
   const detected = systemTimezone();
-  const options = Array.from(new Set([...(detected ? [detected] : []), ...TIMEZONES]));
   const [timezone, setTimezone] = useState(
     () => getString(STORAGE_KEYS.timezone) ?? detected ?? 'Asia/Yakutsk',
+  );
+  const options = Array.from(
+    new Set([...(detected ? [detected] : []), ...(timezone ? [timezone] : []), ...TIMEZONES]),
   );
   const choose = (value: string) => {
     if (!isValidTimezone(value)) return;

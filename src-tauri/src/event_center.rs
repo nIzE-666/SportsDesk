@@ -41,13 +41,22 @@ pub fn record_checked(app: &AppHandle, cache: &Cache, event: &Event) -> bool {
 }
 
 #[tauri::command]
-pub fn event_center_list(state: State<'_, AppState>) -> Result<Vec<Event>, String> {
-    state.inner.cache.list_events(now_ms())
+pub async fn event_center_list(state: State<'_, AppState>) -> Result<Vec<Event>, String> {
+    let inner = state.inner.clone();
+    tauri::async_runtime::spawn_blocking(move || inner.cache.list_events(now_ms()))
+        .await
+        .map_err(|_| "Не удалось прочитать центр событий.".to_string())?
 }
 
 #[tauri::command]
-pub fn event_center_mark_read(ids: Vec<String>, state: State<'_, AppState>) -> Result<(), String> {
-    state.inner.cache.mark_events_read(&ids)
+pub async fn event_center_mark_read(
+    ids: Vec<String>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let inner = state.inner.clone();
+    tauri::async_runtime::spawn_blocking(move || inner.cache.mark_events_read(&ids))
+        .await
+        .map_err(|_| "Не удалось обновить статус событий.".to_string())?
 }
 
 #[cfg(test)]

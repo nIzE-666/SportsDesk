@@ -620,6 +620,7 @@
   margin: 0 0 0 50px;
   color: var(--showcase-text-tertiary);
   font: 700 var(--showcase-font-11) / var(--line-body) var(--font-family);
+  font-variant-numeric: tabular-nums;
   letter-spacing: 0.08em;
   text-transform: uppercase;
 }
@@ -860,7 +861,7 @@
 
 .showcase .ui-week-track__tip {
   position: absolute;
-  z-index: 20;
+  z-index: var(--layer-tooltip);
   bottom: calc(100% + 14px);
   left: 50%;
   display: block;
@@ -877,6 +878,17 @@
   animation: ui-showcase-tip 0.15s ease-out both;
 }
 
+.showcase .ui-week-track__dot:first-child .ui-week-track__tip {
+  left: 0;
+  transform: none;
+}
+
+.showcase .ui-week-track__dot:last-child .ui-week-track__tip {
+  right: 0;
+  left: auto;
+  transform: none;
+}
+
 .showcase .ui-week-track__tip::after {
   position: absolute;
   top: 100%;
@@ -889,6 +901,17 @@
   background: var(--showcase-panel-raised);
   content: '';
   transform: translateX(-50%) rotate(45deg);
+}
+
+.showcase .ui-week-track__dot:first-child .ui-week-track__tip::after {
+  left: 14px;
+  transform: rotate(45deg);
+}
+
+.showcase .ui-week-track__dot:last-child .ui-week-track__tip::after {
+  right: 14px;
+  left: auto;
+  transform: rotate(45deg);
 }
 
 .showcase .ui-week-track__now {
@@ -1311,7 +1334,7 @@
 }
 
 .showcase .ui-showcase-card__strip {
-  margin-top: 0;
+  margin-top: auto;
 }
 
 .showcase .ui-showcase-board {

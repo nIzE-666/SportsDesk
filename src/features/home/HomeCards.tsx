@@ -45,7 +45,11 @@ function getFormatter(
 ): Intl.DateTimeFormat {
   let fmt = cache.get(timezone);
   if (!fmt) {
-    fmt = new Intl.DateTimeFormat('ru-RU', { ...options, timeZone: timezone });
+    try {
+      fmt = new Intl.DateTimeFormat('ru-RU', { ...options, timeZone: timezone });
+    } catch {
+      fmt = new Intl.DateTimeFormat('ru-RU', { ...options, timeZone: 'UTC' });
+    }
     cache.set(timezone, fmt);
   }
   return fmt;
@@ -269,14 +273,25 @@ export function LiveCard({
   hiddenUnmatched: boolean;
   hero?: boolean;
 }) {
+  const [revealed, setRevealed] = useState(false);
   const { match, live, competition, minute } = entry;
   const home = match ? toShowcaseTeam(match.summary.home_team) : { name: live.home.name };
   const away = match ? toShowcaseTeam(match.summary.away_team) : { name: live.away.name };
-  const hidden = match ? opening.isHidden(match) : hiddenUnmatched;
+  const hidden = (match ? opening.isHidden(match) : hiddenUnmatched) && !revealed;
   const favorite = match && opening.isFavorite(match);
   const score = { home: scoreValue(live.score.home), away: scoreValue(live.score.away) };
   const actions = (
     <>
+      {hidden && (
+        <Button
+          small
+          variant="quiet"
+          aria-label={`Показать счёт, ${matchTitle(home.name, away.name)}`}
+          onClick={() => setRevealed(true)}
+        >
+          Показать счёт
+        </Button>
+      )}
       <WatchEventButton
         intent={{
           sport: 'football',

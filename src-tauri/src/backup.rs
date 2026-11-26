@@ -121,8 +121,11 @@ fn digest(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     format!("{:x}", Sha256::digest(bytes))
 }
+static PENDING_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 fn atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let tmp = path.with_extension(format!("pending-{}", crate::cache::now_ms()));
+    let seq = PENDING_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_extension(format!("pending-{}-{seq}", crate::cache::now_ms()));
     let result = (|| {
         let mut f = std::fs::OpenOptions::new()
             .write(true)
@@ -742,30 +745,35 @@ pub fn provide_backup_profile(
     state.provide_profile(id, settings)
 }
 #[tauri::command]
-pub fn configure_backup(
+pub async fn configure_backup(
     folder: Option<String>,
     enabled: bool,
     state: tauri::State<'_, Arc<BackupState>>,
 ) -> Result<BackupSettings, String> {
-    if let Some(folder) = &folder {
-        if !Path::new(folder).is_absolute() || !Path::new(folder).is_dir() {
-            return Err("Выберите существующую папку.".into());
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(folder) = &folder {
+            if !Path::new(folder).is_absolute() || !Path::new(folder).is_dir() {
+                return Err("Выберите существующую папку.".into());
+            }
         }
-    }
-    if enabled && folder.is_none() {
-        return Err("Сначала выберите папку.".into());
-    }
-    let mut s = state.settings.lock().map_err(|_| "Настройки недоступны.")?;
-    let next = BackupSettings {
-        enabled,
-        folder,
-        error: None,
-        next_attempt: None,
-        ..s.clone()
-    };
-    state.persist(&next)?;
-    *s = next.clone();
-    Ok(next)
+        if enabled && folder.is_none() {
+            return Err("Сначала выберите папку.".into());
+        }
+        let mut s = state.settings.lock().map_err(|_| "Настройки недоступны.")?;
+        let next = BackupSettings {
+            enabled,
+            folder,
+            error: None,
+            next_attempt: None,
+            ..s.clone()
+        };
+        state.persist(&next)?;
+        *s = next.clone();
+        Ok(next)
+    })
+    .await
+    .map_err(|_| "Ошибка сохранения настроек копирования.".to_string())?
 }
 #[tauri::command]
 pub async fn create_backup(
@@ -1464,5 +1472,16 @@ mod tests {
         assert!(b.recover(&h).unwrap().is_none());
         assert!(!b.dir.join(JOURNAL_FILE).exists());
         assert!(b.settings().error.unwrap().contains("повреждён"));
+    }
+
+    #[test]
+    fn atomic_writes_in_same_millisecond_do_not_collide() {
+        let (b, _, _) = fixture("atomic-seq");
+        let target = b.dir.join("rapid.json");
+        for i in 0..16 {
+            let payload = format!(r#"{{"n":{i}}}"#);
+            atomic(&target, payload.as_bytes()).unwrap();
+        }
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), r#"{"n":15}"#);
     }
 }

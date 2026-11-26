@@ -110,7 +110,6 @@ export function Compare({ round = 'season' }: { round?: 'season' | number }) {
   return (
     <div className="season-comparison">
       <Panel className="comparison-picker" aria-label="Пилоты сравнения">
-        <ArrowLeftRight size={18} />
         <select aria-label="Первый пилот" value={a} onChange={(event) => setA(event.target.value)}>
           {drivers.map((driver) => (
             <option key={driver.id} value={driver.id}>
@@ -266,22 +265,22 @@ export function Compare({ round = 'season' }: { round?: 'season' | number }) {
             <thead>
               <tr>
                 <th>Этап</th>
-                <th>
+                <th className="ui-table__num">
                   {driverA?.code || '—'} · <abbr title="Квалификация">К</abbr>
                 </th>
-                <th>
+                <th className="ui-table__num">
                   <abbr title="Финиш гонки">Г</abbr>
                 </th>
-                <th>Гонка / спринт</th>
-                <th>Всего</th>
-                <th>
+                <th className="ui-table__num">Гонка / спринт</th>
+                <th className="ui-table__num">Всего</th>
+                <th className="ui-table__num">
                   {driverB?.code || '—'} · <abbr title="Квалификация">К</abbr>
                 </th>
-                <th>
+                <th className="ui-table__num">
                   <abbr title="Финиш гонки">Г</abbr>
                 </th>
-                <th>Гонка / спринт</th>
-                <th>Всего</th>
+                <th className="ui-table__num">Гонка / спринт</th>
+                <th className="ui-table__num">Всего</th>
               </tr>
             </thead>
             <tbody>
@@ -290,18 +289,18 @@ export function Compare({ round = 'season' }: { round?: 'season' | number }) {
                   <td>
                     {row.round}. {grandPrixTitle(row.name).title}
                   </td>
-                  <td>{row.aQualifying ?? '—'}</td>
-                  <td>{row.aPosition ?? '—'}</td>
-                  <td>
+                  <td className="ui-table__num">{row.aQualifying ?? '—'}</td>
+                  <td className="ui-table__num">{row.aPosition ?? '—'}</td>
+                  <td className="ui-table__num">
                     {number(row.aRacePoints)} / {number(row.aSprintPoints)}
                   </td>
-                  <td>{number(row.aPoints)}</td>
-                  <td>{row.bQualifying ?? '—'}</td>
-                  <td>{row.bPosition ?? '—'}</td>
-                  <td>
+                  <td className="ui-table__num">{number(row.aPoints)}</td>
+                  <td className="ui-table__num">{row.bQualifying ?? '—'}</td>
+                  <td className="ui-table__num">{row.bPosition ?? '—'}</td>
+                  <td className="ui-table__num">
                     {number(row.bRacePoints)} / {number(row.bSprintPoints)}
                   </td>
-                  <td>{number(row.bPoints)}</td>
+                  <td className="ui-table__num">{number(row.bPoints)}</td>
                 </tr>
               ))}
             </tbody>

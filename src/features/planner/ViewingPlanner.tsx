@@ -19,7 +19,7 @@ import { SourceLine } from '../../components/SourceLine';
 import { Badge, Button, SegmentedControl, StatTile } from '../../kit';
 import TeamBadge from '../../components/TeamBadge';
 import { FavoritesProvider, useFavorites } from '../football/FavoritesProvider';
-import { getUserTimezone } from '../football/storage';
+import { useUserTimezone } from '../football/storage';
 import { isCompetitionVisible, useModules } from '../../lib/modules';
 import { archivedPlannedFixtures } from '../home/weekArchive';
 import { usePlannerPriorities } from '../today/todayData';
@@ -46,11 +46,19 @@ import {
 import './planner.css';
 
 function time(timestamp: number, tz: string) {
-  return new Intl.DateTimeFormat('ru-RU', {
-    hour: '2-digit',
-    minute: '2-digit',
-    timeZone: tz,
-  }).format(timestamp);
+  try {
+    return new Intl.DateTimeFormat('ru-RU', {
+      hour: '2-digit',
+      minute: '2-digit',
+      timeZone: tz,
+    }).format(timestamp);
+  } catch {
+    return new Intl.DateTimeFormat('ru-RU', {
+      hour: '2-digit',
+      minute: '2-digit',
+      timeZone: 'UTC',
+    }).format(timestamp);
+  }
 }
 /** «сегодня», «завтра», «сб, 14 нояб.». */
 function dayLabel(date: string, tz: string, now: number) {
@@ -79,7 +87,7 @@ interface Props {
 
 function PlannerBody({ onOpenMatch, onOpenWeekend }: Props) {
   const now = useNow(),
-    tz = getUserTimezone(),
+    tz = useUserTimezone(),
     today = viewingDayKey(now, tz);
   const year = Number(today.slice(0, 4));
   const football = useFootballData();
@@ -161,16 +169,16 @@ function PlannerBody({ onOpenMatch, onOpenWeekend }: Props) {
       onOpenMatch(event.match.id, league?.id ?? picked.get(event.match.id)?.league?.id);
     }
   };
-  const fetchedTimes = [
-    football.fetchedAt,
-    schedule.fetchedAt,
-    ...(needsNextYear ? [nextSchedule.fetchedAt] : []),
-  ];
-  const refreshed = fetchedTimes.every((value) => value && Number.isFinite(Date.parse(value)))
-    ? fetchedTimes
-        .filter((value): value is string => !!value)
-        .sort((a, b) => Date.parse(a) - Date.parse(b))[0]
-    : null;
+  const requiredTimes = [football.fetchedAt, schedule.fetchedAt];
+  const validTimes = [
+    ...requiredTimes,
+    ...(needsNextYear && nextSchedule.fetchedAt ? [nextSchedule.fetchedAt] : []),
+  ].filter((value): value is string => !!value && Number.isFinite(Date.parse(value)));
+  const refreshed =
+    requiredTimes.every((value) => value && Number.isFinite(Date.parse(value))) &&
+    validTimes.length > 0
+      ? validTimes.sort((a, b) => Date.parse(a) - Date.parse(b))[0]
+      : (validTimes.sort((a, b) => Date.parse(a) - Date.parse(b))[0] ?? null);
   const noEvents =
     !plan.events.length &&
     !onlyPlan &&
@@ -184,11 +192,11 @@ function PlannerBody({ onOpenMatch, onOpenWeekend }: Props) {
     <div className="viewing-planner">
       <section className="planner-hero">
         <div>
-          <span className="eyebrow">ФУТБОЛ + ФОРМУЛА-1 · {tz}</span>
+          <span className="eyebrow">ФУТБОЛ + ФОРМУЛА 1 · {tz}</span>
           <h2 className="screen-title">Мой спортивный вечер</h2>
           <p>Отметьте, что хотите смотреть, — пересечения подсветятся.</p>
         </div>
-        <CalendarClock size={52} />
+        <CalendarClock size={32} aria-hidden="true" />
       </section>
       {tiles.length > 0 && (
         <div className="planner-insights">
@@ -271,7 +279,7 @@ function PlannerBody({ onOpenMatch, onOpenWeekend }: Props) {
         <LoadingBlock label="Загружаем футбольное расписание…" rows={2} />
       )}
       {schedule.loading && !schedule.data && (
-        <LoadingBlock label="Загружаем сессии Формулы-1…" rows={2} />
+        <LoadingBlock label="Загружаем сессии Формулы 1…" rows={2} />
       )}
       {football.matchesError && (
         <ErrorBlock
@@ -351,7 +359,7 @@ function PlannerBody({ onOpenMatch, onOpenWeekend }: Props) {
                     <div className="planner-event-badges">
                       <Badge>
                         {event.kind === 'football' ? <Goal size={12} /> : <Flag size={12} />}{' '}
-                        {event.kind === 'football' ? 'Футбол' : 'Формула-1'}
+                        {event.kind === 'football' ? 'Футбол' : 'Формула 1'}
                       </Badge>
                       {event.state === 'underway' && (
                         <Badge>{event.isLive ? 'Матч идёт' : 'Идёт по расписанию'}</Badge>

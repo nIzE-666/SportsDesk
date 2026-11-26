@@ -8,10 +8,12 @@ export function CupsView({
   competitionId,
   tab,
   onTabChange,
+  onOpenMatch,
 }: {
   competitionId: string;
   tab: CupTab;
   onTabChange: (tab: CupTab) => void;
+  onOpenMatch?: (matchId: string, competitionId?: string) => void;
 }) {
   return (
     <TournamentView
@@ -21,6 +23,7 @@ export function CupsView({
       onTabChange={(next) => {
         if (next === 'matches' || next === 'table' || next === 'bracket') onTabChange(next);
       }}
+      onOpenMatch={onOpenMatch}
     />
   );
 }

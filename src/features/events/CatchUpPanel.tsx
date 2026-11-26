@@ -3,9 +3,9 @@ import { ChevronDown, History } from 'lucide-react';
 import { isTauriRuntime, rpc } from '../../lib/bridge';
 import { Badge, Button, Panel } from '../../kit';
 import { formatHumanDateTime } from '../../lib/humanDate';
-import { getUserTimezone } from '../football/storage';
+import { useUserTimezone } from '../football/storage';
 import type { SportsEvent } from './EventCenter';
-import { spoilerSafeBody, useSpoilerSet } from '../spoilers/spoilerStore';
+import { spoilerSafeBody, spoilerSafeTitle, useSpoilerSet } from '../spoilers/spoilerStore';
 import './catchup.css';
 
 export interface CatchUpSummary {
@@ -54,19 +54,22 @@ export function parseCatchUpSummary(value: unknown): CatchUpSummary | null {
   };
 }
 
-const when = (ms: number) => formatHumanDateTime(ms, getUserTimezone());
 const PREVIEW_SIZE = 3;
 
 export function CatchUpPanel({
   refreshKey = 0,
   onOpen,
   block = false,
+  onVisibilityChange,
 }: {
   refreshKey?: number;
   onOpen?: (event: SportsEvent) => void;
   /** Помечает панель блоком «Сегодня» для настройки порядка. */
   block?: boolean;
+  onVisibilityChange?: (visible: boolean) => void;
 }) {
+  const timezone = useUserTimezone();
+  const when = (ms: number) => formatHumanDateTime(ms, timezone);
   const [summary, setSummary] = useState<CatchUpSummary | null>(null),
     [tick, setTick] = useState(0),
     [error, setError] = useState(''),
@@ -103,8 +106,13 @@ export function CatchUpPanel({
     };
   }, []);
   const spoilers = useSpoilerSet();
-  if (!summary || (!summary.items.length && !summary.footballIncomplete && !summary.f1Incomplete))
-    return null;
+  const visible = Boolean(
+    summary && (summary.items.length || summary.footballIncomplete || summary.f1Incomplete),
+  );
+  useEffect(() => {
+    onVisibilityChange?.(visible);
+  }, [onVisibilityChange, visible]);
+  if (!visible || !summary) return null;
   const hasPreview = block && summary.items.length > PREVIEW_SIZE;
   const items = hasPreview && !expanded ? summary.items.slice(0, PREVIEW_SIZE) : summary.items;
   const dismiss = async () => {
@@ -176,7 +184,7 @@ export function CatchUpPanel({
                 <time dateTime={new Date(e.occurredAt).toISOString()}>{when(e.occurredAt)}</time>
               </div>
               <div className="catchup-event-text">
-                <b>{e.title}</b> · {spoilerSafeBody(spoilers, e)}
+                <b>{spoilerSafeTitle(spoilers, e)}</b> · {spoilerSafeBody(spoilers, e)}
               </div>
               {onOpen && (e.matchId || (e.season && e.round)) && (
                 <Button small variant="quiet" onClick={() => onOpen(e)}>

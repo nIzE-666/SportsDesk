@@ -8,9 +8,18 @@ export type { UclTab } from './TournamentView';
 export function ChampionsView({
   tab,
   onTabChange,
+  onOpenMatch,
 }: {
   tab: UclTab;
   onTabChange: (tab: UclTab) => void;
+  onOpenMatch?: (matchId: string, competitionId?: string) => void;
 }) {
-  return <TournamentView competitionId={CHAMPIONS_LEAGUE_ID} tab={tab} onTabChange={onTabChange} />;
+  return (
+    <TournamentView
+      competitionId={CHAMPIONS_LEAGUE_ID}
+      tab={tab}
+      onTabChange={onTabChange}
+      onOpenMatch={onOpenMatch}
+    />
+  );
 }

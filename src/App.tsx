@@ -190,10 +190,11 @@ function MainApp() {
       const off = await listen<{
         kind: string;
         matchId?: string;
+        leagueId?: string;
         season?: string | number;
         round?: string | number;
       }>('sportsdesk://open-event', ({ payload: e }) => {
-        if (e.kind === 'match' && e.matchId) openFootballMatch(e.matchId);
+        if (e.kind === 'match' && e.matchId) openFootballMatch(e.matchId, e.leagueId);
         if (e.kind === 'f1' && e.season !== undefined && e.round !== undefined)
           openWeekend(e.season, e.round);
         // Notification and legacy links without a place open the event list.

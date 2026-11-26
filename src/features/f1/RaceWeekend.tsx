@@ -12,6 +12,9 @@ import { racePresentation } from './calendarModel';
 import { DiaryMarkButton } from '../diary/DiaryMarkButton';
 import { f1DiaryEvent } from '../diary/diaryModel';
 import { useSourceSummaryAvailable } from './SourceSummary';
+import { SpoilerGate } from '../spoilers/SpoilerGate';
+import { SpoilerToggle } from '../spoilers/SpoilerToggle';
+import { f1SpoilerId } from '../spoilers/spoilerStore';
 
 type Tab = 'qualifying' | 'sprint' | 'race' | 'points';
 const WEEKEND_TABS = [
@@ -57,21 +60,41 @@ export function RaceWeekend({ race }: { race: JolpicaRace }) {
   );
   const active = tab === 'qualifying' ? qualifying : tab === 'sprint' ? sprint : results;
   const sessions = weekendSchedule(race);
+  const presentation = racePresentation(race);
+  const spoilerId = f1SpoilerId(race.season, race.round);
   const refresh = () => {
     results.reload();
     qualifying.reload();
     if (hasSprint) sprint.reload();
   };
   return (
-    <Panel className="race-weekend" aria-label={`Уикенд ${racePresentation(race).title}`}>
+    <Panel className="race-weekend" aria-label={`Уикенд ${presentation.title}`}>
       <PanelHeader
-        title={`${racePresentation(race).flag} ${racePresentation(race).title}`}
+        title={
+          <span className="f1-inline">
+            {presentation.country ? (
+              <span className="calendar-country-code" aria-hidden="true">
+                {presentation.country}
+              </span>
+            ) : null}
+            <span>{presentation.title}</span>
+          </span>
+        }
         action={
-          !aggregated ? (
-            <Button small variant="quiet" onClick={refresh}>
-              Обновить уикенд
-            </Button>
-          ) : undefined
+          <div className="f1-inline">
+            <SpoilerToggle
+              kind="f1"
+              id={spoilerId}
+              label={presentation.title}
+              eventTime={race.time ? `${race.date}T${race.time}` : undefined}
+              compact
+            />
+            {!aggregated ? (
+              <Button small variant="quiet" onClick={refresh}>
+                Обновить уикенд
+              </Button>
+            ) : null}
+          </div>
         }
       />
       <span className="f1-muted">
@@ -103,64 +126,70 @@ export function RaceWeekend({ race }: { race: JolpicaRace }) {
         active={tab}
         onChange={(id) => setTab(id as Tab)}
       />
-      {tab === 'points' ? (
-        <>
-          {(results.loading || sprint.loading) && (
-            <p className="muted small">Обновляем результаты…</p>
-          )}
-          {(results.error || sprint.error) && (
-            <State
-              kind="error"
-              title="Часть очков недоступна"
-              action={
-                <RetryButton
-                  onClick={refresh}
-                  details={results.error ?? sprint.error ?? undefined}
-                />
-              }
-            />
-          )}
-          {results.data?.length || sprint.data?.length ? (
-            <WeekendPointsTable
-              race={results.data ?? []}
-              sprint={sprint.data ?? []}
-              sprintScheduled={hasSprint}
-            />
-          ) : (
-            <State kind="empty" title="Очки ещё не опубликованы" />
-          )}
-          <p className="muted small" title="Пока сессии не завершены, итог может быть неполным.">
-            Сумма очков гонки и спринта.
-          </p>
-        </>
-      ) : tab === 'sprint' && !hasSprint ? (
-        <State kind="empty" title="Спринта в расписании нет" />
-      ) : (
-        <>
-          {active.loading && !active.data && (
-            <State kind="loading" title="Загружаем результаты сессии…" />
-          )}
-          {active.error && (
-            <State
-              kind="error"
-              title="Результаты недоступны"
-              action={<RetryButton onClick={active.reload} details={active.error} />}
-            />
-          )}
-          {active.data && !active.data.length && !active.loading && (
-            <State
-              kind="empty"
-              title="Результаты пока не опубликованы"
-              message="Итоги появятся после сессии."
-            />
-          )}
-          {tab === 'qualifying' && qualifying.data?.length ? (
-            <QualifyingResultsTable rows={qualifying.data} />
-          ) : null}
-          {tab === 'race' && results.data?.length ? <RaceResultsTable rows={results.data} /> : null}
-          {tab === 'sprint' && sprint.data?.length ? <RaceResultsTable rows={sprint.data} /> : null}
-        </>
-      )}
+      <SpoilerGate kind="f1" id={spoilerId}>
+        {tab === 'points' ? (
+          <>
+            {(results.loading || sprint.loading) && (
+              <p className="muted small">Обновляем результаты…</p>
+            )}
+            {(results.error || sprint.error) && (
+              <State
+                kind="error"
+                title="Часть очков недоступна"
+                action={
+                  <RetryButton
+                    onClick={refresh}
+                    details={results.error ?? sprint.error ?? undefined}
+                  />
+                }
+              />
+            )}
+            {results.data?.length || sprint.data?.length ? (
+              <WeekendPointsTable
+                race={results.data ?? []}
+                sprint={sprint.data ?? []}
+                sprintScheduled={hasSprint}
+              />
+            ) : (
+              <State kind="empty" title="Очки ещё не опубликованы" />
+            )}
+            <p className="muted small" title="Пока сессии не завершены, итог может быть неполным.">
+              Сумма очков гонки и спринта.
+            </p>
+          </>
+        ) : tab === 'sprint' && !hasSprint ? (
+          <State kind="empty" title="Спринта в расписании нет" />
+        ) : (
+          <>
+            {active.loading && !active.data && (
+              <State kind="loading" title="Загружаем результаты сессии…" />
+            )}
+            {active.error && (
+              <State
+                kind="error"
+                title="Результаты недоступны"
+                action={<RetryButton onClick={active.reload} details={active.error} />}
+              />
+            )}
+            {active.data && !active.data.length && !active.loading && (
+              <State
+                kind="empty"
+                title="Результаты пока не опубликованы"
+                message="Итоги появятся после сессии."
+              />
+            )}
+            {tab === 'qualifying' && qualifying.data?.length ? (
+              <QualifyingResultsTable rows={qualifying.data} />
+            ) : null}
+            {tab === 'race' && results.data?.length ? (
+              <RaceResultsTable rows={results.data} />
+            ) : null}
+            {tab === 'sprint' && sprint.data?.length ? (
+              <RaceResultsTable rows={sprint.data} />
+            ) : null}
+          </>
+        )}
+      </SpoilerGate>
       <SourceBar
         source={results.source}
         fetchedAt={results.fetchedAt}

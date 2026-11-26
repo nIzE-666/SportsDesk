@@ -5,7 +5,7 @@ import { formatHumanDate } from '../../lib/humanDate';
 import type { MyTab, SettingsCategory } from '../../lib/navigation';
 import { viewState } from '../../lib/viewState';
 import { DiaryView } from '../diary/DiaryView';
-import { getUserTimezone } from '../football/storage';
+import { useUserTimezone } from '../football/storage';
 import { useFavorites } from '../football/FavoritesProvider';
 import { getFavoritesSnapshot } from '../football/favoritesStore';
 import type { FavoritePlayer } from '../football/types';
@@ -63,8 +63,17 @@ const F1_DRIVER_NAMES: Record<string, string> = {
   hulkenberg: 'Нико Хюлькенберг',
 };
 
-const f1TeamName = (id: string) => F1_TEAM_NAMES[id] ?? 'Команда';
-const f1DriverName = (id: string) => F1_DRIVER_NAMES[id] ?? 'Пилот';
+function humanizeF1Id(id: string, fallback: string): string {
+  const words = id
+    .trim()
+    .split(/[_-]+/)
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1));
+  return words.length ? words.join(' ') : fallback;
+}
+
+const f1TeamName = (id: string) => F1_TEAM_NAMES[id] ?? humanizeF1Id(id, 'Команда');
+const f1DriverName = (id: string) => F1_DRIVER_NAMES[id] ?? humanizeF1Id(id, 'Пилот');
 
 function schemePlace(scheme: TacticScheme): string {
   if (scheme.binding.kind === 'match')
@@ -189,10 +198,11 @@ function FavoritesTab({
 
 function SchemesTab({ onOpenMatch }: Pick<MyViewProps, 'onOpenMatch'>) {
   const saved = useTactics();
-  const timezone = getUserTimezone();
+  const timezone = useUserTimezone();
   const [deleting, setDeleting] = useState<string | null>(null);
   const [error, setError] = useState('');
   const schemes = saved.store.schemes;
+  const { catalogue } = getFavoritesSnapshot();
   const remove = (id: string) => {
     setError('');
     try {
@@ -203,9 +213,13 @@ function SchemesTab({ onOpenMatch }: Pick<MyViewProps, 'onOpenMatch'>) {
     }
   };
   const open = (scheme: TacticScheme) => {
+    const club = catalogue.find(
+      (entry) => entry.id === scheme.source.home.id || entry.id === scheme.source.away.id,
+    );
     viewState.write(`match.${scheme.source.matchId}.tab`, 'tactics');
     viewState.write(`tactics.${scheme.source.matchId}.draft`, scheme);
-    onOpenMatch(scheme.source.matchId);
+    if (club?.leagueId) onOpenMatch(scheme.source.matchId, club.leagueId);
+    else onOpenMatch(scheme.source.matchId);
   };
   return (
     <section className="my-tab-panel" aria-label="Схемы">

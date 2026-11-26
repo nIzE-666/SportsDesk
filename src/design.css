@@ -95,8 +95,9 @@ img {
 }
 
 .content {
-  padding: var(--space-24) var(--space-32) var(--space-32);
-  background: none !important;
+  padding: var(--content-pad-y, var(--space-24)) var(--content-pad-x, var(--space-24))
+    var(--space-32);
+  background: none;
   scroll-behavior: smooth;
 }
 .content-inner {
@@ -141,7 +142,7 @@ img {
 
 .insights-row {
   display: grid;
-  grid-template-columns: 1fr 1fr 1.6fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.6fr);
   margin: 19px 0 var(--space-24);
   padding: var(--space-16) var(--space-24);
   background: linear-gradient(
@@ -418,7 +419,7 @@ img {
 }
 .md-header {
   display: grid;
-  grid-template-columns: 1fr 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr);
   align-items: center;
   padding: var(--space-32);
   background:
@@ -454,7 +455,7 @@ img {
 
 .md-overview {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: var(--space-16);
 }
 .summary-p {
@@ -529,7 +530,7 @@ img {
 
 .player-metrics {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: var(--space-4);
   border-top: 1px solid var(--color-border);
   padding-top: var(--space-12);
@@ -547,7 +548,7 @@ img {
 }
 .stat-groups {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: var(--space-16);
 }
 .sp-grid {
@@ -573,7 +574,7 @@ img {
 }
 .compare-selects {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 20px;
 }
 .compare-grid {
@@ -581,7 +582,7 @@ img {
 }
 .compare-row {
   display: grid;
-  grid-template-columns: 1fr 2fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) minmax(0, 1fr);
   text-align: center;
   gap: var(--space-16);
   padding: var(--space-12);
@@ -618,14 +619,14 @@ img {
   gap: 20px;
 }
 .f1-overview-grid {
-  gap: var(--space-16) !important;
+  gap: var(--space-16);
 }
 .f1-title {
   letter-spacing: -0.4px;
 }
 .f1-sourcebar {
   opacity: 0.7;
-  font-size: var(--text-12) !important;
+  font-size: var(--text-12);
 }
 .f1-root > .f1-toolbar {
   padding: 0 0 var(--space-12);
@@ -654,16 +655,7 @@ img {
 ::-webkit-scrollbar-thumb:hover {
   background: color-mix(in srgb, var(--color-text-tertiary) 44%, transparent);
 }
-@media (min-width: 1600px) {
-  .content {
-    padding: var(--space-32) 42px;
-  }
-}
 @media (max-width: 1260px) {
-  .content {
-    padding: var(--space-24);
-  }
-
   .editorial-grid {
     grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
     gap: var(--space-12);
@@ -674,7 +666,7 @@ img {
 }
 @media (max-width: 1050px) {
   .editorial-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .players-grid {
@@ -682,12 +674,8 @@ img {
   }
 }
 @media (max-width: 720px) {
-  .content {
-    padding: var(--space-16);
-  }
-
   .insights-row {
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     padding: var(--space-16);
     gap: var(--space-16);
   }
@@ -813,15 +801,13 @@ img {
   color: var(--color-accent);
 }
 .comparison-picker select {
-  flex: 1;
+  flex: 1 1 200px;
+  min-width: 160px;
   font-size: var(--text-13);
-}
-.comparison-picker > select:last-child {
-  max-width: 210px;
 }
 .versus-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: var(--space-16);
 }
 .versus-driver {
@@ -829,6 +815,10 @@ img {
   align-items: center;
   gap: 20px;
   border-top-width: 2px;
+  min-width: 0;
+}
+.versus-driver > div {
+  min-width: 0;
 }
 
 .versus-driver h2 {
@@ -898,27 +888,6 @@ img {
   margin: 0 0 var(--space-16);
   font-size: var(--text-14);
 }
-.comparison-races table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: var(--text-12);
-  white-space: nowrap;
-}
-.comparison-races th {
-  font-size: var(--text-12);
-  color: var(--color-text-secondary);
-  font-weight: 400;
-}
-.comparison-races td,
-.comparison-races th {
-  padding: var(--space-12);
-  border-bottom: 1px solid var(--color-border);
-  text-align: center;
-}
-.comparison-races td:first-child,
-.comparison-races th:first-child {
-  text-align: left;
-}
 .season-chart {
   min-height: 260px;
 }
@@ -937,13 +906,10 @@ img {
 }
 @media (max-width: 760px) {
   .versus-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .season-metrics {
-    grid-template-columns: 1fr 1fr;
-  }
-  .comparison-picker > select:last-child {
-    max-width: none;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   }
   .comparison-picker {
     gap: var(--space-8);
@@ -1057,16 +1023,6 @@ img {
   color: var(--color-error);
   font-size: var(--text-13);
 }
-@media (max-width: 1260px) {
-  .content {
-    padding: var(--space-24);
-  }
-}
-@media (max-width: 720px) {
-  .content {
-    padding: var(--space-12);
-  }
-}
 @media (prefers-reduced-motion: reduce) {
   .content-inner {
     animation: none;
@@ -1080,9 +1036,6 @@ img {
   background: var(--color-surface-2);
   color: var(--color-text);
   border-color: var(--color-border);
-}
-.app-root[data-theme] .content {
-  padding: var(--space-24);
 }
 .app-root[data-theme] .content-inner {
   max-width: 1440px;

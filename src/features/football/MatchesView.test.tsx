@@ -205,7 +205,7 @@ it('opens the match page from «Разбор» and toggles a favourite star', as
   expect(open).not.toBeNull();
   await act(async () => open!.click());
   expect(onOpenMatch).toHaveBeenCalledWith('today');
-  expect(viewState.read('match.today.tab', 'overview')).toBe('stats');
+  expect(viewState.read('match.today.tab', 'overview')).toBe('overview');
 
   const star = [...host.querySelectorAll<HTMLButtonElement>('button')].find((button) =>
     button.getAttribute('aria-label')?.includes('Arsenal'),

@@ -1,19 +1,21 @@
+import { useState } from 'react';
 import { MonitorPlay, Star, Tv, Wifi, WifiOff } from 'lucide-react';
 
 import { Button, EmptyState, IconButton, StatTile } from '../../kit';
 import type { KinoChannel } from './watchShared';
 
 function ChannelLogo({ channel, tile = false }: { channel: KinoChannel; tile?: boolean }) {
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  const showImage = Boolean(channel.logo && failedUrl !== channel.logo);
   return (
     <span className={tile ? 'watch-channel-logo watch-channel-logo--tile' : 'watch-channel-logo'}>
-      {channel.logo ? (
+      {showImage ? (
         <img
+          key={channel.logo}
           src={channel.logo}
           alt=""
           loading="lazy"
-          onError={(e) => {
-            (e.currentTarget as HTMLImageElement).hidden = true;
-          }}
+          onError={() => setFailedUrl(channel.logo ?? null)}
         />
       ) : (
         <Tv size={tile ? 26 : 16} aria-hidden />

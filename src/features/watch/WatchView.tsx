@@ -68,6 +68,7 @@ export function WatchView({
   requestedChannelId,
 }: { intent?: WatchIntent; requestedChannelId?: number } = {}) {
   const [account, setAccount] = useState<AccountState>({ kind: 'loading' });
+  const statusGeneration = useRef(0);
   const [authPhase, setAuthPhase] = useState<AuthPhase>({ kind: 'idle' });
   const authGeneration = useRef(0);
   const authAttempt = useRef<Promise<string> | null>(null);
@@ -173,13 +174,16 @@ export function WatchView({
   }, [clearAuthTimers]);
 
   const loadStatus = useCallback(async () => {
+    const generation = ++statusGeneration.current;
     setAccount({ kind: 'loading' });
     try {
       await settleKinoCancellations();
       const status = await rpc<SecretStatus>('secret_status');
+      if (statusGeneration.current !== generation) return;
       if (status?.kino) setAccount({ kind: 'signed-in' });
       else setAccount({ kind: 'signed-out' });
     } catch (e) {
+      if (statusGeneration.current !== generation) return;
       setAccount({ kind: 'error', message: cleanError(e) });
     }
   }, []);
@@ -187,6 +191,7 @@ export function WatchView({
   useEffect(() => {
     void loadStatus();
     return () => {
+      statusGeneration.current += 1;
       abandonAuth();
     };
   }, [loadStatus, abandonAuth]);
@@ -372,9 +377,11 @@ export function WatchView({
         },
       ];
     const favoriteIds = new Set(favorites);
-    const recentIdsSet = new Set(recentIds);
-    const recent = visibleChannels.filter((c) => !favoriteIds.has(c.id) && recentIdsSet.has(c.id));
-    const rest = visibleChannels.filter((c) => !favoriteIds.has(c.id) && !recentIdsSet.has(c.id));
+    const recentOrder = new Map(recentIds.map((id, index) => [id, index]));
+    const recent = visibleChannels
+      .filter((c) => !favoriteIds.has(c.id) && recentOrder.has(c.id))
+      .sort((a, b) => (recentOrder.get(a.id) ?? 0) - (recentOrder.get(b.id) ?? 0));
+    const rest = visibleChannels.filter((c) => !favoriteIds.has(c.id) && !recentOrder.has(c.id));
     return [
       {
         id: 'favorites',

@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import TeamBadge from '../../components/TeamBadge';
 import { api } from '../../lib/bridge';
 import { LEAGUES } from '../../lib/navigationMetadata';
+import { retainResource } from '../../lib/resourceHealth';
 import { LoadingBlock, ErrorBlock, EmptyBlock } from '../../components/StateViews';
 import { SourceLine } from '../../components/SourceLine';
 import { Button, Panel } from '../../kit';
@@ -168,43 +169,65 @@ export function StandingsView({
   onOpenTeam: (id: string) => void;
 }) {
   const slug = SLUG_BY_LEAGUE[data.selectedLeagueId];
-  const [standings, setStandings] = useState<SportScoreStandings | null>(null);
+  const [stored, setStored] = useState<{ slug: string; data: SportScoreStandings } | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [fetchedAt, setFetchedAt] = useState<string | null>(null);
   const [stale, setStale] = useState(false);
+  const reqIdRef = useRef(0);
+
+  const standings = stored && stored.slug === slug ? stored.data : null;
+
+  useEffect(
+    () =>
+      slug
+        ? retainResource('sportscore', `standings/?sport=football&slug=${encodeURIComponent(slug)}`)
+        : undefined,
+    [slug],
+  );
 
   const load = useCallback(async () => {
+    const reqId = ++reqIdRef.current;
     if (!slug) {
-      setStandings(null);
+      setStored(null);
       setError(null);
+      setFetchedAt(null);
+      setStale(false);
+      setLoading(false);
       return;
     }
     setLoading(true);
     setError(null);
+    setFetchedAt(null);
+    setStale(false);
     try {
       const reply = await api(
         'sportscore',
         `standings/?sport=football&slug=${encodeURIComponent(slug)}`,
       );
+      if (reqId !== reqIdRef.current) return;
       const payload = reply.payload as any;
       if (!payload || !Array.isArray(payload.tables)) {
         throw new Error('Источник не вернул таблицу для этой лиги');
       }
-      setStandings(payload as SportScoreStandings);
+      setStored({ slug, data: payload as SportScoreStandings });
       setFetchedAt(reply.fetchedAt ?? null);
       setStale(reply.stale);
     } catch (e) {
-      setStandings(null);
+      if (reqId !== reqIdRef.current) return;
+      setStored(null);
       setError(e instanceof Error ? e.message : 'Ошибка загрузки таблицы');
       setStale(true);
     } finally {
-      setLoading(false);
+      if (reqId === reqIdRef.current) setLoading(false);
     }
   }, [slug]);
 
   useEffect(() => {
     void load();
+    return () => {
+      reqIdRef.current += 1;
+    };
   }, [load]);
 
   const tables = standings?.tables ?? [];

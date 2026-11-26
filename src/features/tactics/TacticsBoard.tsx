@@ -241,16 +241,16 @@ export function TacticsBoard({
               </label>
             </div>
             <div className="tactics-source">
-              <strong>Исходный состав при создании схемы</strong>
+              <span className="tactics-source__label">Исходный состав:</span>
               <span>
-                {draft.source.home.name}: {sourceStatus(draft.source.homeConfirmed)}
-                {draft.source.homeFormation && ` · ${draft.source.homeFormation}`}
+                {draft.source.home.name} ({sourceStatus(draft.source.homeConfirmed)}
+                {draft.source.homeFormation && ` · ${draft.source.homeFormation}`})
               </span>
+              <span aria-hidden="true">·</span>
               <span>
-                {draft.source.away.name}: {sourceStatus(draft.source.awayConfirmed)}
-                {draft.source.awayFormation && ` · ${draft.source.awayFormation}`}
+                {draft.source.away.name} ({sourceStatus(draft.source.awayConfirmed)}
+                {draft.source.awayFormation && ` · ${draft.source.awayFormation}`})
               </span>
-              <p className="muted">Это ваша копия: исходный состав не меняется.</p>
             </div>
             <div className="tactics-actions">
               <Button
@@ -554,24 +554,28 @@ export function TacticsBoard({
             <details className="tactics-arrow-editor">
               <summary>Стрелки без мыши · {draft.arrows.length}</summary>
               <div className="tactics-coordinate-pair">
-                {(['x1', 'y1', 'x2', 'y2'] as const).map((key) => (
-                  <label key={key}>
-                    {
-                      { x1: 'Начало X, %', y1: 'Начало Y, %', x2: 'Конец X, %', y2: 'Конец Y, %' }[
-                        key
-                      ]
-                    }
-                    <input
-                      aria-label={key}
-                      type="number"
-                      min="0"
-                      max="100"
-                      value={arrowForm[key]}
-                      disabled={compare}
-                      onChange={(e) => setArrowForm({ ...arrowForm, [key]: e.target.value })}
-                    />
-                  </label>
-                ))}
+                {(['x1', 'y1', 'x2', 'y2'] as const).map((key) => {
+                  const label = {
+                    x1: 'Начало X, %',
+                    y1: 'Начало Y, %',
+                    x2: 'Конец X, %',
+                    y2: 'Конец Y, %',
+                  }[key];
+                  return (
+                    <label key={key}>
+                      {label}
+                      <input
+                        aria-label={label}
+                        type="number"
+                        min="0"
+                        max="100"
+                        value={arrowForm[key]}
+                        disabled={compare}
+                        onChange={(e) => setArrowForm({ ...arrowForm, [key]: e.target.value })}
+                      />
+                    </label>
+                  );
+                })}
               </div>
               <Button
                 small

@@ -33,5 +33,14 @@ it('displays metres as kilometres with Russian decimal notation without changing
 });
 it('translates a known group title and leaves an unknown one as the source sent it', () => {
   expect(statGroupLabel('summary', 'Summary')).toBe('Главное');
+  expect(statGroupLabel('defending', 'Defending')).toBe('Оборона');
   expect(statGroupLabel('custom', 'Custom group')).toBe('Custom group');
+});
+
+it('translates defending/duels/long-balls labels and appends % to raw possession values', () => {
+  expect(statLabel('duels_won', 'Duels won')).toBe('Выигранные единоборства');
+  expect(statLabel('long_balls', 'Long balls')).toBe('Длинные передачи');
+  expect(formatTeamStat('58', 'integer', 'ball_possession')).toBe('58%');
+  expect(formatTeamStat('58%', 'integer', 'ballpossesion')).toBe('58%');
+  expect(formatTeamStat('', 'integer', 'ball_possession')).toBe('—');
 });

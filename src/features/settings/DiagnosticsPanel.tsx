@@ -1,13 +1,28 @@
 import { useEffect, useState } from 'react';
 import { Button, Disclosure, Panel, PanelHeader } from '../../kit';
 import { getResourceDiagnostics, subscribeHealth } from '../../lib/resourceHealth';
+import { useUserTimezone } from '../football/storage';
 import {
   getUiErrors,
   readDiagnostics,
   sanitizeDetails,
   type BackendDiagnostics,
 } from '../../lib/diagnostics';
+function formatDiagnosticTime(ms: number, timezone: string): string {
+  try {
+    return new Intl.DateTimeFormat('ru-RU', {
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      timeZone: timezone,
+    }).format(ms);
+  } catch {
+    return new Date(ms).toLocaleTimeString('ru-RU');
+  }
+}
+
 export function DiagnosticsPanel() {
+  const timezone = useUserTimezone();
   const [backend, setBackend] = useState<BackendDiagnostics | null>(null),
     [resources, setResources] = useState(getResourceDiagnostics),
     [message, setMessage] = useState(''),
@@ -101,7 +116,7 @@ export function DiagnosticsPanel() {
             .reverse()
             .map((e, i) => (
               <p className="muted small" key={i}>
-                {new Date(e.at).toLocaleTimeString('ru-RU')} · {e.source} · {e.code} · {e.resource}
+                {formatDiagnosticTime(e.at, timezone)} · {e.source} · {e.code} · {e.resource}
               </p>
             ))}
           {getUiErrors().map((e, i) => (

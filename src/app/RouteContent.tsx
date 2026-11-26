@@ -4,7 +4,7 @@ import { PageFrame } from '../components/PageFrame';
 import { SectionBoundary } from '../components/SectionBoundary';
 import { LoadingBlock } from '../components/StateViews';
 import { UpdateNotice } from '../features/settings/Updates';
-import { getUserTimezone } from '../features/football/storage';
+import { useUserTimezone } from '../features/football/storage';
 import {
   CHAMPIONS_LEAGUE_ID,
   competitionKind,
@@ -79,6 +79,7 @@ export function RouteContent({
   onOpenMatch,
   onOpenWeekend,
 }: RouteContentProps) {
+  const timezone = useUserTimezone();
   const competitionId =
     route.kind === 'football' || route.kind === 'football-match' ? route.competitionId : leagueId;
   const competition = competitionKind(competitionId);
@@ -115,7 +116,12 @@ export function RouteContent({
   }, [route]);
   const setUclTab = (tab: UclTab) =>
     onNavigate({ kind: 'football', competitionId: CHAMPIONS_LEAGUE_ID, tab });
-  const setCupTab = (tab: CupTab) => onNavigate({ kind: 'football', competitionId: cupId, tab });
+  const setCupTab = (tab: CupTab) =>
+    onNavigate({
+      kind: 'football',
+      competitionId: competition === 'cup' ? competitionId : cupId,
+      tab,
+    });
 
   return (
     <>
@@ -207,12 +213,17 @@ export function RouteContent({
         )}
         {!auxiliary && route.kind === 'football' && competition === 'ucl' && (
           <SectionBoundary name="Раздел" resetKey={`ucl.${uclTab}.${cupId}`}>
-            <ChampionsView tab={uclTab} onTabChange={setUclTab} />
+            <ChampionsView tab={uclTab} onTabChange={setUclTab} onOpenMatch={onOpenMatch} />
           </SectionBoundary>
         )}
         {!auxiliary && route.kind === 'football' && competition === 'cup' && (
           <SectionBoundary name="Раздел" resetKey={`cup.${cupTab}.${cupId}`}>
-            <CupsView competitionId={route.competitionId} tab={cupTab} onTabChange={setCupTab} />
+            <CupsView
+              competitionId={route.competitionId}
+              tab={cupTab}
+              onTabChange={setCupTab}
+              onOpenMatch={onOpenMatch}
+            />
           </SectionBoundary>
         )}
         {!auxiliary && route.kind === 'f1' && (
@@ -276,7 +287,7 @@ export function RouteContent({
         <span>
           SPORTSDESK <span className="app-footer-dot" aria-hidden="true" />
         </span>
-        <span>Время событий · {getUserTimezone()}</span>
+        <span>Время событий · {timezone}</span>
       </footer>
     </>
   );

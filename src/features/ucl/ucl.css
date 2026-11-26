@@ -6,6 +6,7 @@
 }
 .ucl-toolbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
   gap: var(--space-12);
@@ -291,11 +292,11 @@
   border-radius: var(--radius-round);
   background: var(--color-surface-3);
 }
-.scorer-card > strong {
+.scorer-card strong {
   font-size: var(--text-12);
   font-weight: var(--weight-semibold);
 }
-.scorer-card > small {
+.scorer-card small {
   color: var(--color-text-secondary);
   font-size: var(--text-12);
 }
@@ -384,13 +385,10 @@
 }
 @media (max-width: 800px) {
   .ucl-stat-summary {
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   }
   .scorer-grid {
-    grid-template-columns: 1fr 1fr;
-  }
-  .ucl-toolbar > .ui-button {
-    display: none;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   }
   .ucl-logo-wall {
     grid-template-columns: repeat(auto-fill, minmax(70px, 1fr));

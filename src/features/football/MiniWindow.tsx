@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Pin, Radio, WifiOff, X } from 'lucide-react';
 import { isTauriRuntime, rpc } from '../../lib/bridge';
 import { formatHumanDateTime } from '../../lib/humanDate';
-import { getString, getUserTimezone, formatUpdatedAt } from './storage';
+import { getString, useUserTimezone, formatUpdatedAt } from './storage';
 import { classifyMatchStatus } from '../../lib/sportsIdentity';
 import { Button, EmptyState, IconButton, MatchRow, type MatchRowStatus } from '../../kit';
 import { loadLiveFeed, minuteLabel, type LiveMatch } from './liveFeed';
@@ -24,6 +24,8 @@ function rowStatus(m: FlatMatch): MatchRowStatus {
   if (state === 'live') return 'live';
   if (state === 'finished') return 'finished';
   if (state === 'postponed') return 'postponed';
+  if (state === 'cancelled') return 'cancelled';
+  if (state === 'unknown') return 'unknown';
   return 'scheduled';
 }
 
@@ -48,6 +50,7 @@ export function MiniWindow() {
     getString('sportsdesk.density') === 'compact' ? 'compact' : 'default',
   );
   const mounted = useRef(true);
+  const reqIdRef = useRef(0);
   // Список «без спойлеров» общий с главным окном через localStorage.
   const spoilers = useSpoilerSet();
 
@@ -72,9 +75,10 @@ export function MiniWindow() {
   }, []);
 
   const load = useCallback(async (automatic = false) => {
+    const reqId = ++reqIdRef.current;
     try {
       const reply = await loadLiveFeed(automatic);
-      if (!mounted.current) return;
+      if (!mounted.current || reqId !== reqIdRef.current) return;
       const list = reply.matches;
       setMatches(list.filter((m) => m && (m.home || m.away)));
       setError(
@@ -84,7 +88,7 @@ export function MiniWindow() {
       );
       setUpdatedAt(reply.fetchedAt ?? new Date().toISOString());
     } catch (e) {
-      if (!mounted.current) return;
+      if (!mounted.current || reqId !== reqIdRef.current) return;
       setError(e instanceof Error ? e.message : 'Нет данных');
     }
   }, []);
@@ -122,7 +126,7 @@ export function MiniWindow() {
     };
   }, [load]);
 
-  const tz = getUserTimezone();
+  const tz = useUserTimezone();
   const shown = matches
     .filter((m) => classifyMatchStatus(m.status, m.status_text) !== 'cancelled')
     .slice(0, 12);
@@ -181,6 +185,7 @@ export function MiniWindow() {
         )}
         {shown.map((m, i) => {
           const status = rowStatus(m);
+          const minute = status === 'live' ? minuteLabel(m.status_text ?? null) : null;
           const kickOff = status === 'scheduled' && m.time ? shortKickOff(m.time, tz) : null;
           return (
             <MatchRow
@@ -190,15 +195,17 @@ export function MiniWindow() {
               home={{ name: m.home ?? '—', imageUrl: m.home_image_url ?? null }}
               away={{ name: m.away ?? '—', imageUrl: m.away_image_url ?? null }}
               time={
-                kickOff
-                  ? kickOff.time
-                  : m.time
-                    ? formatHumanDateTime(m.time, tz)
-                    : (m.status_text ?? null)
+                status === 'live' && minute
+                  ? null
+                  : kickOff
+                    ? kickOff.time
+                    : m.time
+                      ? formatHumanDateTime(m.time, tz)
+                      : (m.status_text ?? null)
               }
               timeNote={kickOff?.note ?? undefined}
               status={status}
-              minute={status === 'live' ? minuteLabel(m.status_text ?? null) : null}
+              minute={minute}
               score={{ home: m.home_score ?? null, away: m.away_score ?? null }}
               hideScore={spoilers.has(spoilerKey('football', m.id))}
             />

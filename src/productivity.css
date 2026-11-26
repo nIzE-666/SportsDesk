@@ -19,6 +19,7 @@
 .command-hint {
   margin: 0;
   padding: var(--space-8) var(--space-16);
+  border-top: 1px solid var(--color-border);
   color: var(--color-text-secondary);
   font-size: var(--text-12);
   line-height: 16px;
@@ -26,6 +27,7 @@
 .command-results {
   overflow: auto;
   padding: var(--space-8);
+  scroll-padding-bottom: var(--space-8);
 }
 .command-results > button {
   display: flex;

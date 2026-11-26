@@ -6,7 +6,7 @@ import { Badge, Button, SegmentedControl } from '../../kit';
 import { formatHumanDateTime } from '../../lib/humanDate';
 import { getUserTimezone } from '../football/storage';
 import { CatchUpPanel } from './CatchUpPanel';
-import { spoilerSafeBody, useSpoilerSet } from '../spoilers/spoilerStore';
+import { spoilerSafeBody, spoilerSafeTitle, useSpoilerSet } from '../spoilers/spoilerStore';
 import { eventFilterChoices, filterEvents, type EventFilter } from './eventFilters';
 import { notifyEventsChanged } from './unreadEvents';
 const FILTER_LABELS: Record<Exclude<EventFilter, 'unread'>, string> = {
@@ -62,7 +62,7 @@ export function EventCenter({ onOpen }: { onOpen: (event: SportsEvent) => void }
           );
       })
       .catch((e) => {
-        if (active) setError(e.message ?? 'Не удалось загрузить события.');
+        if (active) setError(e instanceof Error ? e.message : 'Не удалось загрузить события.');
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -194,7 +194,7 @@ export function EventCenter({ onOpen }: { onOpen: (event: SportsEvent) => void }
                 {formatHumanDateTime(e.occurredAt, getUserTimezone())}
               </time>
             </div>
-            <h2>{e.title}</h2>
+            <h2>{spoilerSafeTitle(spoilers, e)}</h2>
             <p>{spoilerSafeBody(spoilers, e)}</p>
             <div className="event-actions">
               {(e.matchId || (e.season && e.round)) && (

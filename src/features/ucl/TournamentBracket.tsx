@@ -115,7 +115,7 @@ function TieCard({ tie, onOpen }: { tie: BracketTie; onOpen: (id: string) => voi
         } матчи пары`}
         ariaExpanded={open}
       />
-      {tie.complete && !tie.winnerId && (
+      {tie.complete && !tie.winnerId && !hiddenLeg && (
         <em className="bracket-tie__note">Итоговый победитель не указан источником</em>
       )}
       {open && (

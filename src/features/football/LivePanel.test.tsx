@@ -164,14 +164,14 @@ describe('LivePanel', () => {
     const group = host.querySelector('[role="radiogroup"][aria-label="Фильтр ленты"]')!;
     expect(
       [...group.querySelectorAll('[role="radio"]')].map((button) => button.textContent),
-    ).toEqual(['Все (3)', 'Live (1)', 'Завершённые', 'Избранные (1)']);
+    ).toEqual(['Все (3)', 'В игре (1)', 'Завершённые (1)', 'Избранные (1)']);
 
-    await chooseLiveFilter(host, 'Live (1)');
+    await chooseLiveFilter(host, 'В игре (1)');
     expect(host.querySelectorAll('.ui-match-row')).toHaveLength(1);
     expect(rowFor(host, 'Arsenal')?.textContent).toContain("67'");
     expect(rowFor(host, 'Everton')).toBeNull();
 
-    await chooseLiveFilter(host, 'Завершённые');
+    await chooseLiveFilter(host, 'Завершённые (1)');
     expect(host.querySelectorAll('.ui-match-row')).toHaveLength(1);
     expect(rowFor(host, 'Everton')?.textContent).toContain('2 : 1');
 
@@ -187,14 +187,14 @@ describe('LivePanel', () => {
   it('remembers the live feed filter', async () => {
     vi.mocked(api).mockResolvedValue(reply(LIVE_DAY));
     await render();
-    await chooseLiveFilter(host, 'Завершённые');
+    await chooseLiveFilter(host, 'Завершённые (1)');
     expect(viewState.read('football.live.filter', 'all')).toBe('finished');
-    expect(liveFilterButton(host, 'Завершённые').getAttribute('aria-checked')).toBe('true');
+    expect(liveFilterButton(host, 'Завершённые (1)').getAttribute('aria-checked')).toBe('true');
 
     await act(async () => root.unmount());
     root = createRoot(host);
     await render();
-    expect(liveFilterButton(host, 'Завершённые').getAttribute('aria-checked')).toBe('true');
+    expect(liveFilterButton(host, 'Завершённые (1)').getAttribute('aria-checked')).toBe('true');
     expect(host.querySelectorAll('.ui-match-row')).toHaveLength(1);
     expect(rowFor(host, 'Everton')).not.toBeNull();
   });
@@ -223,7 +223,7 @@ describe('LivePanel', () => {
       }),
     );
     await render();
-    await chooseLiveFilter(host, 'Завершённые');
+    await chooseLiveFilter(host, 'Завершённые (0)');
     expect(host.querySelectorAll('.ui-match-row')).toHaveLength(0);
     expect(host.textContent).toContain('Нет матчей в выбранном фильтре');
     expect(host.textContent).toContain('Попробуйте другой фильтр.');

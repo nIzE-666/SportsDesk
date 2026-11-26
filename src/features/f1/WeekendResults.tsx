@@ -13,13 +13,13 @@ export function RaceResultsTable({ rows }: { rows: JolpicaResultEntry[] }) {
             <th className="ui-table__num">Поз.</th>
             <th>Пилот</th>
             <th>Команда</th>
-            <th>Очки</th>
+            <th className="ui-table__num">Очки</th>
             <th>Статус / время</th>
           </tr>
         </thead>
         <tbody>
-          {rows.map((row) => (
-            <tr key={row.Driver.driverId}>
+          {rows.map((row, index) => (
+            <tr key={`${row.Driver.driverId}-${index}`}>
               <td className="ui-table__num">{positionText(row.positionText ?? row.position)}</td>
               <td>
                 <DriverName givenName={row.Driver.givenName} familyName={row.Driver.familyName} />
@@ -51,14 +51,14 @@ export function QualifyingResultsTable({ rows }: { rows: JolpicaQualifyingEntry[
             <th className="ui-table__num">Поз.</th>
             <th>Пилот</th>
             <th>Команда</th>
-            <th>Q1</th>
-            <th>Q2</th>
-            <th>Q3</th>
+            <th className="ui-table__num">Q1</th>
+            <th className="ui-table__num">Q2</th>
+            <th className="ui-table__num">Q3</th>
           </tr>
         </thead>
         <tbody>
-          {rows.map((row) => (
-            <tr key={row.Driver.driverId}>
+          {rows.map((row, index) => (
+            <tr key={`${row.Driver.driverId}-${index}`}>
               <td className="ui-table__num">{row.position ?? '—'}</td>
               <td>
                 <DriverName givenName={row.Driver.givenName} familyName={row.Driver.familyName} />
@@ -97,9 +97,9 @@ export function WeekendPointsTable({
         <thead>
           <tr>
             <th>Пилот</th>
-            <th>Гонка</th>
-            <th>Спринт</th>
-            <th>Опубликовано очков</th>
+            <th className="ui-table__num">Гонка</th>
+            <th className="ui-table__num">Спринт</th>
+            <th className="ui-table__num">Опубликовано очков</th>
           </tr>
         </thead>
         <tbody>

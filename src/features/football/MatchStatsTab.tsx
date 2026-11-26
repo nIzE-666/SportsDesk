@@ -133,11 +133,11 @@ function StatGroupBlock({
             aria-label={`${label}: ${homeName} ${item.home || 'нет данных'}, ${awayName} ${item.away || 'нет данных'}`}
           >
             <span className="stat-value stat-home" title={homeName}>
-              {formatTeamStat(item.home, item.format_type)}
+              {formatTeamStat(item.home, item.format_type, item.key)}
             </span>
             <span className="stat-label">{label}</span>
             <span className="stat-value stat-away" title={awayName}>
-              {formatTeamStat(item.away, item.format_type)}
+              {formatTeamStat(item.away, item.format_type, item.key)}
             </span>
           </div>
         );

@@ -17,28 +17,15 @@ import { useResultHidden } from '../spoilers/spoilerStore';
 import { CUP_COMPETITIONS } from '../ucl/cups';
 import { clubKey } from './clubNames';
 import { useFavorites } from './FavoritesProvider';
-import { isFollowedCompetition } from './liveCompetitions';
+import { FOLLOWED_COMPETITION_IDS, isFollowedCompetition } from './liveCompetitions';
 import { findPitchMatchId, useLiveMatches, type PitchMatchReference } from './liveData';
 import { minuteLabel } from './liveFeed';
 import type { LiveMatch, LiveState } from './liveSources';
-import { getUserTimezone } from './storage';
+import { useUserTimezone } from './storage';
 import { MatchList } from './MatchList';
 
 export { minuteLabel } from './liveFeed';
 
-/** The same ten followed competitions the panel has always shown. */
-const LEAGUE_IDS = [
-  'l_4WFCIZ',
-  'l_0ErfuF',
-  'l_0ALvwF',
-  'l_1Isor4',
-  'l_3FJFUl',
-  'l_0eg6C9',
-  'l_0bfbkO',
-  'l_38d9HA',
-  'l_2WZ2tt',
-  'l_1XLtP0',
-] as const;
 const COMPETITION_LABELS = new Map<string, string>([
   ...LEAGUES.map((league) => [league.id, league.label] as const),
   ...CUP_COMPETITIONS.map((cup) => [cup.id, cup.title] as const),
@@ -105,12 +92,12 @@ const LIVE_FILTERS: readonly string[] = ['all', 'live', 'finished', 'favorites']
  * clubs and competitions, grouped by day, with the source line of the live feed.
  */
 export function LivePanel({ pitchMatches = [], onOpenMatch }: LivePanelProps) {
-  const timezone = getUserTimezone();
+  const timezone = useUserTimezone();
   const { favoriteTeamNames } = useFavorites();
   const modules = useModules();
   // Список турниров внутри экрана следует выключателям модулей.
   const visibleLeagueIds = useMemo(
-    () => LEAGUE_IDS.filter((id) => isCompetitionVisible(id)),
+    () => FOLLOWED_COMPETITION_IDS.filter((id) => isCompetitionVisible(id)),
     // modules is the value read from storage; isCompetitionVisible reads the same snapshot.
     [modules],
   );
@@ -148,6 +135,7 @@ export function LivePanel({ pitchMatches = [], onOpenMatch }: LivePanelProps) {
     [personalMatches, isFavorite],
   );
   const liveCount = personalMatches.filter((match) => match.state === 'live').length;
+  const finishedCount = personalMatches.filter((match) => match.state === 'finished').length;
   const visible = useMemo(() => {
     if (filter === 'live') return personalMatches.filter((match) => match.state === 'live');
     if (filter === 'finished') return personalMatches.filter((match) => match.state === 'finished');
@@ -164,8 +152,8 @@ export function LivePanel({ pitchMatches = [], onOpenMatch }: LivePanelProps) {
           onChange={(id) => setFilter(id as LiveFilter)}
           items={[
             { id: 'all', label: `Все (${personalMatches.length})` },
-            { id: 'live', label: `Live (${liveCount})` },
-            { id: 'finished', label: 'Завершённые' },
+            { id: 'live', label: `В игре (${liveCount})` },
+            { id: 'finished', label: `Завершённые (${finishedCount})` },
             { id: 'favorites', label: `Избранные (${favoriteList.length})` },
           ]}
         />

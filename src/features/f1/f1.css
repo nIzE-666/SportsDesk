@@ -460,6 +460,30 @@
   color: var(--color-text);
 }
 
+.f1-root .ui-panel > .ui-table-scroll {
+  border: 0;
+  border-radius: 0;
+}
+
+.f1-row-trigger.ui-button {
+  justify-content: flex-start;
+  height: auto;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-text);
+  font-size: var(--text-14);
+  font-weight: var(--weight-semibold);
+  text-align: left;
+  white-space: normal;
+}
+
+.f1-row-trigger.ui-button:hover:not(:disabled) {
+  background: transparent;
+  color: var(--color-accent);
+}
+
 .f1-stint-bar {
   display: flex;
   height: 26px;

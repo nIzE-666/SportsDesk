@@ -229,7 +229,12 @@ pub fn update_football(app: &AppHandle, matches: &[crate::poller::FlatMatch], ti
                     m.away.as_deref().unwrap_or("—")
                 ),
                 start,
-                target: serde_json::json!({"kind":"match","matchId":m.id}),
+                target: match &m.league_id {
+                    Some(league_id) => {
+                        serde_json::json!({"kind":"match","matchId":m.id,"leagueId":league_id})
+                    }
+                    None => serde_json::json!({"kind":"match","matchId":m.id}),
+                },
             })
         })
         .collect();
@@ -238,30 +243,38 @@ pub fn update_football(app: &AppHandle, matches: &[crate::poller::FlatMatch], ti
     }
     rebuild(app, timezone);
 }
-pub fn update_f1(app: &AppHandle, payload: &serde_json::Value, timezone: &str) {
+
+fn f1_scheduled_events(payload: &serde_json::Value, now_ms: i64) -> Vec<ScheduledEvent> {
     let mut events = Vec::new();
     if let Some(races) = payload
         .pointer("/MRData/RaceTable/Races")
         .and_then(serde_json::Value::as_array)
     {
         for race in races {
-            for (field, label) in [
-                ("", "Гонка"),
-                ("FirstPractice", "Практика 1"),
-                ("SecondPractice", "Практика 2"),
-                ("ThirdPractice", "Практика 3"),
-                ("Qualifying", "Квалификация"),
-                ("Sprint", "Спринт"),
-                ("SprintQualifying", "Спринт-квалификация"),
-            ] {
-                let node = if field.is_empty() { race } else { &race[field] };
+            let sessions: [(&str, &str, Option<&serde_json::Value>); 7] = [
+                ("", "Гонка", Some(race)),
+                ("FirstPractice", "Практика 1", race.get("FirstPractice")),
+                ("SecondPractice", "Практика 2", race.get("SecondPractice")),
+                ("ThirdPractice", "Практика 3", race.get("ThirdPractice")),
+                ("Qualifying", "Квалификация", race.get("Qualifying")),
+                ("Sprint", "Спринт", race.get("Sprint")),
+                (
+                    "SprintQualifying",
+                    "Спринт-квалификация",
+                    race.get("SprintQualifying")
+                        .filter(|v| !v.is_null())
+                        .or_else(|| race.get("SprintShootout").filter(|v| !v.is_null())),
+                ),
+            ];
+            for (field, label, node) in sessions {
+                let Some(node) = node else { continue };
                 let date = node["date"].as_str().unwrap_or("");
                 let time = node["time"].as_str().unwrap_or("");
                 let Ok(start) = chrono::DateTime::parse_from_rfc3339(&format!("{date}T{time}"))
                 else {
                     continue;
                 };
-                if start.timestamp_millis() <= crate::cache::now_ms() {
+                if start.timestamp_millis() <= now_ms {
                     continue;
                 }
                 let season = race["season"].as_str().unwrap_or("");
@@ -278,6 +291,11 @@ pub fn update_f1(app: &AppHandle, payload: &serde_json::Value, timezone: &str) {
             }
         }
     }
+    events
+}
+
+pub fn update_f1(app: &AppHandle, payload: &serde_json::Value, timezone: &str) {
+    let events = f1_scheduled_events(payload, crate::cache::now_ms());
     if let Ok(mut state) = app.state::<Mutex<TraySchedule>>().lock() {
         state.f1 = events;
     }
@@ -340,5 +358,40 @@ mod tests {
         std::fs::write(&path, "invalid").unwrap();
         assert!(read_saved_mode(&path));
         assert!(read_saved_mode(&dir.join("missing.json")));
+    }
+
+    #[test]
+    fn f1_scheduled_events_supports_sprint_shootout_alias_and_deduplicates() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-11-01T00:00:00Z")
+            .unwrap()
+            .timestamp_millis();
+        let shootout_only = serde_json::json!({
+            "MRData": { "RaceTable": { "Races": [{
+                "season": "2026", "round": "21", "raceName": "Гран-при Бразилии",
+                "date": "2026-11-08", "time": "17:00:00Z",
+                "SprintShootout": { "date": "2026-11-06", "time": "18:30:00Z" }
+            }] } }
+        });
+        let events = f1_scheduled_events(&shootout_only, now);
+        assert!(events
+            .iter()
+            .any(|e| e.id == "f1:2026:21:SprintQualifying" && e.title.contains("Спринт-квалификация")));
+
+        let both = serde_json::json!({
+            "MRData": { "RaceTable": { "Races": [{
+                "season": "2026", "round": "21", "raceName": "Гран-при Бразилии",
+                "date": "2026-11-08", "time": "17:00:00Z",
+                "SprintQualifying": { "date": "2026-11-06", "time": "18:30:00Z" },
+                "SprintShootout": { "date": "2026-11-06", "time": "18:30:00Z" }
+            }] } }
+        });
+        let deduped = f1_scheduled_events(&both, now);
+        assert_eq!(
+            deduped
+                .iter()
+                .filter(|e| e.id == "f1:2026:21:SprintQualifying")
+                .count(),
+            1
+        );
     }
 }

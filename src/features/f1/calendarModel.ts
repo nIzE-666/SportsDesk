@@ -31,6 +31,43 @@ const TITLES: Record<string, [string, string]> = {
   'Abu Dhabi Grand Prix': ['Гран-при Абу-Даби', 'AE'],
   'Emilia Romagna Grand Prix': ['Гран-при Эмилии-Романьи', 'IT'],
 };
+const COUNTRIES_RU: Record<string, string> = {
+  Australia: 'Австралия',
+  Austria: 'Австрия',
+  Azerbaijan: 'Азербайджан',
+  Bahrain: 'Бахрейн',
+  Belgium: 'Бельгия',
+  Brazil: 'Бразилия',
+  Canada: 'Канада',
+  China: 'Китай',
+  France: 'Франция',
+  Germany: 'Германия',
+  Hungary: 'Венгрия',
+  Italy: 'Италия',
+  Japan: 'Япония',
+  Mexico: 'Мексика',
+  Monaco: 'Монако',
+  Netherlands: 'Нидерланды',
+  Portugal: 'Португалия',
+  Qatar: 'Катар',
+  'Saudi Arabia': 'Саудовская Аравия',
+  Singapore: 'Сингапур',
+  Spain: 'Испания',
+  Turkey: 'Турция',
+  UAE: 'ОАЭ',
+  'United Arab Emirates': 'ОАЭ',
+  UK: 'Великобритания',
+  'United Kingdom': 'Великобритания',
+  USA: 'США',
+  'United States': 'США',
+};
+
+export function countryLabel(country?: string | null): string {
+  if (!country) return '';
+  const trimmed = country.trim();
+  return COUNTRIES_RU[trimmed] ?? trimmed;
+}
+
 /** Русское название Гран-при и флаг страны по английскому названию из Jolpica. */
 export function grandPrixTitle(raceName: string) {
   const [title, country] = TITLES[raceName] ?? [raceName, ''];

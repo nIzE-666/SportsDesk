@@ -201,6 +201,44 @@ export function scoreText(
 }
 
 export const HIDDEN_EVENT_BODY = 'Результат скрыт — откройте матч и нажмите «Показать результат».';
+export const HIDDEN_EVENT_TITLE = 'Событие матча';
+export const HIDDEN_F1_EVENT_TITLE = 'Событие Формулы 1';
+
+function isEventHidden(
+  hidden: ReadonlySet<string>,
+  event: {
+    sport: string;
+    kind: string;
+    matchId?: string;
+    season?: string;
+    round?: string;
+  },
+): boolean {
+  if (event.kind === 'reminder') return false;
+  // Итоги этапа Формулы 1 привязаны к сезону и этапу, а не к id матча.
+  if (event.sport === 'f1' && event.season && event.round) {
+    return hidden.has(spoilerKey('f1', f1SpoilerId(event.season, event.round)));
+  }
+  if (!event.matchId) return false;
+  const kind: SpoilerKind = event.sport === 'f1' ? 'f1' : 'football';
+  return hidden.has(spoilerKey(kind, event.matchId));
+}
+
+/** Заголовок события ленты без спойлера (например, «Гол · 90+3′» скрывается). */
+export function spoilerSafeTitle(
+  hidden: ReadonlySet<string>,
+  event: {
+    sport: string;
+    kind: string;
+    title: string;
+    matchId?: string;
+    season?: string;
+    round?: string;
+  },
+): string {
+  if (!isEventHidden(hidden, event)) return event.title;
+  return event.sport === 'f1' ? HIDDEN_F1_EVENT_TITLE : HIDDEN_EVENT_TITLE;
+}
 
 /** Текст события ленты без спойлера: напоминания безопасны, остальное скрывается. */
 export function spoilerSafeBody(
@@ -214,14 +252,5 @@ export function spoilerSafeBody(
     round?: string;
   },
 ): string {
-  if (event.kind === 'reminder') return event.body;
-  // Итоги этапа Формулы-1 привязаны к сезону и этапу, а не к id матча.
-  if (event.sport === 'f1' && event.season && event.round) {
-    return hidden.has(spoilerKey('f1', f1SpoilerId(event.season, event.round)))
-      ? HIDDEN_EVENT_BODY
-      : event.body;
-  }
-  if (!event.matchId) return event.body;
-  const kind: SpoilerKind = event.sport === 'f1' ? 'f1' : 'football';
-  return hidden.has(spoilerKey(kind, event.matchId)) ? HIDDEN_EVENT_BODY : event.body;
+  return isEventHidden(hidden, event) ? HIDDEN_EVENT_BODY : event.body;
 }

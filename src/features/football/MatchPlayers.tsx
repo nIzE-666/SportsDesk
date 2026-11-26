@@ -9,7 +9,7 @@ import { useFavorites } from './FavoritesProvider';
 import { SeasonPlayerPanel } from './SeasonPlayerPanel';
 import { PlayerFormPanel } from './PlayerFormPanel';
 import { formatHumanDate } from '../../lib/humanDate';
-import { getUserTimezone } from './storage';
+import { useUserTimezone } from './storage';
 import { formatDistanceStat, formatTeamStat, statGroupLabel, statLabel } from './statLabels';
 import './matchPlayers.css';
 import type {
@@ -185,6 +185,15 @@ function canonicalNumber(entry: PlayerMatchEntry, keys: string[]): number | null
   return null;
 }
 
+function readPlayerMinutes(entry: PlayerMatchEntry | null): number | null {
+  if (!entry) return null;
+  return (
+    canonicalNumber(entry, ['minutes_played', 'minutes']) ??
+    numericStat(entry, 'Сыграно минут') ??
+    numericStat(entry, 'Minutes played')
+  );
+}
+
 function PlayerCard({
   entry,
   detail,
@@ -198,10 +207,7 @@ function PlayerCard({
     canonicalNumber(entry, ['rating_title', 'rating']) ??
     numericStat(entry, 'Рейтинг') ??
     numericStat(entry, 'Rating');
-  const minutes =
-    canonicalNumber(entry, ['minutes_played', 'minutes']) ??
-    numericStat(entry, 'Сыграно минут') ??
-    numericStat(entry, 'Minutes played');
+  const minutes = readPlayerMinutes(entry);
   const goals =
     canonicalNumber(entry, ['goals']) ?? numericStat(entry, 'Голы') ?? numericStat(entry, 'Goals');
   const assists =
@@ -254,11 +260,12 @@ export function PlayerProfile({
   onBack: () => void;
   backLabel?: string;
 }) {
+  const timezone = useUserTimezone();
   const { isPlayerFavorite, togglePlayer } = useFavorites();
   const favorite = isPlayerFavorite(entry.player.id);
   const teamName = playerTeamName(entry, detail);
   const matchLabel = `${detail.home_team.name} — ${detail.away_team.name}`;
-  const minutes = numericStat(entry, 'Сыграно минут') ?? numericStat(entry, 'Minutes played');
+  const minutes = readPlayerMinutes(entry);
 
   return (
     <Panel className="player-profile">
@@ -290,9 +297,8 @@ export function PlayerProfile({
         <div>
           <h2>{entry.player.name}</h2>
           <p className="muted small">
-            {teamName} · {matchLabel} ·{' '}
-            {formatHumanDate(detail.time_utc ?? detail.date, getUserTimezone())} · {minutes ?? '—'}{' '}
-            мин.
+            {teamName} · {matchLabel} · {formatHumanDate(detail.time_utc ?? detail.date, timezone)}{' '}
+            · {minutes ?? '—'} мин.
           </p>
         </div>
       </div>
@@ -335,8 +341,9 @@ function StatPlayerGroup({ group, minutes }: { group: PlayerStatGroup; minutes: 
               {per90Value !== null && (
                 <span className="muted tiny">
                   {`${per90Value.toLocaleString('ru-RU', {
+                    minimumFractionDigits: 1,
                     maximumFractionDigits: 2,
-                  })}\u00A0/\u00A090`}
+                  })}\u00A0за\u00A090\u00A0мин`}
                 </span>
               )}
             </div>
@@ -377,8 +384,8 @@ export function MatchPlayersComparison({
     });
   };
 
-  const leftMinutes = numericStat(left, 'Сыграно минут') ?? numericStat(left, 'Minutes played');
-  const rightMinutes = numericStat(right, 'Сыграно минут') ?? numericStat(right, 'Minutes played');
+  const leftMinutes = readPlayerMinutes(left);
+  const rightMinutes = readPlayerMinutes(right);
 
   const commonItems = useMemo(() => {
     if (!left || !right) return [] as Array<{ key: string; title: string }>;
@@ -458,9 +465,11 @@ export function MatchPlayersComparison({
                   {statLabel(row.key, row.title)}
                   {lPer90 !== null && rPer90 !== null && (
                     <span className="muted tiny">
-                      {`\u00A0/\u00A090: ${lPer90.toLocaleString('ru-RU', {
+                      {` · за\u00A090\u00A0мин: ${lPer90.toLocaleString('ru-RU', {
+                        minimumFractionDigits: 1,
                         maximumFractionDigits: 2,
                       })}\u00A0/\u00A0${rPer90.toLocaleString('ru-RU', {
+                        minimumFractionDigits: 1,
                         maximumFractionDigits: 2,
                       })}`}
                     </span>

@@ -30,7 +30,7 @@ function F1Shell({ tab, onTabChange }: { tab: TabId; onTabChange: (tab: TabId) =
               className="f1-select"
               value={year}
               onChange={(e) => setYear(Number(e.target.value))}
-              aria-label="Сезон Формулы-1"
+              aria-label="Сезон Формулы 1"
             >
               {years.map((y) => (
                 <option key={y} value={y}>

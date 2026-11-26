@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from 'react';
 import { formatHumanDateTime } from '../../lib/humanDate';
 
 const PREFIX = 'sportsdesk.';
@@ -79,6 +80,29 @@ export function isValidTimezone(timezone: string): boolean {
 export function getUserTimezone(): string {
   const tz = getString(STORAGE_KEYS.timezone);
   return tz && isValidTimezone(tz) ? tz : DEFAULT_TZ;
+}
+
+function subscribeTimezone(listener: () => void): () => void {
+  const onStorage = (event: Event) => {
+    const key =
+      event instanceof CustomEvent
+        ? event.detail?.key
+        : event instanceof StorageEvent
+          ? event.key
+          : null;
+    if (!key || key === STORAGE_KEYS.timezone) listener();
+  };
+  window.addEventListener('storage', onStorage);
+  window.addEventListener('sportsdesk-storage-changed', onStorage);
+  return () => {
+    window.removeEventListener('storage', onStorage);
+    window.removeEventListener('sportsdesk-storage-changed', onStorage);
+  };
+}
+
+/** Reactive user timezone subscription — updates immediately when Settings changes timezone. */
+export function useUserTimezone(): string {
+  return useSyncExternalStore(subscribeTimezone, getUserTimezone, getUserTimezone);
 }
 
 const RU_MONTHS = [

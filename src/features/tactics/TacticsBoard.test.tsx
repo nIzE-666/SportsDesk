@@ -93,7 +93,7 @@ it('creates and removes arrows without pointer precision and supports undo', asy
   expect(host.querySelectorAll('.tactics-arrows line')).toHaveLength(0);
   await click('Отменить действие');
   expect(host.querySelectorAll('.tactics-arrows line')).toHaveLength(1);
-  await input('x1', '-1');
+  await input('Начало X, %', '-1');
   await click('Добавить стрелку по координатам');
   expect(host.textContent).toContain('от 0 до 100');
 });

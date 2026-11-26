@@ -223,7 +223,9 @@ async fn set_tray_mode(
     app: tauri::AppHandle,
     enabled: bool,
 ) -> Result<bridge::native::OkReply, String> {
-    tray::save_tray_mode(&app, enabled)?;
+    tauri::async_runtime::spawn_blocking(move || tray::save_tray_mode(&app, enabled))
+        .await
+        .map_err(|_| "Не удалось сохранить настройку трея.".to_string())??;
     Ok(bridge::native::OkReply { ok: true })
 }
 
@@ -333,7 +335,9 @@ async fn export_calendar(
     }
     let mins = reminder_minutes.clamp(0, 24 * 60);
     let content = calendar::build_ics(&state.inner, &matches, mins);
-    calendar::write_ics(&path, &content)?;
+    tauri::async_runtime::spawn_blocking(move || calendar::write_ics(&path, &content))
+        .await
+        .map_err(|_| "Не удалось сохранить календарь.".to_string())??;
     Ok(bridge::native::OkReply { ok: true })
 }
 

@@ -1194,6 +1194,7 @@ button.ui-match-row {
   height: auto;
   min-height: var(--control-md);
   justify-content: flex-start;
+  gap: var(--space-12);
   padding: var(--space-4) 0;
   color: var(--color-text);
   font-size: var(--text-14);

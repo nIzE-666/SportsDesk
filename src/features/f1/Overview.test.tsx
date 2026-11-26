@@ -63,7 +63,7 @@ it('advances the next and latest races on the clock and focus without refetching
 
   await act(async () => vi.advanceTimersByTime(30_000));
   expect(host.querySelector('[aria-label="Расписание уикенда"]')?.textContent).toContain('Race 2');
-  expect(host.textContent).toContain('Нет результатов раунда 1');
+  expect(host.textContent).toContain('Нет результатов этапа 1');
   expect(api).toHaveBeenCalledTimes(4);
 
   await act(async () => {
@@ -71,7 +71,7 @@ it('advances the next and latest races on the clock and focus without refetching
     window.dispatchEvent(new Event('focus'));
   });
   expect(host.textContent).toContain('Сезон 2026 завершён');
-  expect(host.textContent).toContain('Нет результатов раунда 2');
+  expect(host.textContent).toContain('Нет результатов этапа 2');
   expect(api).toHaveBeenCalledTimes(4);
 });
 
@@ -187,7 +187,7 @@ it('names every Grand Prix in Russian and builds one table of favourite drivers'
   );
   await act(async () => expand?.click());
   expect(favourites?.querySelector('.f1-expand')?.textContent).toContain(
-    'Гран-при Бразилии · Раунд 19',
+    'Гран-при Бразилии · Этап 19',
   );
   expect(host.textContent).not.toContain('Grand Prix');
 });

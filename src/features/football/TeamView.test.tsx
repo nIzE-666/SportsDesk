@@ -180,10 +180,10 @@ it('shows a compact header with the place, the last result and the next match', 
   expect(snapshots[0]?.textContent).toContain('Последний матч');
   expect(snapshots[0]?.textContent).toContain('Arsenal');
   expect(snapshots[0]?.textContent).toContain('2 : 1');
-  expect(snapshots[0]?.textContent).toContain('W');
+  expect(snapshots[0]?.textContent).toContain('В');
   expect(snapshots[1]?.textContent).toContain('Следующий матч');
   expect(snapshots[1]?.textContent).toContain('Chelsea');
-  expect(host.querySelector('.club-stat-grid')?.textContent).toContain('W–D–L по завершённым');
+  expect(host.querySelector('.club-stat-grid')?.textContent).toContain('В–Н–П по завершённым');
   expect(host.querySelector('.club-stat-grid')?.textContent).toContain('1–1–0');
   expect(host.querySelectorAll('.club-overview .ui-match-row')).toHaveLength(0);
 });
@@ -336,7 +336,7 @@ it('groups the season by month and opens a match through «Разбор»', asyn
     '.club-matches button[aria-label="Разбор матча: Arsenal — Chelsea"]',
   )!;
   await act(async () => analysis.click());
-  expect(viewState.read('match.old-win.tab', '')).toBe('stats');
+  expect(viewState.read('match.old-win.tab', '')).toBe('');
   expect(onOpenMatch).toHaveBeenCalledWith('old-win');
 });
 

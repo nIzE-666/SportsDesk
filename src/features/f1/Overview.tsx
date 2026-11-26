@@ -18,16 +18,20 @@ import type {
   JolpicaConstructor,
   JolpicaConstructorStanding,
 } from './types';
-import { parseUtc, formatDateTime, formatShort } from './time';
+import { formatRaceDateTime, getTimeZone, parseUtc, formatShort } from './time';
 import { teamColor } from './teamColors';
 import { useFavoriteDrivers, useFavoriteTeams } from './useFavorites';
 import { useSeason } from './SeasonContext';
 import { DriverName, RetryButton, SourceBar, State, TeamDot } from './shared';
 import { Badge, Button, IconButton, Panel, PanelHeader, Tooltip } from '../../kit';
 import { useNow } from '../../lib/useNow';
+import { formatHumanDate } from '../../lib/humanDate';
 import { EventCover } from '../../components/EventCover';
-import { grandPrixTitle, racePresentation } from './calendarModel';
+import { countryLabel, grandPrixTitle, racePresentation } from './calendarModel';
 import { resultStatusLabel } from './analysisLabels';
+import { SpoilerGate } from '../spoilers/SpoilerGate';
+import { SpoilerToggle } from '../spoilers/SpoilerToggle';
+import { f1SpoilerId, useResultHidden } from '../spoilers/spoilerStore';
 
 /**
  * Latest verified race results.
@@ -93,12 +97,17 @@ function gapToLeader(
   return `−${numberLabel(gap)}`;
 }
 
+function parseRank(value: string | null | undefined): number {
+  if (!value || !value.trim()) return 999;
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? n : 999;
+}
+
 function SessionRow({ label, d }: { label: string; d?: { date?: string; time?: string } }) {
-  const dt = d?.date ? parseUtc(d.date, d.time) : null;
   return (
     <div className="f1-session-row">
       <span className="f1-session-label">{label}</span>
-      <span className="f1-num">{dt ? formatDateTime(dt) : DASH}</span>
+      <span className="f1-num">{d?.date ? formatRaceDateTime(d.date, d.time) : DASH}</span>
     </div>
   );
 }
@@ -126,7 +135,7 @@ function WeekendBody({ race }: { race: JolpicaRace }) {
         <div className="f1-muted">
           {circuit.circuitName}
           {loc?.locality ? ` · ${loc.locality}` : ''}
-          {loc?.country ? `, ${loc.country}` : ''}
+          {loc?.country ? `, ${countryLabel(loc.country)}` : ''}
         </div>
       </div>
       <div>
@@ -177,7 +186,7 @@ function PodiumBody({
     return (
       <State
         kind="empty"
-        title={`Нет результатов раунда ${fallbackRound}`}
+        title={`Нет результатов этапа ${fallbackRound}`}
         action={<RetryButton onClick={onRetry} />}
       />
     );
@@ -191,8 +200,10 @@ function PodiumBody({
         <strong className="ui-section-title">{last.race.title}</strong>
         <div className="f1-muted">
           {last.race.Circuit.circuitName}
-          {last.race.Circuit.Location?.country ? ` · ${last.race.Circuit.Location.country}` : ''}
-          {roundLabel ? ` · Раунд ${roundLabel}` : ''}
+          {last.race.Circuit.Location?.country
+            ? ` · ${countryLabel(last.race.Circuit.Location.country)}`
+            : ''}
+          {roundLabel ? ` · Этап ${roundLabel}` : ''}
         </div>
       </div>
       <div className="f1-podium-list">
@@ -234,7 +245,11 @@ function PodiumBody({
           Сходы: <b>{summary.retirements}</b>
         </span>
         <span className="f1-muted">
-          {last.race ? formatShort(parseUtc(last.race.date, last.race.time)) : DASH}
+          {last.race
+            ? last.race.time
+              ? formatShort(parseUtc(last.race.date, last.race.time))
+              : formatHumanDate(last.race.date, getTimeZone())
+            : DASH}
         </span>
       </div>
     </div>
@@ -308,12 +323,14 @@ function FavoriteDriverRow({
   latestRound,
   latestRaceName,
   latestEntry,
+  latestHidden,
 }: {
   row: RosterRow;
   leaderPoints: string | undefined;
   latestRound: number | null;
   latestRaceName: string | null;
   latestEntry: JolpicaResultEntry | null;
+  latestHidden: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
   const { standing, currentTeam } = row;
@@ -364,11 +381,15 @@ function FavoriteDriverRow({
         <tr>
           <td colSpan={6} className="f1-expand-cell">
             <div className="f1-expand">
-              {latestEntry && latestRaceName ? (
+              {latestHidden ? (
+                <p className="f1-muted">
+                  Результат последнего этапа скрыт в режиме «Без спойлеров».
+                </p>
+              ) : latestEntry && latestRaceName ? (
                 <div className="f1-kv f1-kv--column">
                   <span className="f1-muted f1-note-small">
                     {latestRaceName}
-                    {latestRound !== null ? ` · Раунд ${latestRound}` : ''}
+                    {latestRound !== null ? ` · Этап ${latestRound}` : ''}
                   </span>
                   <span>
                     Финиш: <b>{latestEntry.positionText ?? latestEntry.position ?? DASH}</b>
@@ -404,12 +425,14 @@ function FavoriteDriversTable({
   latestRound,
   latestRaceName,
   latestByDriver,
+  latestHidden,
 }: {
   rows: RosterRow[];
   leaderPoints: string | undefined;
   latestRound: number | null;
   latestRaceName: string | null;
   latestByDriver: Map<string, JolpicaResultEntry>;
+  latestHidden: boolean;
 }) {
   return (
     <div className="ui-table-scroll">
@@ -433,6 +456,7 @@ function FavoriteDriversTable({
               latestRound={latestRound}
               latestRaceName={latestRaceName}
               latestEntry={latestByDriver.get(row.standing.Driver.driverId) ?? null}
+              latestHidden={latestHidden}
             />
           ))}
         </tbody>
@@ -583,7 +607,7 @@ export function Overview({
         const entry = latestByDriver.get(did);
         pushStanding(s, entry ? entry.Constructor : null);
       }
-      rows.sort((a, b) => Number(a.standing.position ?? 999) - Number(b.standing.position ?? 999));
+      rows.sort((a, b) => parseRank(a.standing.position) - parseRank(b.standing.position));
       return { rows, source: 'latest' };
     }
 
@@ -594,12 +618,12 @@ export function Overview({
       const s = standingById.get(did);
       if (s) pushStanding(s, null);
     }
-    rows.sort((a, b) => Number(a.standing.position ?? 999) - Number(b.standing.position ?? 999));
+    rows.sort((a, b) => parseRank(a.standing.position) - parseRank(b.standing.position));
     return { rows, source: favDrivers.length ? 'standings' : 'none' };
   }, [favTeams, favDrivers, latestHasResults, latestByConstructor, latestByDriver, standingById]);
 
   const latestLabel = latestData?.race
-    ? `${latestData.race.title}${latestData.round !== null ? ` · Раунд ${latestData.round}` : ''}`
+    ? `${latestData.race.title}${latestData.round !== null ? ` · Этап ${latestData.round}` : ''}`
     : null;
 
   const favConstructorRows = useMemo(() => {
@@ -608,23 +632,24 @@ export function Overview({
   }, [constructorStandings, favTeams]);
 
   const orderedStandings = useMemo(
-    () =>
-      [...driverStandings].sort((a, b) => Number(a.position ?? 999) - Number(b.position ?? 999)),
+    () => [...driverStandings].sort((a, b) => parseRank(a.position) - parseRank(b.position)),
     [driverStandings],
   );
   const leaderPoints = orderedStandings[0]?.points;
   const topFive = orderedStandings.slice(0, 5);
   const leadConstructor = useMemo(
     () =>
-      [...constructorStandings].sort(
-        (a, b) => Number(a.position ?? 999) - Number(b.position ?? 999),
-      )[0] ?? null,
+      [...constructorStandings].sort((a, b) => parseRank(a.position) - parseRank(b.position))[0] ??
+      null,
     [constructorStandings],
   );
 
   // Show the "no current lineup" hint when latest results missing.
   const showLineupWarning = !latest.loading && !latestHasResults && favTeams.length > 0;
   const coverRace = next ?? lastFinishedRace;
+  const latestRoundKey = latestData?.round ?? lastFinishedRace?.round ?? null;
+  const latestSpoilerId = latestRoundKey ? f1SpoilerId(String(year), String(latestRoundKey)) : null;
+  const latestHidden = useResultHidden('f1', latestSpoilerId);
 
   return (
     <>
@@ -635,7 +660,7 @@ export function Overview({
         <h2>{coverRace ? racePresentation(coverRace).title : `Календарь сезона ${year}`}</h2>
         {coverRace ? (
           <>
-            <strong>{formatDateTime(parseUtc(coverRace.date, coverRace.time))}</strong>
+            <strong>{formatRaceDateTime(coverRace.date, coverRace.time)}</strong>
             <p>{coverRace.Circuit.circuitName}</p>
             <div className="event-cover-actions">
               {onOpenCalendar && (
@@ -686,8 +711,23 @@ export function Overview({
           <PanelHeader
             title="Последняя гонка"
             action={
-              (latestData?.round ?? lastFinishedRace?.round) ? (
-                <Badge>Раунд {latestData?.round ?? lastFinishedRace?.round}</Badge>
+              latestRoundKey ? (
+                <div className="f1-inline">
+                  {latestSpoilerId ? (
+                    <SpoilerToggle
+                      kind="f1"
+                      id={latestSpoilerId}
+                      label={latestData?.race?.title ?? `Этап ${latestRoundKey}`}
+                      eventTime={
+                        latestData?.race?.date && latestData?.race?.time
+                          ? `${latestData.race.date}T${latestData.race.time}`
+                          : undefined
+                      }
+                      compact
+                    />
+                  ) : null}
+                  <Badge>Этап {latestRoundKey}</Badge>
+                </div>
               ) : undefined
             }
           />
@@ -702,11 +742,13 @@ export function Overview({
             />
           ) : null}
           {!latest.loading && !latest.error ? (
-            <PodiumBody
-              last={latestData ?? EMPTY_LATEST}
-              fallbackRound={lastFinishedRace ? Number(lastFinishedRace.round) : null}
-              onRetry={latest.reload}
-            />
+            <SpoilerGate kind="f1" id={latestSpoilerId}>
+              <PodiumBody
+                last={latestData ?? EMPTY_LATEST}
+                fallbackRound={lastFinishedRace ? Number(lastFinishedRace.round) : null}
+                onRetry={latest.reload}
+              />
+            </SpoilerGate>
           ) : null}
         </Panel>
       </div>
@@ -768,9 +810,6 @@ export function Overview({
               ) : undefined
             }
           />
-          {favTeams.length > 0 ? (
-            <span className="f1-muted">Пилоты избранных команд тоже здесь.</span>
-          ) : null}
           {latestHasResults && roster.rows.length === 0 ? (
             <State
               kind="empty"
@@ -792,9 +831,13 @@ export function Overview({
               latestRound={latestData?.round ?? null}
               latestRaceName={latestData?.race?.title ?? null}
               latestByDriver={latestByDriver}
+              latestHidden={latestHidden}
             />
           ) : null}
           <FavoriteTeams rows={favConstructorRows} onToggle={toggleFavTeam} />
+          {favTeams.length > 0 ? (
+            <span className="f1-muted">Пилоты избранных команд тоже здесь.</span>
+          ) : null}
           {favTeams.length > 0 && favConstructorRows.length === 0 && cStand.data ? (
             <span className="f1-muted">Нет в таблице сезона {year}.</span>
           ) : null}

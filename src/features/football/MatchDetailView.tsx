@@ -10,6 +10,7 @@ import { api, isTauriRuntime, rpc } from '../../lib/bridge';
 import { useModules } from '../../lib/modules';
 import { migrateMatchTab, type MatchTab } from '../../lib/navigation';
 import { useViewState } from '../../lib/useViewState';
+import { useNow } from '../../lib/useNow';
 import { retainResource } from '../../lib/resourceHealth';
 import { WatchEventButton } from '../../lib/watchIntent';
 import { MatchPlayersComparison, PlayersTab } from './MatchPlayers';
@@ -297,13 +298,14 @@ export function MatchDetailView({
       } catch {
         /* keep previous live snapshot when free feed temporarily fails */
       } finally {
-        liveInFlight.current = false;
+        if (requestId === reqRef.current) liveInFlight.current = false;
       }
     },
     [timezone],
   );
 
-  const potentiallyLive = isMatchPotentiallyLive(loaded.detail, Date.now());
+  const now = useNow();
+  const potentiallyLive = isMatchPotentiallyLive(loaded.detail, now);
   useEffect(() => {
     if (!potentiallyLive) return;
     void refreshLiveCenter(true);
@@ -459,7 +461,7 @@ export function MatchDetailView({
     .map((source) => source.fetchedAt)
     .filter((date): date is string => !!date && Number.isFinite(Date.parse(date)))
     .sort((a, b) => Date.parse(a) - Date.parse(b));
-  const oldestSource = datedSources.length === sourceEntries.length ? datedSources[0] : null;
+  const oldestSource = datedSources[0] ?? null;
 
   if (loading) {
     return (
@@ -737,6 +739,17 @@ function roundLabel(value: string) {
   );
 }
 
+function formatEventMinute(ev: MatchEvent): string {
+  const base = ev.minute != null ? String(ev.minute) : '—';
+  return ev.minute_added ? `${base}+${ev.minute_added}′` : `${base}′`;
+}
+
+function cardLabel(eventType: string): string {
+  if (eventType === 'yellowcard' || eventType === 'yellow_card') return 'жёлтая';
+  if (eventType === 'second_yellow') return '2-я жёлтая';
+  return 'красная';
+}
+
 function Overview({
   detail,
   events,
@@ -776,7 +789,7 @@ function Overview({
           goals
             .map(
               (g) =>
-                `${g.minute}′ ${g.player?.name ?? '—'}${g.is_penalty ? ' (пен.)' : ''}${g.is_own_goal ? ' (авт.)' : ''}`,
+                `${formatEventMinute(g)} ${g.player?.name ?? '—'}${g.is_penalty ? ' (пен.)' : ''}${g.is_own_goal ? ' (авт.)' : ''}`,
             )
             .join(', ') +
           '.',
@@ -792,7 +805,7 @@ function Overview({
           cards
             .map(
               (c) =>
-                `${c.minute}′ ${c.player?.name ?? '—'} (${c.event_type === 'yellowcard' ? 'жёлтая' : 'красная'})`,
+                `${formatEventMinute(c)} ${c.player?.name ?? '—'} (${cardLabel(c.event_type)})`,
             )
             .join(', ') +
           '.',
@@ -825,7 +838,7 @@ function Overview({
           <ul className="timeline">
             {goals.map((g, i) => (
               <li key={i}>
-                <span className="t-min">{g.minute}′</span>
+                <span className="t-min">{formatEventMinute(g)}</span>
                 <span className="t-team">
                   {g.team_id === detail.home_team.id
                     ? detail.home_team.name

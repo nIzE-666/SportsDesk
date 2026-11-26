@@ -19,16 +19,28 @@ export function getTimeZone(): string {
 }
 
 export function parseUtc(date?: string | null, time?: string | null): Date | null {
-  if (!date) return null;
-  let iso = date;
-  if (time) {
-    const t = time.endsWith('Z') || /[+-]\d{2}:?\d{2}$/.test(time) ? time : time + 'Z';
-    iso = `${date}T${t}`;
-  } else {
-    iso = `${date}T00:00:00Z`;
-  }
-  const d = new Date(iso);
+  if (!date || !time || !time.trim()) return null;
+  const trimmed = time.trim();
+  const t = trimmed.endsWith('Z') || /[+-]\d{2}:?\d{2}$/.test(trimmed) ? trimmed : trimmed + 'Z';
+  const d = new Date(`${date.trim()}T${t}`);
   return Number.isNaN(d.getTime()) ? null : d;
+}
+
+/**
+ * Honest race/session datetime label: never invents midnight when time is unknown.
+ * If only the calendar date is known, shows date + «время уточняется».
+ */
+export function formatRaceDateTime(
+  date?: string | null,
+  time?: string | null,
+  tz = getTimeZone(),
+): string {
+  const dt = parseUtc(date, time);
+  if (dt) return formatHumanDateTime(dt, tz);
+  if (date && /^\d{4}-\d{2}-\d{2}$/.test(date.trim())) {
+    return `${formatHumanDate(date.trim(), tz)} · время уточняется`;
+  }
+  return '—';
 }
 
 /** «сегодня 12:00», «сб, 22 нояб., 12:00»; без даты — «—». */

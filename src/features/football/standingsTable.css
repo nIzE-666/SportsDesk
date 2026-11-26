@@ -1,4 +1,8 @@
 /* The one standings table: league, Champions League phase and cup groups. */
+.standings-view .ui-panel > .ui-table-scroll {
+  border: 0;
+  border-radius: 0;
+}
 .standings-table td {
   white-space: nowrap;
 }

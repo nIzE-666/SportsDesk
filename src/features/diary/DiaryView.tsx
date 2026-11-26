@@ -469,9 +469,15 @@ export function DiaryView({ onOpen }: { onOpen: (reference: DiaryReference) => v
                 <tr>
                   <th scope="col">Спорт</th>
                   <th scope="col">Сезон</th>
-                  <th scope="col">Просмотры</th>
-                  <th scope="col">Оценки</th>
-                  <th scope="col">Средняя оценка</th>
+                  <th scope="col" className="ui-table__num">
+                    Просмотры
+                  </th>
+                  <th scope="col" className="ui-table__num">
+                    Оценки
+                  </th>
+                  <th scope="col" className="ui-table__num">
+                    Средняя оценка
+                  </th>
                 </tr>
               </thead>
               <tbody>
@@ -479,9 +485,9 @@ export function DiaryView({ onOpen }: { onOpen: (reference: DiaryReference) => v
                   <tr key={`${s.sport}:${s.season}`}>
                     <td>{sportName(s.sport)}</td>
                     <td>{s.season ?? 'Не указан'}</td>
-                    <td>{s.count}</td>
-                    <td>{s.rated}</td>
-                    <td>{number(s.average)}</td>
+                    <td className="ui-table__num">{s.count}</td>
+                    <td className="ui-table__num">{s.rated}</td>
+                    <td className="ui-table__num">{number(s.average)}</td>
                   </tr>
                 ))}
               </tbody>
