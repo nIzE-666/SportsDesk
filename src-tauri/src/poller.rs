@@ -234,8 +234,13 @@ pub struct LiveFeed {
     pub stale: bool,
     pub failure: Option<crate::bridge::ApiFailure>,
 }
+const LIVESCORE_KICKOFF_TOLERANCE_MS: i64 = 4 * 60 * 60 * 1000;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct LiveScoreOverlayRow {
+    eid: Option<String>,
+    league_id: Option<&'static str>,
+    kickoff_ms: Option<i64>,
     home: String,
     away: String,
     eps: String,
@@ -252,12 +257,89 @@ fn parse_livescore_int(value: Option<&Value>) -> Option<i64> {
     }
 }
 
+fn parse_livescore_string(value: Option<&Value>) -> Option<String> {
+    match value? {
+        Value::String(s) => {
+            let trimmed = s.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        }
+        Value::Number(n) => n.as_i64().map(|v| v.to_string()),
+        _ => None,
+    }
+}
+
+fn parse_livescore_eid(value: Option<&Value>) -> Option<String> {
+    let text = parse_livescore_string(value)?;
+    if text.len() <= 24 && text.bytes().all(|b| b.is_ascii_digit()) {
+        Some(text)
+    } else {
+        None
+    }
+}
+
+/// Parses LiveScore's 14-digit `Esd` (`YYYYMMDDHHMMSS`) when requested at UTC offset 0.
+fn parse_livescore_esd_utc_ms(value: Option<&Value>) -> Option<i64> {
+    let text = parse_livescore_string(value)?;
+    if text.len() != 14 || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let year = text[0..4].parse::<i32>().ok()?;
+    let month = text[4..6].parse::<u32>().ok()?;
+    let day = text[6..8].parse::<u32>().ok()?;
+    let hour = text[8..10].parse::<u32>().ok()?;
+    let minute = text[10..12].parse::<u32>().ok()?;
+    let second = text[12..14].parse::<u32>().ok()?;
+    chrono::NaiveDate::from_ymd_opt(year, month, day)?
+        .and_hms_opt(hour, minute, second)
+        .map(|dt| dt.and_utc().timestamp_millis())
+}
+
+fn normalize_livescore_label(value: Option<&Value>) -> String {
+    parse_livescore_string(value)
+        .unwrap_or_default()
+        .to_lowercase()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Mirrors `LIVESCORE_LEAGUES` in `src/features/football/liveSources.ts`.
+fn livescore_league_id(stage: &Value) -> Option<&'static str> {
+    let comp_n = normalize_livescore_label(stage.get("CompN"));
+    if comp_n == "world cup" {
+        return Some("l_1XLtP0");
+    }
+    let comp_d = normalize_livescore_label(stage.get("CompD"));
+    match (comp_d.as_str(), comp_n.as_str()) {
+        ("england", "premier league") => Some("l_4WFCIZ"),
+        ("spain", "laliga") => Some("l_0ErfuF"),
+        ("italy", "serie a") => Some("l_0ALvwF"),
+        ("germany", "bundesliga") => Some("l_1Isor4"),
+        ("france", "ligue 1") => Some("l_3FJFUl"),
+        ("usa", "mls") => Some("l_0eg6C9"),
+        ("uefa", "champions league") => Some("l_0bfbkO"),
+        ("uefa", "europa league") => Some("l_38d9HA"),
+        ("uefa", "conference league") => Some("l_2WZ2tt"),
+        _ => None,
+    }
+}
+
+/// Returns the reply's verified observation timestamp only when the reply is fresh
+/// and carries a valid RFC3339 timestamp; stale replies or bad dates are rejected.
+fn fresh_reply_timestamp(reply: &crate::bridge::native::ApiReply) -> Option<i64> {
+    if reply.stale {
+        return None;
+    }
+    parse_time_ms(&reply.fetched_at)
+}
+
 fn parse_livescore_live_snapshot(payload: &Value) -> Vec<LiveScoreOverlayRow> {
     let mut rows = Vec::new();
     let Some(stages) = payload.get("Stages").and_then(Value::as_array) else {
         return rows;
     };
     for stage in stages {
+        let league_id = livescore_league_id(stage);
         let Some(events) = stage.get("Events").and_then(Value::as_array) else {
             continue;
         };
@@ -305,6 +387,9 @@ fn parse_livescore_live_snapshot(payload: &Value) -> Vec<LiveScoreOverlayRow> {
                 continue;
             }
             rows.push(LiveScoreOverlayRow {
+                eid: parse_livescore_eid(ev.get("Eid")),
+                league_id,
+                kickoff_ms: parse_livescore_esd_utc_ms(ev.get("Esd")),
                 home: home.to_string(),
                 away: away.to_string(),
                 eps: eps.to_string(),
@@ -315,6 +400,112 @@ fn parse_livescore_live_snapshot(payload: &Value) -> Vec<LiveScoreOverlayRow> {
         }
     }
     rows
+}
+
+fn livescore_incident_player_name(entry: &Value) -> Option<String> {
+    if let Some(short) = parse_livescore_string(entry.get("Pn")) {
+        return Some(short);
+    }
+    let full = [
+        parse_livescore_string(entry.get("Fn")),
+        parse_livescore_string(entry.get("Ln")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" ");
+    if !full.is_empty() {
+        return Some(full);
+    }
+    parse_livescore_string(entry.get("Snm"))
+}
+
+fn collect_livescore_goal_incidents(
+    out: &mut Vec<Value>,
+    entry: &Value,
+    period: i64,
+    home_id: &str,
+    away_id: &str,
+) {
+    if let Some(nested) = entry.get("Incs").and_then(Value::as_array) {
+        if !nested.is_empty() {
+            for child in nested {
+                collect_livescore_goal_incidents(out, child, period, home_id, away_id);
+            }
+            return;
+        }
+    }
+    let Some(code) = parse_livescore_int(entry.get("IT")) else {
+        return;
+    };
+    // 36 = goal, 37 = penalty goal, 39 = own goal. Assists (63), cards, subs and shootout kicks are ignored.
+    if !matches!(code, 36 | 37 | 39) {
+        return;
+    }
+    let Some(minute) = parse_livescore_int(entry.get("Min")).filter(|m| *m >= 0) else {
+        return;
+    };
+    let minute_added = parse_livescore_int(entry.get("MinEx"))
+        .filter(|m| *m > 0)
+        .unwrap_or(0);
+    let side = parse_livescore_int(entry.get("Nm"));
+    let team_id = match side {
+        Some(1) => home_id,
+        Some(2) => away_id,
+        _ => "",
+    };
+    let player_name = livescore_incident_player_name(entry);
+    let player_id = parse_livescore_string(entry.get("Pid"))
+        .or_else(|| parse_livescore_string(entry.get("ID")))
+        .or_else(|| parse_livescore_string(entry.get("Aid")));
+    if player_name.is_none() && player_id.is_none() && team_id.is_empty() {
+        return;
+    }
+    let mut player_obj = serde_json::Map::new();
+    if let Some(id) = player_id {
+        player_obj.insert("id".into(), Value::String(id));
+    }
+    if let Some(name) = player_name {
+        player_obj.insert("name".into(), Value::String(name));
+    }
+    let mut obj = serde_json::Map::new();
+    obj.insert("event_type".into(), Value::String("goal".into()));
+    obj.insert("minute".into(), Value::from(minute));
+    if minute_added > 0 {
+        obj.insert("minute_added".into(), Value::from(minute_added));
+    }
+    obj.insert("period".into(), Value::from(period));
+    if !team_id.is_empty() {
+        obj.insert("team_id".into(), Value::String(team_id.to_string()));
+    }
+    if !player_obj.is_empty() {
+        obj.insert("player".into(), Value::Object(player_obj));
+    }
+    out.push(Value::Object(obj));
+}
+
+/// Converts LiveScore `incidents/soccer/{eid}` payloads into the normalized event
+/// JSON shape consumed by `advance_event_baseline` and `watched_goal_notification`.
+fn parse_livescore_goal_events(payload: &Value, home_id: &str, away_id: &str) -> Vec<Value> {
+    let mut out = Vec::new();
+    let Some(incs) = payload.get("Incs").and_then(Value::as_object) else {
+        return out;
+    };
+    let mut periods: Vec<(i64, &Vec<Value>)> = incs
+        .iter()
+        .filter_map(|(key, value)| {
+            let period = key.trim().parse::<i64>().ok()?;
+            let list = value.as_array()?;
+            Some((period, list))
+        })
+        .collect();
+    periods.sort_by_key(|(period, _)| *period);
+    for (period, items) in periods {
+        for item in items {
+            collect_livescore_goal_incidents(&mut out, item, period, home_id, away_id);
+        }
+    }
+    out
 }
 
 fn teams_match_overlay(pitch_name: &str, live_name: &str) -> bool {
@@ -341,27 +532,94 @@ fn match_in_live_window(m: &FlatMatch, now: i64) -> bool {
     now >= kickoff - 15 * 60_000 && now <= kickoff + 210 * 60_000
 }
 
+fn livescore_row_matches_fixture(m: &FlatMatch, row: &LiveScoreOverlayRow, now: i64) -> bool {
+    if !match_in_live_window(m, now) {
+        return false;
+    }
+    let (Some(home), Some(away)) = (m.home.as_deref(), m.away.as_deref()) else {
+        return false;
+    };
+    if !teams_match_overlay(home, &row.home) || !teams_match_overlay(away, &row.away) {
+        return false;
+    }
+    if let (Some(pitch_lid), Some(live_lid)) = (m.league_id.as_deref(), row.league_id) {
+        if pitch_lid != live_lid {
+            return false;
+        }
+    }
+    if let Some(pitch_kickoff) = m.time.as_deref().and_then(parse_time_ms) {
+        let Some(live_kickoff) = row.kickoff_ms else {
+            return false;
+        };
+        if (live_kickoff - pitch_kickoff).abs() > LIVESCORE_KICKOFF_TOLERANCE_MS {
+            return false;
+        }
+    } else if let Some(live_kickoff) = row.kickoff_ms {
+        if now < live_kickoff - 15 * 60_000 || now > live_kickoff + 210 * 60_000 {
+            return false;
+        }
+    } else {
+        return false;
+    }
+    true
+}
+
+fn find_unique_livescore_row<'a>(
+    m: &FlatMatch,
+    live_rows: &'a [LiveScoreOverlayRow],
+    now: i64,
+) -> Option<&'a LiveScoreOverlayRow> {
+    let mut matched = None;
+    for row in live_rows {
+        if livescore_row_matches_fixture(m, row, now) {
+            if matched.is_some() {
+                return None;
+            }
+            matched = Some(row);
+        }
+    }
+    matched
+}
+
 fn overlay_livescore_rows(
     matches: &mut [FlatMatch],
     live_rows: &[LiveScoreOverlayRow],
     fetched_at: &mut HashMap<String, i64>,
     fetched_ms: i64,
+    now: i64,
 ) -> usize {
+    let mut candidate_for_match: Vec<Option<usize>> = vec![None; matches.len()];
+    let mut claims_per_live_row: Vec<usize> = vec![0; live_rows.len()];
+
+    for (mi, m) in matches.iter().enumerate() {
+        let mut found: Option<usize> = None;
+        let mut ambiguous = false;
+        for (ri, row) in live_rows.iter().enumerate() {
+            if livescore_row_matches_fixture(m, row, now) {
+                if found.is_some() {
+                    ambiguous = true;
+                    break;
+                }
+                found = Some(ri);
+            }
+        }
+        if !ambiguous {
+            if let Some(ri) = found {
+                candidate_for_match[mi] = Some(ri);
+                claims_per_live_row[ri] += 1;
+            }
+        }
+    }
+
     let mut updated = 0usize;
-    for m in matches.iter_mut() {
-        let status = crate::sports::status(&[m.status.as_deref().unwrap_or("")]);
-        if matches!(status, "finished" | "cancelled" | "postponed") {
+    for (mi, m) in matches.iter_mut().enumerate() {
+        let Some(ri) = candidate_for_match[mi] else {
+            continue;
+        };
+        if claims_per_live_row[ri] != 1 {
             continue;
         }
-        let (Some(home), Some(away)) = (m.home.as_deref(), m.away.as_deref()) else {
-            continue;
-        };
-        let Some(row) = live_rows
-            .iter()
-            .find(|r| teams_match_overlay(home, &r.home) && teams_match_overlay(away, &r.away))
-        else {
-            continue;
-        };
+        let row = &live_rows[ri];
         m.status = Some(if row.finished {
             "finished".into()
         } else {
@@ -1396,15 +1654,92 @@ impl Poller {
         let Some(detail) = detail_payload.as_object() else {
             return;
         };
-        let home_score = detail.get("score_home").and_then(Value::as_i64);
-        let away_score = detail.get("score_away").and_then(Value::as_i64);
-        let status = detail.get("status").and_then(Value::as_str).unwrap_or("");
-        let live = crate::sports::status(&[status]) == "live";
+        let team_id = |side: &str| {
+            detail
+                .get(side)
+                .and_then(|team| team.get("id"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+        };
+        let home_id = team_id("home_team");
+        let away_id = team_id("away_team");
+        let match_summary = pitch_match(detail_payload);
+        let pitch_home_score = detail.get("score_home").and_then(Value::as_i64);
+        let pitch_away_score = detail.get("score_away").and_then(Value::as_i64);
+        let pitch_status = detail.get("status").and_then(Value::as_str).unwrap_or("");
+        let pitch_canonical = crate::sports::status(&[pitch_status]);
+
+        let mut home_score = pitch_home_score;
+        let mut away_score = pitch_away_score;
+        let mut status = pitch_status.to_string();
+        let mut effective_fetched_at = reply.fetched_at.clone();
+        let mut effective_stale = reply.stale;
+        let mut livescore_eid: Option<String> = None;
+
+        // PitchAPI only reports not_started/finished; while the watched match is in
+        // its live window and PitchAPI has not published a final state, consult a
+        // fresh LiveScore snapshot with strict 1-to-1 kickoff and competition checks.
+        if pitch_canonical != "live"
+            && !matches!(pitch_canonical, "finished" | "cancelled" | "postponed")
+        {
+            let now = now_ms();
+            if let Some(summary) = match_summary.as_ref() {
+                if match_in_live_window(summary, now) {
+                    if let Ok(live_reply) = fetch_with_cache(
+                        self.state.clone(),
+                        "livescore".into(),
+                        "live/soccer/0?MD=1".into(),
+                    )
+                    .await
+                    {
+                        if fresh_reply_timestamp(&live_reply).is_some() {
+                            let live_rows = parse_livescore_live_snapshot(&live_reply.payload);
+                            if let Some(row) = find_unique_livescore_row(summary, &live_rows, now) {
+                                home_score = Some(row.home_score);
+                                away_score = Some(row.away_score);
+                                status = if row.finished {
+                                    "finished".into()
+                                } else {
+                                    "inprogress".into()
+                                };
+                                effective_fetched_at = live_reply.fetched_at.clone();
+                                effective_stale = false;
+                                livescore_eid = row.eid.clone();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let live = crate::sports::status(&[&status]) == "live";
         let changed = home_score != watch.home_score || away_score != watch.away_score;
         let mut next = watch.clone();
         let mut goals = Vec::new();
-        if !reply.stale && (should_fetch_events(live, changed) || !watch.baseline_ready) {
-            if let Some(events) = self
+        if !effective_stale && (should_fetch_events(live, changed) || !watch.baseline_ready) {
+            if let Some(eid) = livescore_eid.as_deref() {
+                if let Ok(incidents) = fetch_with_cache(
+                    self.state.clone(),
+                    "livescore".into(),
+                    format!("incidents/soccer/{eid}"),
+                )
+                .await
+                {
+                    if fresh_reply_timestamp(&incidents).is_some() {
+                        let list =
+                            parse_livescore_goal_events(&incidents.payload, home_id, away_id);
+                        goals = advance_event_baseline(
+                            &mut next,
+                            &list,
+                            true,
+                            live,
+                            true,
+                            home_score,
+                            away_score,
+                        );
+                    }
+                }
+            } else if let Some(events) = self
                 .fetch_watched(format!("matches/{}/events", watch.match_id))
                 .await
             {
@@ -1427,24 +1762,22 @@ impl Poller {
                 }
             }
         }
-        if !reply.stale {
+        // Keep the latest live score across a transient LiveScore drop while PitchAPI
+        // still reports not_started; final PitchAPI scores always take precedence.
+        let preserve_live_across_gap = livescore_eid.is_none()
+            && pitch_canonical == "scheduled"
+            && matches!(
+                crate::sports::status(&[&watch.status]),
+                "live" | "finished"
+            );
+        if !effective_stale && !preserve_live_across_gap {
             next.home_score = home_score;
             next.away_score = away_score;
-            next.status = status.into();
+            next.status = status;
         }
         let observed_keys = (next.event_snapshot_revision != watch.event_snapshot_revision)
             .then(|| next.event_keys.clone());
         let batch = observed_keys.as_ref().map(goal_batch);
-        let team_id = |side: &str| {
-            detail
-                .get(side)
-                .and_then(|team| team.get("id"))
-                .and_then(Value::as_str)
-                .unwrap_or("")
-        };
-        let home_id = team_id("home_team");
-        let away_id = team_id("away_team");
-        let match_summary = pitch_match(detail_payload);
         let watch_is_favorite = |config: &PollConfig| {
             config
                 .favorite_teams
@@ -1471,7 +1804,7 @@ impl Poller {
             }
             if watch_owns_score && observed_keys.is_some() {
                 let (Some(home), Some(away), Some(fetched_at)) =
-                    (home_score, away_score, parse_time_ms(&reply.fetched_at))
+                    (home_score, away_score, parse_time_ms(&effective_fetched_at))
                 else {
                     return;
                 };
@@ -1501,7 +1834,15 @@ impl Poller {
                 score_epoch.unwrap_or(0),
             );
         }
-        let _=app.emit("sportsdesk://match-update",serde_json::json!({"matchId":watch.match_id,"fetchedAt":reply.fetched_at,"stale":reply.stale,"generation":watch.generation}));
+        let _ = app.emit(
+            "sportsdesk://match-update",
+            serde_json::json!({
+                "matchId": watch.match_id,
+                "fetchedAt": effective_fetched_at,
+                "stale": effective_stale,
+                "generation": watch.generation
+            }),
+        );
         let mut pending_goals = Vec::new();
         for goal in goals {
             // Favourite scores are delivered by the global feed, once.
@@ -1885,7 +2226,8 @@ impl Poller {
             .cloned()
             .collect();
         // PitchAPI only reports not_started/finished; when a favourite match is in its
-        // live window, overlay real-time score, minute and inprogress state from LiveScore.
+        // live window, overlay real-time score, minute and inprogress state from a fresh
+        // LiveScore snapshot with strict per-match kickoff, competition and 1-to-1 checks.
         let now = now_ms();
         if matches.iter().any(|m| match_in_live_window(m, now)) {
             if let Ok(live_reply) = fetch_with_cache(
@@ -1895,15 +2237,16 @@ impl Poller {
             )
             .await
             {
-                let live_rows = parse_livescore_live_snapshot(&live_reply.payload);
-                if !live_rows.is_empty() {
-                    let fetched_ms = parse_time_ms(&live_reply.fetched_at).unwrap_or(now);
-                    if overlay_livescore_rows(
-                        &mut matches,
-                        &live_rows,
-                        &mut batch.fetched_at,
-                        fetched_ms,
-                    ) > 0
+                if let Some(fetched_ms) = fresh_reply_timestamp(&live_reply) {
+                    let live_rows = parse_livescore_live_snapshot(&live_reply.payload);
+                    if !live_rows.is_empty()
+                        && overlay_livescore_rows(
+                            &mut matches,
+                            &live_rows,
+                            &mut batch.fetched_at,
+                            fetched_ms,
+                            now,
+                        ) > 0
                     {
                         batch.latest_fetched_at = Some(
                             batch
@@ -3265,10 +3608,15 @@ mod tests {
 
     #[test]
     fn livescore_overlay_updates_live_scores_without_overwriting_finished_matches() {
+        let now = parse_time_ms("2026-10-27T19:15:00Z").unwrap();
         let payload = serde_json::json!({
             "Stages": [{
+                "CompD": "England",
+                "CompN": "Premier League",
                 "Events": [
                     {
+                        "Eid": "1793599",
+                        "Esd": 20261027180000_i64,
                         "Eps": "67'",
                         "T1": [{ "Nm": "Arsenal" }],
                         "T2": [{ "Nm": "Chelsea" }],
@@ -3276,6 +3624,8 @@ mod tests {
                         "Tr2": "1"
                     },
                     {
+                        "Eid": "1793600",
+                        "Esd": 20261027200000_i64,
                         "Eps": "NS",
                         "T1": [{ "Nm": "Everton" }],
                         "T2": [{ "Nm": "Fulham" }],
@@ -3287,6 +3637,8 @@ mod tests {
         });
         let rows = parse_livescore_live_snapshot(&payload);
         assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].eid.as_deref(), Some("1793599"));
+        assert_eq!(rows[0].league_id, Some("l_4WFCIZ"));
         assert_eq!(rows[0].eps, "67'");
         assert_eq!(rows[0].home_score, 2);
         assert_eq!(rows[0].away_score, 1);
@@ -3297,6 +3649,8 @@ mod tests {
                 home: Some("Arsenal".into()),
                 away: Some("Chelsea".into()),
                 status: Some("not_started".into()),
+                time: Some("2026-10-27T18:00:00Z".into()),
+                league_id: Some("l_4WFCIZ".into()),
                 ..FlatMatch::default()
             },
             FlatMatch {
@@ -3304,13 +3658,15 @@ mod tests {
                 home: Some("Arsenal".into()),
                 away: Some("Chelsea".into()),
                 status: Some("finished".into()),
+                time: Some("2026-10-27T18:00:00Z".into()),
+                league_id: Some("l_4WFCIZ".into()),
                 home_score: Some(Value::from(3)),
                 away_score: Some(Value::from(0)),
                 ..FlatMatch::default()
             },
         ];
         let mut fetched_at = HashMap::new();
-        let updated = overlay_livescore_rows(&mut matches, &rows, &mut fetched_at, 123_456);
+        let updated = overlay_livescore_rows(&mut matches, &rows, &mut fetched_at, 123_456, now);
         assert_eq!(updated, 1);
         assert_eq!(matches[0].status.as_deref(), Some("inprogress"));
         assert_eq!(matches[0].status_text.as_deref(), Some("67'"));
@@ -3319,6 +3675,256 @@ mod tests {
         assert_eq!(fetched_at.get("m_live"), Some(&123_456));
         assert_eq!(matches[1].status.as_deref(), Some("finished"));
         assert_eq!(matches[1].home_score, Some(Value::from(3)));
+    }
+
+    #[test]
+    fn livescore_overlay_rejects_mismatched_kickoff_competition_and_ambiguous_pairs() {
+        let now = parse_time_ms("2026-10-27T19:15:00Z").unwrap();
+        let rows = parse_livescore_live_snapshot(&serde_json::json!({
+            "Stages": [
+                {
+                    "CompD": "England",
+                    "CompN": "Premier League",
+                    "Events": [
+                        {
+                            "Eid": "1001",
+                            "Esd": 20261027180000_i64,
+                            "Eps": "55'",
+                            "T1": [{ "Nm": "Arsenal" }],
+                            "T2": [{ "Nm": "Chelsea" }],
+                            "Tr1": "1",
+                            "Tr2": "0"
+                        }
+                    ]
+                },
+                {
+                    "CompD": "UEFA",
+                    "CompN": "Champions League",
+                    "Events": [
+                        {
+                            "Eid": "2001",
+                            "Esd": 20261027180000_i64,
+                            "Eps": "40'",
+                            "T1": [{ "Nm": "Real Madrid" }],
+                            "T2": [{ "Nm": "Barcelona" }],
+                            "Tr1": "2",
+                            "Tr2": "2"
+                        },
+                        {
+                            "Eid": "2002",
+                            "Esd": 20261027183000_i64,
+                            "Eps": "10'",
+                            "T1": [{ "Nm": "Real Madrid" }],
+                            "T2": [{ "Nm": "Barcelona" }],
+                            "Tr1": "0",
+                            "Tr2": "0"
+                        }
+                    ]
+                }
+            ]
+        }));
+
+        let mut matches = vec![
+            // Same teams, scheduled tomorrow (> 4h away and outside live window).
+            FlatMatch {
+                id: "m_tomorrow".into(),
+                home: Some("Arsenal".into()),
+                away: Some("Chelsea".into()),
+                status: Some("not_started".into()),
+                time: Some("2026-10-28T18:00:00Z".into()),
+                league_id: Some("l_4WFCIZ".into()),
+                ..FlatMatch::default()
+            },
+            // Same teams and kickoff, but different known competition (LaLiga vs Premier League).
+            FlatMatch {
+                id: "m_wrong_comp".into(),
+                home: Some("Arsenal".into()),
+                away: Some("Chelsea".into()),
+                status: Some("not_started".into()),
+                time: Some("2026-10-27T18:00:00Z".into()),
+                league_id: Some("l_0ErfuF".into()),
+                ..FlatMatch::default()
+            },
+            // Two LiveScore rows match the same pair inside the kickoff window -> ambiguous.
+            FlatMatch {
+                id: "m_ambig_live".into(),
+                home: Some("Real Madrid".into()),
+                away: Some("Barcelona".into()),
+                status: Some("not_started".into()),
+                time: Some("2026-10-27T18:00:00Z".into()),
+                league_id: Some("l_0bfbkO".into()),
+                ..FlatMatch::default()
+            },
+        ];
+        let mut fetched_at = HashMap::new();
+        assert_eq!(
+            overlay_livescore_rows(&mut matches, &rows, &mut fetched_at, 555, now),
+            0
+        );
+        assert!(fetched_at.is_empty());
+        assert!(find_unique_livescore_row(&matches[2], &rows, now).is_none());
+
+        // Two Pitch fixtures claiming the exact same LiveScore row -> neither overlaid.
+        let mut dup_pitch = vec![
+            FlatMatch {
+                id: "m_a".into(),
+                home: Some("Arsenal".into()),
+                away: Some("Chelsea".into()),
+                status: Some("not_started".into()),
+                time: Some("2026-10-27T18:00:00Z".into()),
+                league_id: Some("l_4WFCIZ".into()),
+                ..FlatMatch::default()
+            },
+            FlatMatch {
+                id: "m_b".into(),
+                home: Some("Arsenal".into()),
+                away: Some("Chelsea".into()),
+                status: Some("not_started".into()),
+                time: Some("2026-10-27T18:05:00Z".into()),
+                league_id: Some("l_4WFCIZ".into()),
+                ..FlatMatch::default()
+            },
+        ];
+        assert_eq!(
+            overlay_livescore_rows(&mut dup_pitch, &rows, &mut fetched_at, 555, now),
+            0
+        );
+        assert!(dup_pitch.iter().all(|m| m.home_score.is_none()));
+    }
+
+    #[test]
+    fn livescore_fresh_reply_timestamp_rejects_stale_and_invalid_dates() {
+        let stale = crate::bridge::native::ApiReply {
+            payload: serde_json::json!({}),
+            source: "livescore".into(),
+            fetched_at: "2026-10-27T19:15:00Z".into(),
+            stale: true,
+            failure: None,
+        };
+        assert_eq!(fresh_reply_timestamp(&stale), None);
+
+        let bad_date = crate::bridge::native::ApiReply {
+            payload: serde_json::json!({}),
+            source: "livescore".into(),
+            fetched_at: "not-a-timestamp".into(),
+            stale: false,
+            failure: None,
+        };
+        assert_eq!(fresh_reply_timestamp(&bad_date), None);
+
+        let fresh = crate::bridge::native::ApiReply {
+            payload: serde_json::json!({}),
+            source: "livescore".into(),
+            fetched_at: "2026-10-27T19:15:00Z".into(),
+            stale: false,
+            failure: None,
+        };
+        assert_eq!(
+            fresh_reply_timestamp(&fresh),
+            parse_time_ms("2026-10-27T19:15:00Z")
+        );
+    }
+
+    #[test]
+    fn livescore_incidents_drive_watch_baseline_named_goals_and_score_correction() {
+        let mut watch = Watch::new("m_watch".into(), 1);
+        let inc_1_0 = serde_json::json!({
+            "Incs": {
+                "1": [
+                    {
+                        "Incs": [
+                            { "IT": 36, "Min": 22, "Nm": 1, "Pid": "p1", "Pn": "Bukayo Saka" },
+                            { "IT": 63, "Min": 22, "Nm": 1, "Pid": "p2", "Pn": "Martin Odegaard" }
+                        ]
+                    },
+                    { "IT": 43, "Min": 30, "Nm": 2, "Pid": "p9", "Pn": "Moises Caicedo" }
+                ]
+            }
+        });
+        let events_1_0 = parse_livescore_goal_events(&inc_1_0, "home_1", "away_2");
+        assert_eq!(events_1_0.len(), 1);
+        // First observation establishes a silent baseline (no old goal spam).
+        let first = advance_event_baseline(
+            &mut watch,
+            &events_1_0,
+            true,
+            true,
+            true,
+            Some(1),
+            Some(0),
+        );
+        assert!(first.is_empty());
+        assert!(watch.baseline_ready);
+
+        // Second tick: penalty goal in added time notifies cleanly.
+        let inc_2_0 = serde_json::json!({
+            "Incs": {
+                "1": [
+                    {
+                        "Incs": [
+                            { "IT": 36, "Min": 22, "Nm": 1, "Pid": "p1", "Pn": "Bukayo Saka" },
+                            { "IT": 63, "Min": 22, "Nm": 1, "Pid": "p2", "Pn": "Martin Odegaard" }
+                        ]
+                    }
+                ],
+                "2": [
+                    { "IT": 37, "Min": 90, "MinEx": 4, "Nm": 1, "Pid": "p3", "Pn": "Kai Havertz" }
+                ]
+            }
+        });
+        let events_2_0 = parse_livescore_goal_events(&inc_2_0, "home_1", "away_2");
+        assert_eq!(events_2_0.len(), 2);
+        let second = advance_event_baseline(
+            &mut watch,
+            &events_2_0,
+            true,
+            true,
+            true,
+            Some(2),
+            Some(0),
+        );
+        assert_eq!(second.len(), 1);
+        let (_, title, body) =
+            watched_goal_notification(&second[0], "m_watch", "Arsenal", "Chelsea", 0).unwrap();
+        assert_eq!(title, "Гол!");
+        assert_eq!(body, "90+4′ Kai Havertz · Arsenal — Chelsea");
+
+        // VAR rollback back to 1-0 produces no goal alert; subsequent own goal (IT=39) at 1-1 notifies cleanly.
+        let rollback = advance_event_baseline(
+            &mut watch,
+            &events_1_0,
+            true,
+            true,
+            true,
+            Some(1),
+            Some(0),
+        );
+        assert!(rollback.is_empty());
+
+        let inc_1_1 = serde_json::json!({
+            "Incs": {
+                "1": [
+                    { "IT": 36, "Min": 22, "Nm": 1, "Pid": "p1", "Pn": "Bukayo Saka" }
+                ],
+                "2": [
+                    { "IT": 39, "Min": 78, "Nm": 2, "Pid": "p4", "Pn": "William Saliba" }
+                ]
+            }
+        });
+        let events_1_1 = parse_livescore_goal_events(&inc_1_1, "home_1", "away_2");
+        let third = advance_event_baseline(
+            &mut watch,
+            &events_1_1,
+            true,
+            true,
+            true,
+            Some(1),
+            Some(1),
+        );
+        assert_eq!(third.len(), 1);
+        let (_, _, og_body) =
+            watched_goal_notification(&third[0], "m_watch", "Arsenal", "Chelsea", 1).unwrap();
+        assert_eq!(og_body, "78′ William Saliba · Arsenal — Chelsea");
     }
 
     #[test]
