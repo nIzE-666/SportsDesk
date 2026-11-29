@@ -4,7 +4,7 @@ import { matchStateLabel } from '../../lib/sportsIdentity';
 import { formatHumanDate, formatHumanDateTime } from '../../lib/humanDate';
 import { countRu, MATCHES } from '../../lib/plural';
 import { Badge, Button, Dialog, EmptyState, Panel, PanelHeader, Skeleton } from '../../kit';
-import { getJson, getUserTimezone } from '../football/storage';
+import { getJson, useUserTimezone } from '../football/storage';
 import { VERIFIED_LEAGUES } from '../football/useFootballData';
 import { fetchHistorySeasons, type HistorySeasonInfo } from '../football/history';
 import { HiddenScore } from '../spoilers/SpoilerGate';
@@ -152,7 +152,7 @@ export function OfflineView({ embedded = false }: { embedded?: boolean } = {}) {
   const pending = queue.queue.jobs.filter((j) =>
     ['queued', 'downloading', 'saving'].includes(j.state),
   );
-  const timezone = getUserTimezone();
+  const timezone = useUserTimezone();
   const selectedPackage = selected
     ? packages.find((p) => p.leagueId === selected.leagueId && p.season === selected.season)
     : null;
@@ -391,9 +391,7 @@ export function OfflineView({ embedded = false }: { embedded?: boolean } = {}) {
                   <p className="muted small">Повторных записей: {p.duplicates} — объединены.</p>
                 )}
                 <div className="offline-actions">
-                  <Button variant="primary" onClick={() => setSelected({ ...p })}>
-                    Открыть без сети
-                  </Button>
+                  <Button onClick={() => setSelected({ ...p })}>Открыть без сети</Button>
                   <Button
                     disabled={locked || !queue.writable}
                     onClick={() =>
@@ -555,7 +553,7 @@ function OfflineReader({ summary, onClose }: { summary: OfflineSummary; onClose:
     );
   const pages = Math.max(1, Math.ceil(matches.length / 25)),
     activePage = Math.min(page, pages),
-    timezone = getUserTimezone();
+    timezone = useUserTimezone();
   const showSearch = (data?.matches.length ?? 0) > 1 || query !== '',
     showFilter = readerFilterUseful(data?.matches ?? []) || filter !== 'all';
   const resetReader = () => {

@@ -33,7 +33,7 @@
 .onboarding-progress {
   height: 4px;
   border-radius: var(--radius-round);
-  background: var(--color-surface-3);
+  background: var(--color-border);
   overflow: hidden;
 }
 

@@ -13,6 +13,8 @@ import { teamColor } from './teamColors';
 import { useWeekendSeason } from './useWeekendSeason';
 import type { WeekendSeason } from './weekendData';
 import { buildWeekendComparison } from './weekendData';
+import { F1SeasonSpoilerGate, hiddenRoundsInSeason, parseRoundNumber } from './f1Spoilers';
+import { useSpoilerSet } from '../spoilers/spoilerStore';
 
 const EMPTY: WeekendSeason = {
   races: [],
@@ -84,6 +86,19 @@ export function Compare({ round = 'season' }: { round?: 'season' | number }) {
     () => buildWeekendComparison(data ?? EMPTY, a, b, selectedRound),
     [data, a, b, selectedRound],
   );
+  const hiddenSpoilers = useSpoilerSet();
+  const hiddenRounds = useMemo(() => {
+    if (selectedRound !== 'season') {
+      return hiddenRoundsInSeason(hiddenSpoilers, year, {
+        coveredRounds: new Set([selectedRound]),
+      });
+    }
+    const coveredRounds = new Set(all.series.map((row) => String(row.round)));
+    return hiddenRoundsInSeason(hiddenSpoilers, year, {
+      coveredRounds: coveredRounds.size > 0 ? coveredRounds : undefined,
+      maxCoveredRound: parseRoundNumber(standing.data?.round),
+    });
+  }, [hiddenSpoilers, year, selectedRound, all.series, standing.data?.round]);
   const driverA = drivers.find((driver) => driver.id === a),
     driverB = drivers.find((driver) => driver.id === b);
   if (busy && !data) return <State kind="loading" title="Собираем уикенды сезона…" />;
@@ -138,175 +153,180 @@ export function Compare({ round = 'season' }: { round?: 'season' | number }) {
           Показан весь сезон.
         </p>
       ) : null}
-      {error && (
-        <p className="f1-analysis-note" role="alert" title={error}>
-          Показана предыдущая загрузка. <RetryButton onClick={reload} />
-        </p>
-      )}
-      {data?.issues.length ? (
-        <div role="status" className="f1-analysis-issues">
-          <Tooltip label={data.issues.join(' ')}>
-            <span tabIndex={0}>
-              <Badge variant="warning">неполные данные</Badge>
-            </span>
-          </Tooltip>
-          <RetryButton onClick={reload} />
-        </div>
-      ) : null}
-      <div className="versus-grid">
-        {[
-          { driver: driverA, total: comparison.a },
-          { driver: driverB, total: comparison.b },
-        ].map(({ driver, total }, index) => {
-          const side = index === 0 ? 'a' : 'b';
-          const official = standing.data?.standings.find(
-            (row) => row.Driver.driverId === driver?.id,
-          )?.points;
-          const officialPoints =
-            official !== undefined && Number.isFinite(Number(official)) ? Number(official) : null;
-          return (
-            <Panel key={side} className={`versus-driver ${side}`}>
-              <DriverPortrait name={driver?.name ?? 'Пилот'} size={76} />
-              <div>
-                <span className="eyebrow">ПИЛОТ {index === 0 ? 'A' : 'B'}</span>
-                <h2>{driver?.name ?? '—'}</h2>
-                <p>
-                  <TeamDot color={teamColor(driver?.teamId ?? '')} />
-                  {driver?.team ?? '—'}
-                </p>
-                {selectedRound === 'season' && (
-                  <p className="muted small" title="В опубликованном зачёте очки могут отличаться.">
-                    Зачёт: {number(officialPoints)}
-                    {officialPoints !== null &&
-                    total.points !== null &&
-                    Math.abs(officialPoints - total.points) > 0.001 ? (
-                      <span className="points-difference">
-                        {' '}
-                        · разница {number(officialPoints - total.points)}
-                      </span>
-                    ) : null}
-                  </p>
-                )}
-              </div>
-              <div className="versus-points">
-                <strong className={`versus-points-value ${side}`}>{number(total.points)}</strong>
-                <small>гонки + спринты</small>
-              </div>
-            </Panel>
-          );
-        })}
-      </div>
-      <Panel className="comparison-numbers" aria-label="Уикенды в цифрах">
-        <PanelHeader
-          title={
-            <>
-              <Trophy size={16} /> Уикенды в цифрах
-            </>
-          }
-          action={
-            <span className="muted small">
-              {selectedRound === 'season'
-                ? `Сезон ${year}`
-                : grandPrixTitle(comparison.series[0]?.name ?? '').title}
-            </span>
-          }
-        />
-        <div className="f1-comparison-metrics">
-          {metrics.map((metric) => (
-            <StatTile
-              key={metric.key}
-              label={metric.label}
-              value={
-                <span className="f1-comparison-pair">
-                  <span>{number(comparison.a[metric.key])}</span>
-                  <span className="f1-comparison-sep">—</span>
-                  <span>{number(comparison.b[metric.key])}</span>
-                </span>
-              }
-              note={`${driverA?.code || 'A'} — ${driverB?.code || 'B'}`}
-            />
-          ))}
-        </div>
-        <div className="h2h-line">
-          <span>{comparison.headToHead.a}</span>
-          <div className="f1-h2h-text">
-            <span>Выше на финише</span>
-            <small>Оба финишировали: {comparison.headToHead.compared}</small>
-          </div>
-          <span>{comparison.headToHead.b}</span>
-        </div>
-        {data?.qualifying === null ? (
-          <p className="muted small">Сравнение квалификаций недоступно.</p>
-        ) : (
-          <div className="h2h-line">
-            <span>{comparison.qualifyingHeadToHead.a}</span>
-            <div className="f1-h2h-text">
-              <span>Выше в квалификации</span>
-              <small title="Штрафы на стартовой решётке сюда не входят.">
-                Парных результатов: {comparison.qualifyingHeadToHead.compared}
-              </small>
-            </div>
-            <span>{comparison.qualifyingHeadToHead.b}</span>
-          </div>
+      <F1SeasonSpoilerGate year={year} hiddenRounds={hiddenRounds}>
+        {error && (
+          <p className="f1-analysis-note" role="alert" title={error}>
+            Показана предыдущая загрузка. <RetryButton onClick={reload} />
+          </p>
         )}
-        <p className="muted small" title="В опубликованном зачёте очки могут отличаться.">
-          Гонки и спринты.
-        </p>
-      </Panel>
-      <ComparisonChart
-        series={comparison.series}
-        a={driverA?.name ?? 'Пилот A'}
-        b={driverB?.name ?? 'Пилот B'}
-      />
-      <Panel className="comparison-races" aria-label="Каждый этап">
-        <PanelHeader title="Каждый этап крупным планом" />
-        <div className="ui-table-scroll">
-          <table className="ui-table">
-            <thead>
-              <tr>
-                <th>Этап</th>
-                <th className="ui-table__num">
-                  {driverA?.code || '—'} · <abbr title="Квалификация">К</abbr>
-                </th>
-                <th className="ui-table__num">
-                  <abbr title="Финиш гонки">Г</abbr>
-                </th>
-                <th className="ui-table__num">Гонка / спринт</th>
-                <th className="ui-table__num">Всего</th>
-                <th className="ui-table__num">
-                  {driverB?.code || '—'} · <abbr title="Квалификация">К</abbr>
-                </th>
-                <th className="ui-table__num">
-                  <abbr title="Финиш гонки">Г</abbr>
-                </th>
-                <th className="ui-table__num">Гонка / спринт</th>
-                <th className="ui-table__num">Всего</th>
-              </tr>
-            </thead>
-            <tbody>
-              {comparison.series.map((row) => (
-                <tr key={row.round}>
-                  <td>
-                    {row.round}. {grandPrixTitle(row.name).title}
-                  </td>
-                  <td className="ui-table__num">{row.aQualifying ?? '—'}</td>
-                  <td className="ui-table__num">{row.aPosition ?? '—'}</td>
-                  <td className="ui-table__num">
-                    {number(row.aRacePoints)} / {number(row.aSprintPoints)}
-                  </td>
-                  <td className="ui-table__num">{number(row.aPoints)}</td>
-                  <td className="ui-table__num">{row.bQualifying ?? '—'}</td>
-                  <td className="ui-table__num">{row.bPosition ?? '—'}</td>
-                  <td className="ui-table__num">
-                    {number(row.bRacePoints)} / {number(row.bSprintPoints)}
-                  </td>
-                  <td className="ui-table__num">{number(row.bPoints)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+        {data?.issues.length ? (
+          <div role="status" className="f1-analysis-issues">
+            <Tooltip label={data.issues.join(' ')}>
+              <span tabIndex={0}>
+                <Badge variant="warning">неполные данные</Badge>
+              </span>
+            </Tooltip>
+            <RetryButton onClick={reload} />
+          </div>
+        ) : null}
+        <div className="versus-grid">
+          {[
+            { driver: driverA, total: comparison.a },
+            { driver: driverB, total: comparison.b },
+          ].map(({ driver, total }, index) => {
+            const side = index === 0 ? 'a' : 'b';
+            const official = standing.data?.standings.find(
+              (row) => row.Driver.driverId === driver?.id,
+            )?.points;
+            const officialPoints =
+              official !== undefined && Number.isFinite(Number(official)) ? Number(official) : null;
+            return (
+              <Panel key={side} className={`versus-driver ${side}`}>
+                <DriverPortrait name={driver?.name ?? 'Пилот'} size={76} />
+                <div>
+                  <span className="eyebrow">ПИЛОТ {index + 1}</span>
+                  <h2>{driver?.name ?? '—'}</h2>
+                  <p>
+                    <TeamDot color={teamColor(driver?.teamId ?? '')} />
+                    {driver?.team ?? '—'}
+                  </p>
+                  {selectedRound === 'season' && (
+                    <p
+                      className="muted small"
+                      title="В опубликованном зачёте очки могут отличаться."
+                    >
+                      Зачёт: {number(officialPoints)}
+                      {officialPoints !== null &&
+                      total.points !== null &&
+                      Math.abs(officialPoints - total.points) > 0.001 ? (
+                        <span className="points-difference">
+                          {' '}
+                          · разница {number(officialPoints - total.points)}
+                        </span>
+                      ) : null}
+                    </p>
+                  )}
+                </div>
+                <div className="versus-points">
+                  <strong className={`versus-points-value ${side}`}>{number(total.points)}</strong>
+                  <small>гонки + спринты</small>
+                </div>
+              </Panel>
+            );
+          })}
         </div>
-      </Panel>
+        <Panel className="comparison-numbers" aria-label="Уикенды в цифрах">
+          <PanelHeader
+            title={
+              <>
+                <Trophy size={16} /> Уикенды в цифрах
+              </>
+            }
+            action={
+              <span className="muted small">
+                {selectedRound === 'season'
+                  ? `Сезон ${year}`
+                  : grandPrixTitle(comparison.series[0]?.name ?? '').title}
+              </span>
+            }
+          />
+          <div className="f1-comparison-metrics">
+            {metrics.map((metric) => (
+              <StatTile
+                key={metric.key}
+                label={metric.label}
+                value={
+                  <span className="f1-comparison-pair">
+                    <span>{number(comparison.a[metric.key])}</span>
+                    <span className="f1-comparison-sep">:</span>
+                    <span>{number(comparison.b[metric.key])}</span>
+                  </span>
+                }
+                note={`${driverA?.code || '1'} : ${driverB?.code || '2'}`}
+              />
+            ))}
+          </div>
+          <div className="h2h-line">
+            <span>{comparison.headToHead.a}</span>
+            <div className="f1-h2h-text">
+              <span>Выше на финише</span>
+              <small>Оба финишировали: {comparison.headToHead.compared}</small>
+            </div>
+            <span>{comparison.headToHead.b}</span>
+          </div>
+          {data?.qualifying === null ? (
+            <p className="muted small">Сравнение квалификаций недоступно.</p>
+          ) : (
+            <div className="h2h-line">
+              <span>{comparison.qualifyingHeadToHead.a}</span>
+              <div className="f1-h2h-text">
+                <span>Выше в квалификации</span>
+                <small title="Штрафы на стартовой решётке сюда не входят.">
+                  Парных результатов: {comparison.qualifyingHeadToHead.compared}
+                </small>
+              </div>
+              <span>{comparison.qualifyingHeadToHead.b}</span>
+            </div>
+          )}
+          <p className="muted small" title="В опубликованном зачёте очки могут отличаться.">
+            Гонки и спринты.
+          </p>
+        </Panel>
+        <ComparisonChart
+          series={comparison.series}
+          a={driverA?.name ?? 'Пилот 1'}
+          b={driverB?.name ?? 'Пилот 2'}
+        />
+        <Panel className="comparison-races" aria-label="Каждый этап">
+          <PanelHeader title="Каждый этап крупным планом" />
+          <div className="ui-table-scroll">
+            <table className="ui-table">
+              <thead>
+                <tr>
+                  <th>Этап</th>
+                  <th className="ui-table__num">
+                    {driverA?.code || '—'} · <abbr title="Квалификация">К</abbr>
+                  </th>
+                  <th className="ui-table__num">
+                    <abbr title="Финиш гонки">Г</abbr>
+                  </th>
+                  <th className="ui-table__num">Гонка / спринт</th>
+                  <th className="ui-table__num">Всего</th>
+                  <th className="ui-table__num">
+                    {driverB?.code || '—'} · <abbr title="Квалификация">К</abbr>
+                  </th>
+                  <th className="ui-table__num">
+                    <abbr title="Финиш гонки">Г</abbr>
+                  </th>
+                  <th className="ui-table__num">Гонка / спринт</th>
+                  <th className="ui-table__num">Всего</th>
+                </tr>
+              </thead>
+              <tbody>
+                {comparison.series.map((row) => (
+                  <tr key={row.round}>
+                    <td>
+                      {row.round}. {grandPrixTitle(row.name).title}
+                    </td>
+                    <td className="ui-table__num">{row.aQualifying ?? '—'}</td>
+                    <td className="ui-table__num">{row.aPosition ?? '—'}</td>
+                    <td className="ui-table__num">
+                      {number(row.aRacePoints)} / {number(row.aSprintPoints)}
+                    </td>
+                    <td className="ui-table__num">{number(row.aPoints)}</td>
+                    <td className="ui-table__num">{row.bQualifying ?? '—'}</td>
+                    <td className="ui-table__num">{row.bPosition ?? '—'}</td>
+                    <td className="ui-table__num">
+                      {number(row.bRacePoints)} / {number(row.bSprintPoints)}
+                    </td>
+                    <td className="ui-table__num">{number(row.bPoints)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Panel>
+      </F1SeasonSpoilerGate>
       <SourceBar
         source="Jolpica"
         fetchedAt={data?.fetchedAt ?? null}

@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import { useViewState } from '../../lib/useViewState';
 import { formatHumanDate } from '../../lib/humanDate';
-import { getUserTimezone } from '../football/storage';
+import { getUserTimezone, useUserTimezone } from '../football/storage';
 import { SpoilerGate } from '../spoilers/SpoilerGate';
 import { spoilerKey, useSpoilerSet } from '../spoilers/spoilerStore';
 import { settle, usePredictions } from '../games/predictions';
@@ -57,7 +57,7 @@ export function DiaryView({ onOpen }: { onOpen: (reference: DiaryReference) => v
     { items: predictions } = usePredictions(),
     spoilers = useSpoilerSet();
   const fileInput = useRef<HTMLInputElement>(null);
-  const timezone = getUserTimezone();
+  const timezone = useUserTimezone();
   const [filter, setFilter] = useViewState<DiaryFilter>(
     'diary.filters',
     EMPTY_FILTER,
@@ -443,7 +443,7 @@ export function DiaryView({ onOpen }: { onOpen: (reference: DiaryReference) => v
             <Button small disabled={activePage === 1} onClick={() => setPage(activePage - 1)}>
               Предыдущие записи
             </Button>
-            <span>
+            <span className="diary-num">
               {activePage} / {pageCount}
             </span>
             <Button

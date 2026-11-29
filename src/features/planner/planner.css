@@ -55,12 +55,24 @@
   flex-wrap: wrap;
 }
 .planner-toolbar label {
-  display: grid;
+  display: inline-flex;
+  align-items: center;
   gap: var(--space-8);
   font-size: var(--text-12);
 }
 .planner-toolbar label > span {
   color: var(--color-text-secondary);
+}
+.planner-toolbar input[type='date'] {
+  height: var(--control-md);
+  padding: 0 var(--space-12);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-2);
+  color: var(--color-text);
+  font: inherit;
+  font-size: var(--text-13);
+  font-variant-numeric: tabular-nums;
 }
 .planner-toolbar .planner-filter {
   display: flex;
@@ -152,6 +164,7 @@
   gap: var(--space-8);
   align-self: start;
   padding-top: var(--space-4);
+  font-variant-numeric: tabular-nums;
 }
 .planner-time > strong {
   font-size: var(--text-20);
@@ -162,6 +175,14 @@
   font-size: var(--text-12);
   color: var(--color-text-secondary);
   line-height: var(--line-body);
+  font-variant-numeric: tabular-nums;
+}
+.planner-event-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-8);
+  flex-wrap: wrap;
 }
 .planner-event-content {
   display: grid;
@@ -235,9 +256,9 @@
     grid-template-columns: 90px minmax(0, 1fr);
     gap: var(--space-16);
   }
-  .planner-event > .ui-button {
+  .planner-event-actions {
     grid-column: 2;
-    justify-self: start;
+    justify-content: flex-start;
   }
 }
 @media (max-width: 720px) {

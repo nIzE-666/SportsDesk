@@ -15,8 +15,8 @@ import { PersonAvatar } from '../../components/PersonAvatar';
 import { useViewState } from '../../lib/useViewState';
 import { useNow } from '../../lib/useNow';
 import { countRu, LAP_PAIRS, LAPS, pluralRu } from '../../lib/plural';
-import { Badge, Button, Panel, PanelHeader, StatTile } from '../../kit';
-import { sessionNameLabel } from './analysisLabels';
+import { Badge, Button, Panel, PanelHeader, StatTile, Switch } from '../../kit';
+import { circuitPlaceLabel, sessionNameLabel } from './analysisLabels';
 import { SourceBar, tyreClass, type F1Style } from './shared';
 import { useSourceSummaryAvailable } from './SourceSummary';
 import {
@@ -38,10 +38,14 @@ const duration = (n: number | null | undefined) => {
   const secs = ((totalMs % 60_000) / 1000).toFixed(3).padStart(6, '0');
   return `${mins}:${secs}`;
 };
-const seconds = (n: number | null | undefined) =>
-  n == null
-    ? '—'
-    : `${n > 0 ? '+' : ''}${n.toLocaleString('ru-RU', { minimumFractionDigits: 3, maximumFractionDigits: 3 })} с`;
+const PIT_LAPS_GENITIVE = ['пит-круга', 'пит-кругов', 'пит-кругов'] as const;
+const seconds = (n: number | null | undefined) => {
+  if (n == null || !Number.isFinite(n)) return '—';
+  const sign = n > 0 ? '+' : n < 0 ? '−' : '';
+  return `${sign}${Math.abs(n).toLocaleString('ru-RU', { minimumFractionDigits: 3, maximumFractionDigits: 3 })} с`;
+};
+const pitDuration = (n: number) =>
+  `${n.toLocaleString('ru-RU', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} с`;
 const compoundName = (compound: string | null | undefined) => {
   const value = (compound ?? '').toLowerCase();
   if (value === 'soft') return 'Мягкие';
@@ -147,7 +151,7 @@ export function RacePacePanel({
   const nameA = driverName(a),
     nameB = driverName(b);
   const sessionName = sessionNameLabel(session.session_name) ?? 'Сессия';
-  const sessionPlace = session.circuit_short_name || session.location;
+  const sessionPlace = circuitPlaceLabel(session.circuit_short_name || session.location);
   const pits =
     comparison?.rows.filter((r) => r.a.pitIn || r.a.pitOut || r.b.pitIn || r.b.pitOut) ?? [];
   return (
@@ -166,12 +170,12 @@ export function RacePacePanel({
           )
         }
       />
-      <p className="analysis-description">
+      <div className="f1-meta-row">
         <span className="f1-analysis-current">
           {sessionPlace ? `${sessionName} · ${sessionPlace}` : sessionName}
-        </span>{' '}
-        · Круги, шины и пит-стопы.
-      </p>
+        </span>
+        <span className="f1-muted">Круги, шины и пит-стопы.</span>
+      </div>
       <div className="pace-driver-selectors">
         {(
           [
@@ -208,14 +212,7 @@ export function RacePacePanel({
         ))}
       </div>
       <div className="pace-controls">
-        <label>
-          <input
-            type="checkbox"
-            checked={excludePits}
-            onChange={(e) => setExcludePits(e.target.checked)}
-          />{' '}
-          Без кругов пит-лейна
-        </label>
+        <Switch checked={excludePits} onChange={setExcludePits} label="Без кругов пит-лейна" />
         <Button
           variant="primary"
           disabled={busy || !available || !a || !b}
@@ -267,7 +264,7 @@ export function RacePacePanel({
                     Медиана · {countRu(value.validLapCount, LAPS)}
                     <br />
                     Среднее {duration(value.meanSeconds)} · без {value.excludedPitLapCount}{' '}
-                    пит-кругов
+                    {pluralRu(value.excludedPitLapCount, PIT_LAPS_GENITIVE)}
                   </>
                 }
               />
@@ -388,7 +385,7 @@ export function RacePacePanel({
               <table className="ui-table">
                 <thead>
                   <tr>
-                    <th className="ui-table__num">Круг</th>
+                    <th className="f1-col-lap">Круг</th>
                     <th className="ui-table__num">{nameA}</th>
                     <th>Шины / боксы</th>
                     <th className="ui-table__num">{nameB}</th>
@@ -399,20 +396,24 @@ export function RacePacePanel({
                 <tbody>
                   {comparison.rows.map((r) => (
                     <tr key={r.lapNumber}>
-                      <td className="ui-table__num">{r.lapNumber}</td>
+                      <td className="f1-col-lap">{r.lapNumber}</td>
                       <td className="ui-table__num">{duration(r.a.durationSeconds)}</td>
                       <td>
                         {r.a.compound ? compoundName(r.a.compound) : '—'}
                         {r.a.pitIn ? ' · заезд' : ''}
                         {r.a.pitOut ? ' · выезд' : ''}
-                        {r.a.pitLaneSeconds !== null ? ` · пит-лейн ${r.a.pitLaneSeconds} с` : ''}
+                        {r.a.pitLaneSeconds !== null
+                          ? ` · пит-лейн ${pitDuration(r.a.pitLaneSeconds)}`
+                          : ''}
                       </td>
                       <td className="ui-table__num">{duration(r.b.durationSeconds)}</td>
                       <td>
                         {r.b.compound ? compoundName(r.b.compound) : '—'}
                         {r.b.pitIn ? ' · заезд' : ''}
                         {r.b.pitOut ? ' · выезд' : ''}
-                        {r.b.pitLaneSeconds !== null ? ` · пит-лейн ${r.b.pitLaneSeconds} с` : ''}
+                        {r.b.pitLaneSeconds !== null
+                          ? ` · пит-лейн ${pitDuration(r.b.pitLaneSeconds)}`
+                          : ''}
                       </td>
                       <td className="ui-table__num">{seconds(r.deltaSeconds)}</td>
                     </tr>

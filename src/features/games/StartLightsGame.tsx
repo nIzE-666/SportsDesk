@@ -64,9 +64,9 @@ function explain(outcome: Outcome): string {
     case 'false-start':
       return outcome.reason === 'early'
         ? 'Вы нажали, пока огни ещё горели.'
-        : `Нажатие раньше ${MIN_REACTION_MS / 1000} с после сигнала считается угадыванием.`;
+        : `Нажатие раньше ${(MIN_REACTION_MS / 1000).toLocaleString('ru-RU')} с после сигнала считается угадыванием.`;
     case 'too-slow':
-      return `За ${TOO_SLOW_MS / 1000} секунды после сигнала нажатия не было.`;
+      return `За ${(TOO_SLOW_MS / 1000).toLocaleString('ru-RU')} секунды после сигнала нажатия не было.`;
     case 'interrupted':
       return 'Окно потеряло фокус, попытка не засчитана.';
   }

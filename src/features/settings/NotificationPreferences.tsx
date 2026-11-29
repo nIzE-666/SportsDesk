@@ -1,10 +1,10 @@
 import { useState } from 'react';
 import { resolveFavoriteTeams } from '../football/usePoller';
 import { useFavorites } from '../football/FavoritesProvider';
+import { useUserTimezone } from '../football/storage';
 import { Disclosure, Field, SegmentedControl, Switch } from '../../kit';
 import {
   EVENTS,
-  getUserTimezone,
   readPolicy,
   writePolicy,
   type EventTypes,
@@ -27,6 +27,7 @@ interface NotificationPreferencesProps {
 
 export function NotificationPreferences({ disabled = false }: NotificationPreferencesProps) {
   const [policy, setPolicy] = useState(readPolicy);
+  const timezone = useUserTimezone();
   // Подписка на общее избранное: список команд обновляется сразу после правки.
   useFavorites();
   const teams = resolveFavoriteTeams();
@@ -54,7 +55,7 @@ export function NotificationPreferences({ disabled = false }: NotificationPrefer
           ))}
         </div>
       </section>
-      <Field label="Напоминать за" hint="Для футбола и сессий Формулы-1">
+      <Field label="Напоминать за" hint="Для футбола и сессий Формулы 1">
         <SegmentedControl
           ariaLabel="Напоминать за"
           value={String(policy.reminderMinutes)}
@@ -68,7 +69,7 @@ export function NotificationPreferences({ disabled = false }: NotificationPrefer
       </Field>
       <section className="settings-group" aria-labelledby="notification-quiet">
         <h3 id="notification-quiet" className="ui-panel__title">
-          Тихие часы · {getUserTimezone()}
+          Тихие часы · {timezone}
         </h3>
         <Switch
           label="Приостановить уведомления в выбранные часы"
@@ -82,7 +83,7 @@ export function NotificationPreferences({ disabled = false }: NotificationPrefer
               id="quiet-start"
               type="time"
               value={policy.quietStart}
-              disabled={disabled}
+              disabled={disabled || !policy.quietEnabled}
               onChange={(e) => update({ ...policy, quietStart: e.target.value })}
             />
           </Field>
@@ -91,7 +92,7 @@ export function NotificationPreferences({ disabled = false }: NotificationPrefer
               id="quiet-end"
               type="time"
               value={policy.quietEnd}
-              disabled={disabled}
+              disabled={disabled || !policy.quietEnabled}
               onChange={(e) => update({ ...policy, quietEnd: e.target.value })}
             />
           </Field>

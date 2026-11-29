@@ -10,6 +10,8 @@ import { useFavorites } from '../football/FavoritesProvider';
 import { getFavoritesSnapshot } from '../football/favoritesStore';
 import type { FavoritePlayer } from '../football/types';
 import { useFavoriteDrivers, useFavoriteTeams } from '../f1/useFavorites';
+import { TeamDot } from '../f1/shared';
+import { teamColor } from '../f1/teamColors';
 import { GamesView } from '../games/GamesView';
 import { deleteScheme, useTactics } from '../tactics/tacticsStore';
 import type { TacticScheme } from '../tactics/tacticsModel';
@@ -42,7 +44,11 @@ const F1_TEAM_NAMES: Record<string, string> = {
   alpine: 'Alpine',
   williams: 'Williams',
   rb: 'Racing Bulls',
+  racing_bulls: 'Racing Bulls',
+  alphatauri: 'AlphaTauri',
   sauber: 'Sauber',
+  kick_sauber: 'Sauber',
+  alfa: 'Alfa Romeo',
   audi: 'Audi',
   haas: 'Haas',
   cadillac: 'Cadillac',
@@ -72,8 +78,10 @@ function humanizeF1Id(id: string, fallback: string): string {
   return words.length ? words.join(' ') : fallback;
 }
 
-const f1TeamName = (id: string) => F1_TEAM_NAMES[id] ?? humanizeF1Id(id, 'Команда');
-const f1DriverName = (id: string) => F1_DRIVER_NAMES[id] ?? humanizeF1Id(id, 'Пилот');
+const f1TeamName = (id: string) =>
+  F1_TEAM_NAMES[id.trim().toLowerCase()] ?? humanizeF1Id(id, 'Команда');
+const f1DriverName = (id: string) =>
+  F1_DRIVER_NAMES[id.trim().toLowerCase()] ?? humanizeF1Id(id, 'Пилот');
 
 function schemePlace(scheme: TacticScheme): string {
   if (scheme.binding.kind === 'match')
@@ -162,31 +170,46 @@ function FavoritesTab({
           {(favoriteTeams.length > 0 || favoriteDrivers.length > 0) && (
             <section className="my-group" aria-label="Избранное в Формуле 1">
               <h3>Формула 1</h3>
-              <div className="my-favorite-row">
-                {favoriteTeams.map((id) => (
-                  <Button
-                    key={id}
-                    small
-                    variant="quiet"
-                    className="my-favorite"
-                    type="button"
-                    onClick={onOpenF1}
-                  >
-                    {f1TeamName(id)}
-                  </Button>
-                ))}
-                {favoriteDrivers.map((id) => (
-                  <Button
-                    key={id}
-                    small
-                    variant="quiet"
-                    className="my-favorite"
-                    type="button"
-                    onClick={onOpenF1}
-                  >
-                    {f1DriverName(id)}
-                  </Button>
-                ))}
+              <div className="my-f1-groups">
+                {favoriteTeams.length > 0 && (
+                  <div className="my-f1-subgroup" aria-label="Команды Формулы 1">
+                    <span className="my-f1-sublabel">Команды</span>
+                    <div className="my-favorite-row">
+                      {favoriteTeams.map((id) => (
+                        <Button
+                          key={id}
+                          small
+                          variant="quiet"
+                          className="my-favorite"
+                          type="button"
+                          onClick={onOpenF1}
+                        >
+                          <TeamDot color={teamColor(id)} />
+                          {f1TeamName(id)}
+                        </Button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                {favoriteDrivers.length > 0 && (
+                  <div className="my-f1-subgroup" aria-label="Пилоты Формулы 1">
+                    <span className="my-f1-sublabel">Пилоты</span>
+                    <div className="my-favorite-row">
+                      {favoriteDrivers.map((id) => (
+                        <Button
+                          key={id}
+                          small
+                          variant="quiet"
+                          className="my-favorite"
+                          type="button"
+                          onClick={onOpenF1}
+                        >
+                          {f1DriverName(id)}
+                        </Button>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             </section>
           )}

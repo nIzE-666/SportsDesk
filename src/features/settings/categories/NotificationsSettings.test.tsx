@@ -40,7 +40,7 @@ it('greys the dependent switches while the master switch is off and keeps their 
   await render();
 
   const master = switchInput('Уведомления')!;
-  const f1 = switchInput('Напоминать о сессиях Формулы-1')!;
+  const f1 = switchInput('Напоминать о сессиях Формулы 1')!;
   const goals = switchInput('Голы и изменения счёта')!;
   const quiet = switchInput('Приостановить уведомления в выбранные часы')!;
   expect(master.checked).toBe(false);
@@ -48,6 +48,7 @@ it('greys the dependent switches while the master switch is off and keeps their 
   expect(goals.checked).toBe(true);
   for (const input of [f1, goals, quiet]) expect(input.disabled).toBe(true);
   expect(host.querySelector<HTMLInputElement>('#quiet-start')?.disabled).toBe(true);
+  expect(host.querySelector<HTMLInputElement>('#quiet-end')?.disabled).toBe(true);
   expect(
     [...host.querySelectorAll<HTMLButtonElement>('[role="radio"]')].every(
       (button) => button.disabled,
@@ -62,15 +63,25 @@ it('greys the dependent switches while the master switch is off and keeps their 
   });
 
   expect(switchInput('Уведомления')?.checked).toBe(true);
-  expect(switchInput('Напоминать о сессиях Формулы-1')?.checked).toBe(true);
+  expect(switchInput('Напоминать о сессиях Формулы 1')?.checked).toBe(true);
   expect(switchInput('Голы и изменения счёта')?.checked).toBe(true);
   for (const text of [
-    'Напоминать о сессиях Формулы-1',
+    'Напоминать о сессиях Формулы 1',
     'Голы и изменения счёта',
     'Приостановить уведомления в выбранные часы',
   ])
     expect(switchInput(text)?.disabled).toBe(false);
+  // Quiet-hour time inputs stay disabled while quiet hours are turned off.
+  expect(host.querySelector<HTMLInputElement>('#quiet-start')?.disabled).toBe(true);
+  expect(host.querySelector<HTMLInputElement>('#quiet-end')?.disabled).toBe(true);
+  expect(host.querySelector<HTMLInputElement>('#quiet-start')?.value).toBe('23:00');
+  expect(host.querySelector<HTMLInputElement>('#quiet-end')?.value).toBe('08:00');
+
+  await act(async () => {
+    switchInput('Приостановить уведомления в выбранные часы')!.click();
+  });
   expect(host.querySelector<HTMLInputElement>('#quiet-start')?.disabled).toBe(false);
+  expect(host.querySelector<HTMLInputElement>('#quiet-end')?.disabled).toBe(false);
   expect(
     [...host.querySelectorAll<HTMLButtonElement>('[role="radio"]')].some(
       (button) => button.disabled,

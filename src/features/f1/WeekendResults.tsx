@@ -1,5 +1,5 @@
 import { positionText } from './parsing';
-import { resultStatusLabel } from './analysisLabels';
+import { formatRaceGap, resultStatusLabel } from './analysisLabels';
 import { DriverName, TeamDot } from './shared';
 import { teamColor } from './teamColors';
 import type { JolpicaQualifyingEntry, JolpicaResultEntry } from './types';
@@ -31,9 +31,9 @@ export function RaceResultsTable({ rows }: { rows: JolpicaResultEntry[] }) {
                 </span>
               </td>
               <td className="ui-table__num">{row.points ?? '—'}</td>
-              <td>
+              <td className="f1-num">
                 {(row.status ? resultStatusLabel(row.status) : null) ?? '—'}
-                {row.Time?.time ? ` · ${row.Time.time}` : ''}
+                {row.Time?.time ? ` · ${formatRaceGap(row.Time.time) ?? row.Time.time}` : ''}
               </td>
             </tr>
           ))}

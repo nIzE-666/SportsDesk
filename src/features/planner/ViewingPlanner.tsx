@@ -290,14 +290,14 @@ function PlannerBody({ onOpenMatch, onOpenWeekend }: Props) {
       )}
       {schedule.error && !schedule.data && (
         <ErrorBlock
-          title="Расписание F1 недоступно"
+          title="Расписание Формулы 1 недоступно"
           message={schedule.error}
           onRetry={schedule.reload}
         />
       )}
       {nextSchedule.error && needsNextYear && (
         <p className="muted small">
-          Расписание F1 следующего года пока недоступно; показаны загруженные события.
+          Расписание Формулы 1 следующего года пока недоступно; показаны загруженные события.
         </p>
       )}
       {nextDay && (
@@ -404,19 +404,21 @@ function PlannerBody({ onOpenMatch, onOpenWeekend }: Props) {
                       </div>
                     )}
                   </div>
-                  <Button
-                    small
-                    variant="quiet"
-                    aria-pressed={watching}
-                    aria-label={`${watching ? 'Убрать из плана' : 'Буду смотреть'}: ${title(event)}`}
-                    icon={<Star size={15} fill={watching ? 'currentColor' : 'none'} />}
-                    onClick={() => toggle(event)}
-                  >
-                    {watching ? 'В плане' : 'Буду смотреть'}
-                  </Button>
-                  <WatchEventButton
-                    intent={{ sport: event.kind, key: event.id, title: title(event) }}
-                  />
+                  <div className="planner-event-actions">
+                    <Button
+                      small
+                      variant="quiet"
+                      aria-pressed={watching}
+                      aria-label={`${watching ? 'Убрать из плана' : 'Буду смотреть'}: ${title(event)}`}
+                      icon={<Star size={15} fill={watching ? 'currentColor' : 'none'} />}
+                      onClick={() => toggle(event)}
+                    >
+                      {watching ? 'В плане' : 'Буду смотреть'}
+                    </Button>
+                    <WatchEventButton
+                      intent={{ sport: event.kind, key: event.id, title: title(event) }}
+                    />
+                  </div>
                 </article>
               );
             })}

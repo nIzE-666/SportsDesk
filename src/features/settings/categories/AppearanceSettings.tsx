@@ -57,7 +57,7 @@ export function AppearanceSettings() {
           items={[
             { id: 'system', label: 'Как в системе' },
             { id: 'reduced', label: 'Спокойно' },
-            { id: 'full', label: 'Полная' },
+            { id: 'full', label: 'Полное' },
           ]}
         />
       </Field>

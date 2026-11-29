@@ -1,8 +1,10 @@
 import type { Dispatch, SetStateAction } from 'react';
 import { useMemo } from 'react';
+import { useNow } from '../../lib/useNow';
 import { useApiResource, type F1Data } from './api';
 import {
   findMeetingForRound,
+  findRoundForMeeting,
   pickDefaultMeeting,
   pickDefaultSession,
   useAnalysisChoice,
@@ -25,12 +27,15 @@ export interface AnalysisSelection {
   sessionList: readonly OpenF1Session[];
   meeting: OpenF1Meeting | null;
   session: OpenF1Session | null;
+  /** Calendar round number actually shown in session/pace modes (including local fallback). */
+  displayedRound: string | null;
   /** Set when the shown weekend or session is a local fallback, not the shared choice. */
   notice: string | null;
   fallback: boolean;
 }
 
 export function useAnalysisSelection(year: number, mode: F1AnalysisMode): AnalysisSelection {
+  const now = useNow();
   const [choice, setChoice] = useAnalysisChoice(year);
   const schedule = useApiResource(
     `${year}-analysis-calendar`,
@@ -63,11 +68,21 @@ export function useAnalysisSelection(year: number, mode: F1AnalysisMode): Analys
   const fallbackMeeting = useMemo(
     () =>
       needsMeeting && !selectedMeeting && meetingList.length > 0
-        ? pickDefaultMeeting(meetingList, Date.now())
+        ? pickDefaultMeeting(meetingList, now)
         : null,
-    [needsMeeting, selectedMeeting, meetingList],
+    [needsMeeting, selectedMeeting, meetingList, now],
   );
   const meeting = selectedMeeting ?? fallbackMeeting;
+  const fallback = needsMeeting && !selectedMeeting && meeting !== null;
+
+  const displayedRound = useMemo(() => {
+    if (meeting) {
+      const matched = findRoundForMeeting(meeting, rounds, meetingList);
+      if (matched) return matched;
+    }
+    if (!fallback && choice.round !== 'season') return String(choice.round);
+    return null;
+  }, [meeting, rounds, meetingList, fallback, choice.round]);
 
   const sessions = useApiResource(
     `openf1-sessions-${meeting?.meeting_key ?? 'none'}`,
@@ -76,7 +91,7 @@ export function useAnalysisSelection(year: number, mode: F1AnalysisMode): Analys
     { source: 'openf1' },
   );
   const sessionList = sessions.data ?? [];
-  const defaultSession = useMemo(() => pickDefaultSession(sessionList, Date.now()), [sessionList]);
+  const defaultSession = useMemo(() => pickDefaultSession(sessionList, now), [sessionList, now]);
   const chosenSession =
     choice.session !== null
       ? (sessionList.find((session) => session.session_key === choice.session) ?? null)
@@ -102,7 +117,8 @@ export function useAnalysisSelection(year: number, mode: F1AnalysisMode): Analys
     sessionList,
     meeting,
     session,
+    displayedRound,
     notice,
-    fallback: needsMeeting && !selectedMeeting && meeting !== null,
+    fallback,
   };
 }

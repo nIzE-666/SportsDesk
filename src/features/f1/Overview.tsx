@@ -18,7 +18,7 @@ import type {
   JolpicaConstructor,
   JolpicaConstructorStanding,
 } from './types';
-import { formatRaceDateTime, getTimeZone, parseUtc, formatShort } from './time';
+import { formatRaceDateTime, parseUtc, formatShort } from './time';
 import { teamColor } from './teamColors';
 import { useFavoriteDrivers, useFavoriteTeams } from './useFavorites';
 import { useSeason } from './SeasonContext';
@@ -26,12 +26,15 @@ import { DriverName, RetryButton, SourceBar, State, TeamDot } from './shared';
 import { Badge, Button, IconButton, Panel, PanelHeader, Tooltip } from '../../kit';
 import { useNow } from '../../lib/useNow';
 import { formatHumanDate } from '../../lib/humanDate';
+import { pluralRu } from '../../lib/plural';
+import { useUserTimezone } from '../football/storage';
 import { EventCover } from '../../components/EventCover';
 import { countryLabel, grandPrixTitle, racePresentation } from './calendarModel';
-import { resultStatusLabel } from './analysisLabels';
+import { formatRaceGap, resultStatusLabel } from './analysisLabels';
+import { F1SeasonSpoilerGate, hiddenRoundsInSeason, parseRoundNumber } from './f1Spoilers';
 import { SpoilerGate } from '../spoilers/SpoilerGate';
 import { SpoilerToggle } from '../spoilers/SpoilerToggle';
-import { f1SpoilerId, useResultHidden } from '../spoilers/spoilerStore';
+import { f1SpoilerId, useResultHidden, useSpoilerSet } from '../spoilers/spoilerStore';
 
 /**
  * Latest verified race results.
@@ -84,6 +87,11 @@ function numberLabel(value: number): string {
   return value.toLocaleString('ru-RU', { maximumFractionDigits: 1 });
 }
 
+function pointsWord(points: number): string {
+  if (!Number.isInteger(points)) return 'очка';
+  return pluralRu(points, ['очко', 'очка', 'очков']);
+}
+
 /** The gap to the leader; zero for the leader, a dash when either value is unknown. */
 function gapToLeader(
   points: string | null | undefined,
@@ -103,16 +111,26 @@ function parseRank(value: string | null | undefined): number {
   return Number.isFinite(n) && n > 0 ? n : 999;
 }
 
-function SessionRow({ label, d }: { label: string; d?: { date?: string; time?: string } }) {
+function SessionRow({
+  label,
+  d,
+  timezone,
+}: {
+  label: string;
+  d?: { date?: string; time?: string };
+  timezone: string;
+}) {
   return (
     <div className="f1-session-row">
       <span className="f1-session-label">{label}</span>
-      <span className="f1-num">{d?.date ? formatRaceDateTime(d.date, d.time) : DASH}</span>
+      <span className="f1-num">
+        {d?.date ? formatRaceDateTime(d.date, d.time, timezone) : DASH}
+      </span>
     </div>
   );
 }
 
-function WeekendBody({ race }: { race: JolpicaRace }) {
+function WeekendBody({ race, timezone }: { race: JolpicaRace; timezone: string }) {
   const sessions: Array<{ label: string; d?: { date?: string; time?: string } }> = [];
   if (race.FirstPractice) sessions.push({ label: 'Практика 1', d: race.FirstPractice });
   if (race.SprintQualifying || race.SprintShootout)
@@ -140,7 +158,7 @@ function WeekendBody({ race }: { race: JolpicaRace }) {
       </div>
       <div>
         {sessions.map((session) => (
-          <SessionRow key={session.label} label={session.label} d={session.d} />
+          <SessionRow key={session.label} label={session.label} d={session.d} timezone={timezone} />
         ))}
       </div>
     </div>
@@ -155,10 +173,12 @@ interface PodiumItem {
 function PodiumBody({
   last,
   fallbackRound,
+  timezone,
   onRetry,
 }: {
   last: LatestRaceData;
   fallbackRound: number | null;
+  timezone: string;
   onRetry: () => void;
 }) {
   const summary = useMemo(() => {
@@ -227,7 +247,7 @@ function PodiumBody({
               </div>
               <div className="f1-podium-right">
                 <div className="f1-num f1-note-small">
-                  {place === 1 ? 'Победитель' : (entry.Time?.time ?? DASH)}
+                  {place === 1 ? 'Победитель' : (formatRaceGap(entry.Time?.time) ?? DASH)}
                 </div>
                 {entry.FastestLap?.rank === '1' && entry.FastestLap.Time?.time ? (
                   <div className="f1-muted">БК {entry.FastestLap.Time.time}</div>
@@ -247,8 +267,8 @@ function PodiumBody({
         <span className="f1-muted">
           {last.race
             ? last.race.time
-              ? formatShort(parseUtc(last.race.date, last.race.time))
-              : formatHumanDate(last.race.date, getTimeZone())
+              ? formatShort(parseUtc(last.race.date, last.race.time), timezone)
+              : formatHumanDate(last.race.date, timezone)
             : DASH}
         </span>
       </div>
@@ -401,7 +421,7 @@ function FavoriteDriverRow({
                   </span>
                   {latestEntry.Time?.time ? (
                     <span>
-                      Время: <b>{latestEntry.Time.time}</b>
+                      Время: <b>{formatRaceGap(latestEntry.Time.time) ?? latestEntry.Time.time}</b>
                     </span>
                   ) : null}
                   <span className="f1-muted">
@@ -537,6 +557,8 @@ export function Overview({
   const [favDrivers] = useFavoriteDrivers();
   const [favTeams, toggleFavTeam] = useFavoriteTeams();
   const now = useNow();
+  const timezone = useUserTimezone();
+  const hiddenSpoilers = useSpoilerSet();
 
   const races = useMemo(() => schedule.data?.races ?? [], [schedule.data]);
   const next = useMemo(() => nextRace(races, new Date(now)), [races, now]);
@@ -650,6 +672,22 @@ export function Overview({
   const latestRoundKey = latestData?.round ?? lastFinishedRace?.round ?? null;
   const latestSpoilerId = latestRoundKey ? f1SpoilerId(String(year), String(latestRoundKey)) : null;
   const latestHidden = useResultHidden('f1', latestSpoilerId);
+  const latestGateShown = latestHidden && !latest.loading && !latest.error && !!latestSpoilerId;
+
+  const maxCoveredRound =
+    parseRoundNumber(dStand.data?.round) ??
+    parseRoundNumber(cStand.data?.round) ??
+    latestData?.round ??
+    parseRoundNumber(lastFinishedRace?.round);
+  const upcomingRounds = useMemo(
+    () => new Set(races.filter((r) => !isFinished(r, new Date(now))).map((r) => r.round)),
+    [races, now],
+  );
+  const seasonHiddenRounds = useMemo(
+    () => hiddenRoundsInSeason(hiddenSpoilers, year, { maxCoveredRound, upcomingRounds }),
+    [hiddenSpoilers, year, maxCoveredRound, upcomingRounds],
+  );
+  const constructorPoints = leadConstructor ? pointsValue(leadConstructor.points) : null;
 
   return (
     <>
@@ -660,7 +698,7 @@ export function Overview({
         <h2>{coverRace ? racePresentation(coverRace).title : `Календарь сезона ${year}`}</h2>
         {coverRace ? (
           <>
-            <strong>{formatRaceDateTime(coverRace.date, coverRace.time)}</strong>
+            <strong>{formatRaceDateTime(coverRace.date, coverRace.time, timezone)}</strong>
             <p>{coverRace.Circuit.circuitName}</p>
             <div className="event-cover-actions">
               {onOpenCalendar && (
@@ -704,7 +742,7 @@ export function Overview({
           {schedule.data && races.length > 0 && !next ? (
             <State kind="empty" title={`Сезон ${year} завершён`} message="Все гонки уже прошли." />
           ) : null}
-          {next ? <WeekendBody race={next} /> : null}
+          {next ? <WeekendBody race={next} timezone={timezone} /> : null}
         </Panel>
 
         <Panel className="f1-overview-panel" aria-label="Последняя гонка">
@@ -713,7 +751,7 @@ export function Overview({
             action={
               latestRoundKey ? (
                 <div className="f1-inline">
-                  {latestSpoilerId ? (
+                  {latestSpoilerId && !latestGateShown ? (
                     <SpoilerToggle
                       kind="f1"
                       id={latestSpoilerId}
@@ -746,6 +784,7 @@ export function Overview({
               <PodiumBody
                 last={latestData ?? EMPTY_LATEST}
                 fallbackRound={lastFinishedRace ? Number(lastFinishedRace.round) : null}
+                timezone={timezone}
                 onRetry={latest.reload}
               />
             </SpoilerGate>
@@ -778,22 +817,30 @@ export function Overview({
           {dStand.data && topFive.length === 0 ? (
             <State kind="empty" title="Нет данных чемпионата" />
           ) : null}
-          {topFive.length > 0 ? (
-            <TopFiveTable
-              standings={topFive}
-              leaderPoints={leaderPoints}
-              favoriteDrivers={favDrivers}
-            />
-          ) : null}
-          {leadConstructor ? (
-            <div className="f1-constructor-leader">
-              <span className="f1-muted">Кубок конструкторов:</span>
-              <span className="f1-constructor-leader-team">
-                <TeamDot color={teamColor(leadConstructor.Constructor.constructorId)} />
-                <span>{leadConstructor.Constructor.name ?? DASH}</span>
-                <span className="f1-muted">, {leadConstructor.points ?? DASH} очков</span>
-              </span>
-            </div>
+          {topFive.length > 0 || leadConstructor ? (
+            <F1SeasonSpoilerGate year={year} hiddenRounds={seasonHiddenRounds}>
+              {topFive.length > 0 ? (
+                <TopFiveTable
+                  standings={topFive}
+                  leaderPoints={leaderPoints}
+                  favoriteDrivers={favDrivers}
+                />
+              ) : null}
+              {leadConstructor ? (
+                <div className="f1-constructor-leader">
+                  <span className="f1-muted">Кубок конструкторов:</span>
+                  <span className="f1-constructor-leader-team">
+                    <TeamDot color={teamColor(leadConstructor.Constructor.constructorId)} />
+                    <span>{leadConstructor.Constructor.name ?? DASH}</span>
+                    <span className="f1-muted">
+                      {constructorPoints !== null
+                        ? `, ${numberLabel(constructorPoints)} ${pointsWord(constructorPoints)}`
+                        : `, ${DASH}`}
+                    </span>
+                  </span>
+                </div>
+              ) : null}
+            </F1SeasonSpoilerGate>
           ) : null}
         </Panel>
 
@@ -802,7 +849,10 @@ export function Overview({
             title="Избранные пилоты"
             action={
               showLineupWarning ? (
-                <Tooltip label="Состав команд не подтверждён последней гонкой.">
+                <Tooltip
+                  className="f1-tooltip-end"
+                  label="Состав команд не подтверждён последней гонкой."
+                >
                   <span tabIndex={0}>
                     <Badge variant="warning">неполные данные</Badge>
                   </span>
@@ -824,17 +874,21 @@ export function Overview({
               message="Отметьте пилотов в «Зачётах»."
             />
           ) : null}
-          {roster.rows.length > 0 ? (
-            <FavoriteDriversTable
-              rows={roster.rows}
-              leaderPoints={leaderPoints}
-              latestRound={latestData?.round ?? null}
-              latestRaceName={latestData?.race?.title ?? null}
-              latestByDriver={latestByDriver}
-              latestHidden={latestHidden}
-            />
+          {roster.rows.length > 0 || favConstructorRows.length > 0 ? (
+            <F1SeasonSpoilerGate year={year} hiddenRounds={seasonHiddenRounds}>
+              {roster.rows.length > 0 ? (
+                <FavoriteDriversTable
+                  rows={roster.rows}
+                  leaderPoints={leaderPoints}
+                  latestRound={latestData?.round ?? null}
+                  latestRaceName={latestData?.race?.title ?? null}
+                  latestByDriver={latestByDriver}
+                  latestHidden={latestHidden}
+                />
+              ) : null}
+              <FavoriteTeams rows={favConstructorRows} onToggle={toggleFavTeam} />
+            </F1SeasonSpoilerGate>
           ) : null}
-          <FavoriteTeams rows={favConstructorRows} onToggle={toggleFavTeam} />
           {favTeams.length > 0 ? (
             <span className="f1-muted">Пилоты избранных команд тоже здесь.</span>
           ) : null}

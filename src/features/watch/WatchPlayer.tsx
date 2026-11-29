@@ -511,8 +511,12 @@ export function PlayerPane({ channel, onOpenSite, onOpenSitePage }: PlayerPanePr
     };
   }, [playing, bumpControls]);
 
-  // Letter shortcuts work after selecting a channel. Space still activates focused controls.
+  const playable = status === 'ready';
+  const showControls = status === 'loading' || status === 'ready';
+
+  // Letter shortcuts work only while a stream is ready. Space still activates focused controls.
   useEffect(() => {
+    if (!playable) return;
     const onKey = (e: KeyboardEvent) => {
       const target = e.target instanceof Element ? e.target : null;
       if (
@@ -540,7 +544,7 @@ export function PlayerPane({ channel, onOpenSite, onOpenSitePage }: PlayerPanePr
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [togglePlay, toggleMute, toggleFullscreen, bumpControls]);
+  }, [playable, togglePlay, toggleMute, toggleFullscreen, bumpControls]);
 
   const openSite = () => {
     openExternal(siteUrlForChannel(channel)).catch(() => undefined);
@@ -556,7 +560,11 @@ export function PlayerPane({ channel, onOpenSite, onOpenSitePage }: PlayerPanePr
         if (playing) setControlsVisible(false);
       }}
     >
-      <div className="watch-player-canvas scheme-dark" onClick={togglePlay} role="presentation">
+      <div
+        className={`watch-player-canvas scheme-dark${playable ? ' is-interactive' : ''}`}
+        onClick={playable ? togglePlay : undefined}
+        role="presentation"
+      >
         <video
           ref={videoRef}
           className="watch-video"
@@ -612,36 +620,40 @@ export function PlayerPane({ channel, onOpenSite, onOpenSitePage }: PlayerPanePr
           <span>{channel.title}</span>
         </Badge>
 
-        <PlayerControls
-          status={status}
-          playing={playing}
-          muted={muted}
-          volume={volume}
-          fullscreen={fullscreen}
-          pipSupported={pipSupported}
-          pipActive={pipActive}
-          levels={levels}
-          currentLevel={currentLevel}
-          levelsUseful={levelsUseful}
-          onTogglePlay={togglePlay}
-          onToggleMute={toggleMute}
-          onVolume={setVolumeValue}
-          onToggleFullscreen={toggleFullscreen}
-          onTogglePip={togglePip}
-          onLevel={changeLevel}
-        />
+        {showControls && (
+          <PlayerControls
+            status={status}
+            playing={playing}
+            muted={muted}
+            volume={volume}
+            fullscreen={fullscreen}
+            pipSupported={pipSupported}
+            pipActive={pipActive}
+            levels={levels}
+            currentLevel={currentLevel}
+            levelsUseful={levelsUseful}
+            onTogglePlay={togglePlay}
+            onToggleMute={toggleMute}
+            onVolume={setVolumeValue}
+            onToggleFullscreen={toggleFullscreen}
+            onTogglePip={togglePip}
+            onLevel={changeLevel}
+          />
+        )}
       </div>
 
-      <div className="watch-player-foot">
-        <Button
-          variant="quiet"
-          small
-          icon={<ExternalLink size={13} aria-hidden />}
-          onClick={onOpenSitePage}
-        >
-          Открыть канал на сайте
-        </Button>
-      </div>
+      {status !== 'idle' && (
+        <div className="watch-player-foot">
+          <Button
+            variant="quiet"
+            small
+            icon={<ExternalLink size={13} aria-hidden />}
+            onClick={onOpenSitePage}
+          >
+            Открыть канал на сайте
+          </Button>
+        </div>
+      )}
     </div>
   );
 }

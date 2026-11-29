@@ -149,7 +149,9 @@ for (const width of [1100, 1440]) {
   });
 }
 
-test('the player keeps M and F and claims LIVE only for a ready stream', async ({ page }) => {
+test('idle channel hides playback controls, avoids duplicate site link, and ignores shortcuts', async ({
+  page,
+}) => {
   await page.addInitScript(() => {
     Element.prototype.requestFullscreen = function requestFullscreen() {
       (window as unknown as { __fullscreenRequested?: boolean }).__fullscreenRequested = true;
@@ -164,21 +166,19 @@ test('the player keeps M and F and claims LIVE only for a ready stream', async (
 
   await expect(page.locator('.watch-player-shell')).toBeVisible();
   await expect(page.getByText('Для этого канала нет потока.')).toBeVisible();
-  await expect(page.locator('.watch-player-controls')).toBeVisible();
+  await expect(page.locator('.watch-player-controls')).toHaveCount(0);
+  await expect(page.locator('.watch-player-foot')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Открыть на сайте', exact: true })).toBeVisible();
   await expect(page.locator('.watch-player-title')).toContainText(WATCH_CHANNELS[0]!.title);
   await expect(page.locator('.ui-badge--live')).toHaveCount(0);
   await expect(page.locator('.watch-root .ui-button--primary')).toHaveCount(0);
-
-  await expect(page.getByRole('button', { name: 'Включить звук (M)' })).toBeVisible();
-  await page.keyboard.press('m');
-  await expect(page.getByRole('button', { name: 'Выключить звук (M)' })).toBeVisible();
 
   await page.keyboard.press('f');
   expect(
     await page.evaluate(
       () => (window as unknown as { __fullscreenRequested?: boolean }).__fullscreenRequested,
     ),
-  ).toBe(true);
+  ).toBeUndefined();
 
   const box = await pageBox(page);
   expect(box.scrollHeight).toBeLessThanOrEqual(1800);

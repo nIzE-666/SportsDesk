@@ -23,12 +23,58 @@ const SESSION_NAMES: Record<string, string> = {
   race: 'Гонка',
   qualifying: 'Квалификация',
   sprint: 'Спринт',
-  'sprint qualifying': 'Квалификация спринта',
-  'sprint shootout': 'Квалификация спринта',
+  'sprint qualifying': 'Спринт-квалификация',
+  'sprint shootout': 'Спринт-квалификация',
   'practice 1': 'Практика 1',
   'practice 2': 'Практика 2',
   'practice 3': 'Практика 3',
 };
+
+const CIRCUIT_NAMES_RU: Record<string, string> = {
+  melbourne: 'Мельбурн',
+  shanghai: 'Шанхай',
+  suzuka: 'Судзука',
+  sakhir: 'Сахир',
+  jeddah: 'Джидда',
+  miami: 'Майами',
+  imola: 'Имола',
+  monaco: 'Монако',
+  'monte carlo': 'Монако',
+  catalunya: 'Барселона',
+  barcelona: 'Барселона',
+  montreal: 'Монреаль',
+  spielberg: 'Шпильберг',
+  silverstone: 'Сильверстоун',
+  hungaroring: 'Будапешт',
+  budapest: 'Будапешт',
+  'spa-francorchamps': 'Спа-Франкоршам',
+  zandvoort: 'Зандворт',
+  monza: 'Монца',
+  baku: 'Баку',
+  singapore: 'Сингапур',
+  austin: 'Остин',
+  'mexico city': 'Мехико',
+  interlagos: 'Интерлагос',
+  'las vegas': 'Лас-Вегас',
+  lusail: 'Лусаил',
+  'yas marina circuit': 'Яс-Марина',
+  'yas island': 'Яс-Марина',
+};
+
+export function circuitPlaceLabel(place: string | null | undefined): string | null {
+  const value = place?.trim();
+  if (!value) return null;
+  return CIRCUIT_NAMES_RU[value.toLowerCase()] ?? value;
+}
+
+/** Formats Jolpica time gaps like «+3.2s» as Russian «+3,2 с», keeping lap/race times intact. */
+export function formatRaceGap(time: string | null | undefined): string | null {
+  const value = time?.trim();
+  if (!value) return null;
+  const match = /^([+-]?\d+)\.(\d+)s$/iu.exec(value);
+  if (match) return `${match[1]},${match[2]} с`;
+  return value;
+}
 
 /** OpenF1 sends session names in English; show the Russian names the app uses. */
 export function sessionNameLabel(name: string | null | undefined): string | null {

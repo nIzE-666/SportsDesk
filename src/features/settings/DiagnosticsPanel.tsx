@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Button, Disclosure, Panel, PanelHeader } from '../../kit';
+import { pluralRu } from '../../lib/plural';
+import { sourceLabel } from '../../lib/sourceLabels';
 import { getResourceDiagnostics, subscribeHealth } from '../../lib/resourceHealth';
 import { useUserTimezone } from '../football/storage';
 import {
@@ -43,7 +45,10 @@ export function DiagnosticsPanel() {
     void load();
     return subscribeHealth(() => setResources(getResourceDiagnostics()));
   }, []);
-  const age = (ms: number) => `${Math.max(0, Math.floor((Date.now() - ms) / 60000))} мин.`;
+  const age = (ms: number) => {
+    const mins = Math.max(0, Math.floor((Date.now() - ms) / 60000));
+    return mins === 0 ? 'только что' : `${mins} мин. назад`;
+  };
   return (
     <Panel className="settings-section diagnostics-panel">
       <PanelHeader
@@ -69,18 +74,10 @@ export function DiagnosticsPanel() {
               failed = rows.filter((r) => r.failed);
             return (
               <Panel className="diagnostics-source" key={source}>
-                <strong>
-                  {source === 'pitch'
-                    ? 'PitchAPI'
-                    : source === 'openf1'
-                      ? 'OpenF1'
-                      : source === 'jolpica'
-                        ? 'Jolpica'
-                        : source.toUpperCase()}
-                </strong>
+                <strong>{sourceLabel(source)}</strong>
                 <span className={failed.length ? 'diagnostic-error' : 'muted'}>
                   {failed.length
-                    ? `${failed.length} ошибок`
+                    ? `${failed.length} ${pluralRu(failed.length, ['ошибка', 'ошибки', 'ошибок'])}`
                     : rows.length || cache
                       ? 'Доступны сохранённые данные'
                       : 'Ещё не запрашивался'}

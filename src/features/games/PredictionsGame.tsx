@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
-import { Button, StatTile } from '../../kit';
+import { Button, EmptyState, StatTile } from '../../kit';
 import { api } from '../../lib/bridge';
 import { useNow } from '../../lib/useNow';
 import { formatHumanDateTime } from '../../lib/humanDate';
-import { getUserTimezone } from '../football/storage';
+import { useUserTimezone } from '../football/storage';
 import { SPOILER_MASK, useSpoilerSet, spoilerKey } from '../spoilers/spoilerStore';
 import {
   needsCheck,
@@ -60,7 +60,7 @@ export function PredictionsGame({
   const { items } = usePredictions();
   const hiddenSet = useSpoilerSet();
   const now = useNow();
-  const timezone = getUserTimezone();
+  const timezone = useUserTimezone();
   const [checking, setChecking] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
@@ -117,6 +117,24 @@ export function PredictionsGame({
     })`;
   };
 
+  if (items.length === 0) {
+    return (
+      <div className="predictions-game">
+        <EmptyState
+          title="Прогнозов пока нет."
+          message="Откройте предстоящий матч Premier League, Ла Лиги, Серии A, Бундеслиги или Лиги 1."
+        />
+        <details className="muted small">
+          <summary>Правила игры</summary>
+          <p>
+            3 очка за точный счёт основного времени, 1 — за верный исход. Прогноз принимается до
+            начала матча; отменённые матчи и матчи с дополнительным временем не считаются.
+          </p>
+        </details>
+      </div>
+    );
+  }
+
   return (
     <div className="predictions-game">
       <div className="lights-stats" aria-label="Итоги прогнозов">
@@ -151,46 +169,39 @@ export function PredictionsGame({
           {note}
         </p>
       )}
-      {sorted.length === 0 ? (
-        <p className="muted">
-          Прогнозов пока нет. Откройте предстоящий матч Premier League, Ла Лиги, Серии A, Бундеслиги
-          или Лиги 1.
-        </p>
-      ) : (
-        <ul className="prediction-list">
-          {sorted.map((item) => {
-            const settled = settle(item);
-            const canRemove =
-              settled.state === 'void' ||
-              (settled.state === 'pending' && Date.parse(item.kickoff) > now);
-            return (
-              <li key={item.matchId}>
-                <div>
-                  <b>
-                    {item.homeTeam} — {item.awayTeam}
-                  </b>
-                  <span className="muted small">
-                    Мой прогноз {item.home} : {item.away} · {describe(item)}
-                    {settled.state === 'scored' && isHidden(item.matchId) && ` · ${SPOILER_MASK}`}
-                  </span>
-                </div>
-                <div className="prediction-actions">
-                  {onOpenMatch && (
-                    <Button small onClick={() => onOpenMatch(item.matchId, item.leagueId)}>
-                      Открыть матч
-                    </Button>
-                  )}
-                  {canRemove && (
-                    <Button small variant="quiet" onClick={() => removePrediction(item.matchId)}>
-                      Убрать
-                    </Button>
-                  )}
-                </div>
-              </li>
-            );
-          })}
-        </ul>
-      )}
+      <ul className="prediction-list">
+        {sorted.map((item) => {
+          const settled = settle(item);
+          const canRemove =
+            settled.state === 'void' ||
+            (settled.state === 'pending' && Date.parse(item.kickoff) > now);
+          return (
+            <li key={item.matchId}>
+              <div>
+                <b>
+                  {item.homeTeam} — {item.awayTeam}
+                </b>
+                <span className="muted small">
+                  Мой прогноз {item.home} : {item.away} · {describe(item)}
+                  {settled.state === 'scored' && isHidden(item.matchId) && ` · ${SPOILER_MASK}`}
+                </span>
+              </div>
+              <div className="prediction-actions">
+                {onOpenMatch && (
+                  <Button small onClick={() => onOpenMatch(item.matchId, item.leagueId)}>
+                    Открыть матч
+                  </Button>
+                )}
+                {canRemove && (
+                  <Button small variant="quiet" onClick={() => removePrediction(item.matchId)}>
+                    Убрать
+                  </Button>
+                )}
+              </div>
+            </li>
+          );
+        })}
+      </ul>
       <details className="muted small">
         <summary>Правила игры</summary>
         <p>
@@ -202,7 +213,6 @@ export function PredictionsGame({
         <Button
           small
           variant="quiet"
-          disabled={items.length === 0}
           onClick={() => {
             if (!confirmReset) {
               setConfirmReset(true);

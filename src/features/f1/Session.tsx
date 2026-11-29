@@ -2,6 +2,8 @@ import { PersonAvatar } from '../../components/PersonAvatar';
 import { CircleDot, Radio, Timer } from 'lucide-react';
 import { useEffect, useMemo } from 'react';
 import { useViewState } from '../../lib/useViewState';
+import { useNow } from '../../lib/useNow';
+import { useUserTimezone } from '../football/storage';
 import { useSeason } from './SeasonContext';
 import { RacePacePanel } from './RacePacePanel';
 import { isCompleted, isMeetingCompleted, pickDefaultSession } from './analysisChoice';
@@ -10,12 +12,13 @@ import { useApiResource } from './api';
 import { RetryButton, SourceBar, State, tyreClass, type F1Style } from './shared';
 import { Badge, Panel, PanelHeader } from '../../kit';
 import { openF1Color } from './teamColors';
-import { getTimeZone } from './time';
 import { countryLabel } from './calendarModel';
 import { formatHumanDate } from '../../lib/humanDate';
 import { parseOpenF1Drivers, parseOpenF1Laps, parseOpenF1Pits, parseOpenF1Stints } from './openf1';
 import type { AnalysisSelection } from './useAnalysisSelection';
 import type { OpenF1Driver } from './types';
+import { SpoilerGate } from '../spoilers/SpoilerGate';
+import { f1SpoilerId } from '../spoilers/spoilerStore';
 
 function compoundLabel(compound: string | null | undefined): string {
   const c = (compound ?? '').toLowerCase();
@@ -56,7 +59,16 @@ export function Session({
   analysis: AnalysisSelection;
 }) {
   const { year: selectedYear } = useSeason();
+  const now = useNow();
+  const timezone = useUserTimezone();
   const { meeting: selectedMeeting, session: selectedSession } = analysis;
+  const displayedSeason = selectedMeeting?.year ?? selectedYear;
+  const displayedSpoilerId = analysis.displayedRound
+    ? f1SpoilerId(String(displayedSeason), analysis.displayedRound)
+    : null;
+  const sessionIsFuture = selectedSession?.date_start
+    ? Date.parse(selectedSession.date_start) > now
+    : false;
   const meetingList = analysis.meetingList;
   const sessionList = analysis.sessionList;
   const meetings = analysis.meetings;
@@ -162,7 +174,7 @@ export function Session({
     !sessions.loading &&
     !sessions.error &&
     sessionList.length > 0 &&
-    pickDefaultSession(sessionList, Date.now()) === null;
+    pickDefaultSession(sessionList, now) === null;
 
   const liveNote = (
     <span title="Живые данные недоступны: только история">
@@ -186,7 +198,7 @@ export function Session({
               <span>Пилот</span>
               <select
                 className="f1-select"
-                value={driverNumber ?? ''}
+                value={effectiveDriverNumber ?? ''}
                 onChange={(e) => setDriverNumber(e.target.value ? Number(e.target.value) : null)}
                 aria-label="Пилот"
                 disabled={driverList.length === 0}
@@ -232,11 +244,11 @@ export function Session({
             ) : null}
             {selectedMeeting.date_end ? (
               <span className="f1-muted">
-                Завершено: {formatHumanDate(selectedMeeting.date_end.slice(0, 10), getTimeZone())}
+                Завершено: {formatHumanDate(selectedMeeting.date_end.slice(0, 10), timezone)}
               </span>
             ) : null}
-            {!isMeetingCompleted(selectedMeeting, Date.now()) ? (
-              <Badge variant="warning">Уик-энд не завершён · неполные данные</Badge>
+            {!isMeetingCompleted(selectedMeeting, now) ? (
+              <Badge variant="warning">Уикенд не завершён · неполные данные</Badge>
             ) : null}
           </div>
         ) : null}
@@ -282,251 +294,265 @@ export function Session({
       ) : null}
 
       {mode === 'pace' && selectedSession && (
-        <RacePacePanel
-          key={selectedSession.session_key}
-          session={selectedSession}
-          drivers={driverList}
-          initialDriver={driverNumber}
-        />
+        <SpoilerGate kind="f1" id={displayedSpoilerId} bypass={sessionIsFuture}>
+          <RacePacePanel
+            key={selectedSession.session_key}
+            session={selectedSession}
+            drivers={driverList}
+            initialDriver={effectiveDriverNumber}
+          />
+        </SpoilerGate>
       )}
       <div className="session-details" hidden={mode === 'pace'}>
-        {selectedSession ? (
-          <Panel className="f1-session-panel" aria-label="Сессия">
-            <PanelHeader
-              title={(selectedMeeting && meetingTitle(selectedMeeting)) ?? 'Гран-при'}
-              action={<Timer size={18} color="var(--color-text-secondary)" aria-hidden="true" />}
-            />
-            <div className="f1-muted f1-session-card-title">
-              {sessionNameLabel(selectedSession.session_name) ?? 'Сессия'}
-              {sessionShortDate(selectedSession) ? ` · ${sessionShortDate(selectedSession)}` : ''}
-              {statusLabel(selectedSession.status)
-                ? ` · ${statusLabel(selectedSession.status)}`
-                : ''}
-              {isCompleted(selectedSession, Date.now()) ? '' : ' · сессия ещё не завершена'}
-            </div>
-
-            {drivers.error && !drivers.data ? (
-              <State
-                kind="error"
-                title="Не удалось загрузить пилотов"
-                action={<RetryButton onClick={drivers.reload} details={drivers.error} />}
+        <SpoilerGate kind="f1" id={displayedSpoilerId} bypass={sessionIsFuture}>
+          {selectedSession ? (
+            <Panel className="f1-session-panel" aria-label="Сессия">
+              <PanelHeader
+                title={(selectedMeeting && meetingTitle(selectedMeeting)) ?? 'Гран-при'}
+                action={<Timer size={18} color="var(--color-text-secondary)" aria-hidden="true" />}
               />
-            ) : null}
-            {!drivers.loading && !drivers.error && driverList.length === 0 ? (
-              <State kind="empty" title="Список пилотов недоступен" />
-            ) : null}
+              <div className="f1-muted f1-session-card-title">
+                {sessionNameLabel(selectedSession.session_name) ?? 'Сессия'}
+                {sessionShortDate(selectedSession) ? ` · ${sessionShortDate(selectedSession)}` : ''}
+                {statusLabel(selectedSession.status)
+                  ? ` · ${statusLabel(selectedSession.status)}`
+                  : ''}
+                {isCompleted(selectedSession, now) ? '' : ' · сессия ещё не завершена'}
+              </div>
 
-            {selectedDriver ? (
-              <div className="f1-driver-head">
-                <PersonAvatar
-                  name={driverName(selectedDriver)}
-                  src={selectedDriver.headshot_url}
-                  size={64}
+              {drivers.error && !drivers.data ? (
+                <State
+                  kind="error"
+                  title="Не удалось загрузить пилотов"
+                  action={<RetryButton onClick={drivers.reload} details={drivers.error} />}
                 />
-                <div className="f1-session-driver">
-                  <div className="f1-session-driver-name">{driverName(selectedDriver)}</div>
-                  <div className="f1-muted f1-session-driver-team">
-                    <span
-                      className="f1-team-dot"
-                      style={
-                        {
-                          '--dot-color':
-                            openF1Color(selectedDriver.team_colour) ?? 'var(--color-text-tertiary)',
-                        } as F1Style
-                      }
-                      aria-hidden="true"
-                    />
-                    {selectedDriver.team_name ?? 'Команда не указана'}
-                    <Badge>№{selectedDriver.driver_number}</Badge>
+              ) : null}
+              {!drivers.loading && !drivers.error && driverList.length === 0 ? (
+                <State kind="empty" title="Список пилотов недоступен" />
+              ) : null}
+
+              {selectedDriver ? (
+                <div className="f1-driver-head">
+                  <PersonAvatar
+                    name={driverName(selectedDriver)}
+                    src={selectedDriver.headshot_url}
+                    size={64}
+                  />
+                  <div className="f1-session-driver">
+                    <div className="f1-session-driver-name">{driverName(selectedDriver)}</div>
+                    <div className="f1-muted f1-session-driver-team">
+                      <span
+                        className="f1-team-dot"
+                        style={
+                          {
+                            '--dot-color':
+                              openF1Color(selectedDriver.team_colour) ??
+                              'var(--color-text-tertiary)',
+                          } as F1Style
+                        }
+                        aria-hidden="true"
+                      />
+                      {selectedDriver.team_name ?? 'Команда не указана'}
+                      <Badge>№{selectedDriver.driver_number}</Badge>
+                    </div>
+                  </div>
+                  <div className="f1-kv f1-session-stats">
+                    {lapStats ? (
+                      <>
+                        <span className="f1-muted">Лучший круг</span>
+                        <b className="f1-num">{fmtLap(lapStats.best)}</b>
+                        <span className="f1-muted">Средний</span>
+                        <b className="f1-num">{fmtLap(lapStats.avg)}</b>
+                      </>
+                    ) : null}
                   </div>
                 </div>
-                <div className="f1-kv f1-session-stats">
-                  {lapStats ? (
-                    <>
-                      <span className="f1-muted">Лучший круг</span>
-                      <b className="f1-num">{fmtLap(lapStats.best)}</b>
-                      <span className="f1-muted">Средний</span>
-                      <b className="f1-num">{fmtLap(lapStats.avg)}</b>
-                    </>
-                  ) : null}
-                </div>
-              </div>
-            ) : null}
+              ) : null}
 
-            {laps.loading && !laps.data ? <State kind="loading" title="Загрузка кругов…" /> : null}
-            {laps.error && !laps.data ? (
-              <State
-                kind="error"
-                title="Не удалось загрузить круги"
-                action={<RetryButton onClick={laps.reload} details={laps.error} />}
-              />
-            ) : null}
-            {laps.data && lapRows.length === 0 ? (
-              <State kind="empty" title="Круговые данные недоступны" message="Кругов нет." />
-            ) : null}
+              {laps.loading && !laps.data ? (
+                <State kind="loading" title="Загрузка кругов…" />
+              ) : null}
+              {laps.error && !laps.data ? (
+                <State
+                  kind="error"
+                  title="Не удалось загрузить круги"
+                  action={<RetryButton onClick={laps.reload} details={laps.error} />}
+                />
+              ) : null}
+              {laps.data && lapRows.length === 0 ? (
+                <State kind="empty" title="Данные по кругам недоступны" message="Кругов нет." />
+              ) : null}
 
-            {fastestLaps.length > 0 ? (
-              <div className="ui-table-scroll">
-                <table className="ui-table">
-                  <thead>
-                    <tr>
-                      <th className="ui-table__num">Круг</th>
-                      <th className="ui-table__num">Время</th>
-                      <th className="ui-table__num">S1</th>
-                      <th className="ui-table__num">S2</th>
-                      <th className="ui-table__num">S3</th>
-                      <th className="ui-table__num">Скорость (км/ч)</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {fastestLaps.map((l, i) => (
-                      <tr key={`${l.driver_number}-${l.lap_number ?? i}`}>
-                        <td className="ui-table__num">{l.lap_number ?? '—'}</td>
-                        <td className="ui-table__num f1-num-strong">{fmtLap(l.lap_duration)}</td>
-                        <td className="ui-table__num">{fmtLap(l.duration_sector_1)}</td>
-                        <td className="ui-table__num">{fmtLap(l.duration_sector_2)}</td>
-                        <td className="ui-table__num">{fmtLap(l.duration_sector_3)}</td>
-                        <td className="ui-table__num">{l.st_speed ?? '—'}</td>
+              {fastestLaps.length > 0 ? (
+                <div className="ui-table-scroll">
+                  <table className="ui-table">
+                    <thead>
+                      <tr>
+                        <th className="f1-col-lap">Круг</th>
+                        <th className="ui-table__num">Время</th>
+                        <th className="ui-table__num">S1</th>
+                        <th className="ui-table__num">S2</th>
+                        <th className="ui-table__num">S3</th>
+                        <th className="ui-table__num">Скорость (км/ч)</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            ) : null}
-            {lapRows.length > 8 ? (
-              <div className="f1-muted f1-note-small">8 из {lapRows.length}</div>
-            ) : null}
-
-            <SourceBar
-              source={laps.source}
-              fetchedAt={laps.fetchedAt}
-              stale={laps.stale}
-              onRefresh={laps.reload}
-              refreshing={laps.loading}
-            />
-          </Panel>
-        ) : null}
-
-        {selectedSession && selectedDriver ? (
-          <Panel className="f1-session-panel" aria-label="Отрезки и пит-стопы">
-            <PanelHeader
-              title="Отрезки и пит-стопы"
-              action={
-                <CircleDot size={16} color="var(--color-text-secondary)" aria-hidden="true" />
-              }
-            />
-            {stints.loading && !stints.data ? (
-              <State kind="loading" title="Загрузка отрезков…" />
-            ) : null}
-            {stints.error && !stints.data ? (
-              <State
-                kind="error"
-                title="Отрезки недоступны"
-                action={<RetryButton onClick={stints.reload} details={stints.error} />}
-              />
-            ) : null}
-            {stints.data && stintRows.length === 0 ? (
-              <State kind="empty" title="Нет отрезков" />
-            ) : null}
-            {stintRows.length > 0 ? (
-              <>
-                <div className="f1-stint-bar" role="img" aria-label="Отрезки по кругам">
-                  {stintRows.map((s, i) => {
-                    const start = s.lap_start ?? 1;
-                    const end = s.lap_end ?? start;
-                    const width = Math.max(1, end - start + 1);
-                    return (
-                      <div
-                        key={`${s.stint_number ?? start}-${i}`}
-                        className={`f1-stint-seg f1-tyre f1-tyre--${tyreClass(s.compound)}`}
-                        style={{ '--stint-grow': width } as F1Style}
-                        title={`${compoundLabel(s.compound) || 'Состав неизвестен'} · круги ${start}–${end}`}
-                      >
-                        {compoundLabel(s.compound)}
-                      </div>
-                    );
-                  })}
+                    </thead>
+                    <tbody>
+                      {fastestLaps.map((l, i) => (
+                        <tr key={`${l.driver_number}-${l.lap_number ?? i}`}>
+                          <td className="f1-col-lap">{l.lap_number ?? '—'}</td>
+                          <td className="ui-table__num f1-num-strong">{fmtLap(l.lap_duration)}</td>
+                          <td className="ui-table__num">{fmtLap(l.duration_sector_1)}</td>
+                          <td className="ui-table__num">{fmtLap(l.duration_sector_2)}</td>
+                          <td className="ui-table__num">{fmtLap(l.duration_sector_3)}</td>
+                          <td className="ui-table__num">{l.st_speed ?? '—'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
-                <div className="f1-legend">
-                  <span>
-                    <i className="f1-tyre f1-tyre--soft" />
-                    Мягкие
-                  </span>
-                  <span>
-                    <i className="f1-tyre f1-tyre--medium" />
-                    Средние
-                  </span>
-                  <span>
-                    <i className="f1-tyre f1-tyre--hard" />
-                    Жёсткие
-                  </span>
-                  <span>
-                    <i className="f1-tyre f1-tyre--inter" />
-                    Промежуточные
-                  </span>
-                  <span>
-                    <i className="f1-tyre f1-tyre--wet" />
-                    Дождевые
-                  </span>
-                  {stintTotal > 0 ? <span className="f1-muted">до {stintTotal} круга</span> : null}
+              ) : null}
+              {lapRows.length > 8 ? (
+                <div className="f1-muted f1-lap-count">
+                  Показаны {fastestLaps.length} быстрейших кругов из {lapRows.length}
                 </div>
-              </>
-            ) : null}
+              ) : null}
 
-            {pits.loading && !pits.data ? (
-              <State kind="loading" title="Загрузка пит-стопов…" />
-            ) : null}
-            {pits.error && !pits.data ? (
-              <State
-                kind="error"
-                title="Пит-стопы недоступны"
-                action={<RetryButton onClick={pits.reload} details={pits.error} />}
+              <SourceBar
+                source={laps.source}
+                fetchedAt={laps.fetchedAt}
+                stale={laps.stale}
+                onRefresh={laps.reload}
+                refreshing={laps.loading}
               />
-            ) : null}
-            {pits.data && pitRows.length === 0 ? (
-              <div className="f1-muted f1-note-small">Пит-стопы не зафиксированы.</div>
-            ) : null}
-            {pitRows.length > 0 ? (
-              <div className="ui-table-scroll">
-                <table className="ui-table">
-                  <thead>
-                    <tr>
-                      <th className="ui-table__num">Круг</th>
-                      <th className="ui-table__num">Длительность</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {pitRows.map((p, i) => (
-                      <tr key={`${p.lap_number ?? i}-${i}`}>
-                        <td className="ui-table__num">{p.lap_number ?? '—'}</td>
-                        <td className="ui-table__num">
-                          {p.pit_duration !== null && p.pit_duration !== undefined
-                            ? `${p.pit_duration.toFixed(1)} с`
-                            : '—'}
-                        </td>
+            </Panel>
+          ) : null}
+
+          {selectedSession && selectedDriver ? (
+            <Panel className="f1-session-panel" aria-label="Отрезки и пит-стопы">
+              <PanelHeader
+                title="Отрезки и пит-стопы"
+                action={
+                  <CircleDot size={16} color="var(--color-text-secondary)" aria-hidden="true" />
+                }
+              />
+              {stints.loading && !stints.data ? (
+                <State kind="loading" title="Загрузка отрезков…" />
+              ) : null}
+              {stints.error && !stints.data ? (
+                <State
+                  kind="error"
+                  title="Отрезки недоступны"
+                  action={<RetryButton onClick={stints.reload} details={stints.error} />}
+                />
+              ) : null}
+              {stints.data && stintRows.length === 0 ? (
+                <State kind="empty" title="Нет отрезков" />
+              ) : null}
+              {stintRows.length > 0 ? (
+                <>
+                  <div className="f1-stint-bar" role="img" aria-label="Отрезки по кругам">
+                    {stintRows.map((s, i) => {
+                      const start = s.lap_start ?? 1;
+                      const end = s.lap_end ?? start;
+                      const width = Math.max(1, end - start + 1);
+                      return (
+                        <div
+                          key={`${s.stint_number ?? start}-${i}`}
+                          className={`f1-stint-seg f1-tyre f1-tyre--${tyreClass(s.compound)}`}
+                          style={{ '--stint-grow': width } as F1Style}
+                          title={`${compoundLabel(s.compound) || 'Состав неизвестен'} · круги ${start}–${end}`}
+                        >
+                          {compoundLabel(s.compound)}
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <div className="f1-legend">
+                    <span>
+                      <i className="f1-tyre f1-tyre--soft" />
+                      Мягкие
+                    </span>
+                    <span>
+                      <i className="f1-tyre f1-tyre--medium" />
+                      Средние
+                    </span>
+                    <span>
+                      <i className="f1-tyre f1-tyre--hard" />
+                      Жёсткие
+                    </span>
+                    <span>
+                      <i className="f1-tyre f1-tyre--inter" />
+                      Промежуточные
+                    </span>
+                    <span>
+                      <i className="f1-tyre f1-tyre--wet" />
+                      Дождевые
+                    </span>
+                    {stintTotal > 0 ? (
+                      <span className="f1-muted">до {stintTotal} круга</span>
+                    ) : null}
+                  </div>
+                </>
+              ) : null}
+
+              {pits.loading && !pits.data ? (
+                <State kind="loading" title="Загрузка пит-стопов…" />
+              ) : null}
+              {pits.error && !pits.data ? (
+                <State
+                  kind="error"
+                  title="Пит-стопы недоступны"
+                  action={<RetryButton onClick={pits.reload} details={pits.error} />}
+                />
+              ) : null}
+              {pits.data && pitRows.length === 0 ? (
+                <div className="f1-muted f1-note-small">Пит-стопы не зафиксированы.</div>
+              ) : null}
+              {pitRows.length > 0 ? (
+                <div className="ui-table-scroll">
+                  <table className="ui-table">
+                    <thead>
+                      <tr>
+                        <th className="f1-col-lap f1-col-lap--compact">Круг</th>
+                        <th className="ui-table__num">Длительность</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            ) : null}
+                    </thead>
+                    <tbody>
+                      {pitRows.map((p, i) => (
+                        <tr key={`${p.lap_number ?? i}-${i}`}>
+                          <td className="f1-col-lap f1-col-lap--compact">{p.lap_number ?? '—'}</td>
+                          <td className="ui-table__num">
+                            {p.pit_duration !== null && p.pit_duration !== undefined
+                              ? `${p.pit_duration.toLocaleString('ru-RU', {
+                                  minimumFractionDigits: 1,
+                                  maximumFractionDigits: 1,
+                                })} с`
+                              : '—'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : null}
 
-            <SourceBar
-              source={stints.source}
-              fetchedAt={stints.fetchedAt}
-              stale={stints.stale}
-              onRefresh={stints.reload}
-              refreshing={stints.loading}
-            />
-            <SourceBar
-              source={pits.source}
-              fetchedAt={pits.fetchedAt}
-              stale={pits.stale}
-              onRefresh={pits.reload}
-              refreshing={pits.loading}
-            />
-          </Panel>
-        ) : null}
+              <SourceBar
+                source={stints.source}
+                fetchedAt={stints.fetchedAt}
+                stale={stints.stale}
+                onRefresh={stints.reload}
+                refreshing={stints.loading}
+              />
+              <SourceBar
+                source={pits.source}
+                fetchedAt={pits.fetchedAt}
+                stale={pits.stale}
+                onRefresh={pits.reload}
+                refreshing={pits.loading}
+              />
+            </Panel>
+          ) : null}
+        </SpoilerGate>
       </div>
       {!selectedSession &&
       !meetings.loading &&

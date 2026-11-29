@@ -56,7 +56,7 @@ export function ShortcutControl() {
           </Button>
         </div>
       </Field>
-      <p role="status" className="settings-note">
+      <p role="status" className="settings-note shortcut-status">
         {status}
       </p>
     </div>

@@ -84,7 +84,7 @@ export function NotificationsSettings() {
         </Badge>
       </div>
       <Switch
-        label="Напоминать о сессиях Формулы-1"
+        label="Напоминать о сессиях Формулы 1"
         checked={f1Reminders}
         disabled={!notificationsEnabled}
         onChange={(enabled) => {

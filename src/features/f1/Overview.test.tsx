@@ -233,6 +233,7 @@ it('shows a dash instead of an invented constructors points value', async () => 
   const constructors = host.querySelector('.f1-constructor-leader');
   expect(constructors?.textContent).toContain('Кубок конструкторов:');
   expect(constructors?.textContent).toContain('Red Bull');
-  expect(constructors?.textContent).toContain('— очков');
+  expect(constructors?.textContent).toContain('—');
+  expect(constructors?.textContent).not.toContain('— очков');
   expect(constructors?.textContent).not.toContain('0 очков');
 });

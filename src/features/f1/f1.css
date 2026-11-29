@@ -120,6 +120,27 @@
   font-size: var(--text-12);
 }
 
+.f1-lap-count {
+  font-size: var(--text-12);
+  font-variant-numeric: tabular-nums;
+}
+
+.f1-col-lap {
+  text-align: left;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.f1-col-lap--compact {
+  width: 84px;
+}
+
+.f1-tooltip-end .ui-tooltip__bubble {
+  left: auto;
+  right: 0;
+  transform: none;
+}
+
 .f1-note-tight {
   margin-top: var(--space-4);
   font-size: var(--text-12);
@@ -404,10 +425,6 @@
   padding: var(--space-16);
 }
 
-.comparison-picker > svg {
-  color: var(--color-accent);
-}
-
 .f1-analysis-issues {
   display: flex;
   flex-wrap: wrap;
@@ -429,8 +446,20 @@
 
 .f1-comparison-metrics {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: var(--space-12);
+}
+
+@media (max-width: 780px) {
+  .f1-comparison-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 480px) {
+  .f1-comparison-metrics {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .f1-comparison-pair {

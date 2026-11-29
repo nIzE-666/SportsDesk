@@ -119,7 +119,12 @@ export function SourcesSettings() {
             Не удалось проверить ключи: {secretError}. Проверьте, что приложение Windows запущено.
           </div>
         )}
-        <Field label="Новый ключ PitchAPI" htmlFor="pitch-key" inline>
+        <Field
+          label="Новый ключ PitchAPI"
+          htmlFor="pitch-key"
+          inline
+          className="settings-key-field"
+        >
           <div className="settings-actions">
             <input
               id="pitch-key"
@@ -180,7 +185,7 @@ export function SourcesSettings() {
               Счёт, события, составы и таблицы. Лимит — примерно 10 000 запросов в день на IP; лента
               обновляется не чаще раза в минуту, пока открыта.
             </dd>
-            <dt>F1 (Jolpica / OpenF1)</dt>
+            <dt>Формула 1 (Jolpica / OpenF1)</dt>
             <dd>
               Jolpica: расписание, результаты, квалификация и зачёты. OpenF1: исторические данные с
               2023 (круги, пит-стопы, погода). Живой телеметрии в бесплатном доступе нет — режим

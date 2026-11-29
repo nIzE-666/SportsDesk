@@ -10,7 +10,7 @@
   gap: var(--space-24);
 }
 .diary-view .screen-title {
-  font-size: var(--text-24);
+  font-size: var(--text-20);
   line-height: var(--line-heading);
   margin: 0;
 }
@@ -134,7 +134,10 @@
 }
 .diary-season-stats caption {
   text-align: left;
-  padding: var(--space-8) 0;
+  padding: var(--space-8) var(--space-12);
+}
+.diary-num {
+  font-variant-numeric: tabular-nums;
 }
 .diary-view .diary-checkbox {
   display: flex;
@@ -156,8 +159,7 @@
 }
 
 .app-root[data-theme] .diary-view .screen-title {
-  font-size: var(--text-32);
+  font-size: var(--text-20);
   line-height: var(--line-heading);
   font-weight: var(--weight-bold);
-  letter-spacing: -0.02em;
 }

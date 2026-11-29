@@ -13,7 +13,8 @@ import {
 import { RaceWeekend } from './RaceWeekend';
 import { formatHumanDate } from '../../lib/humanDate';
 import { countRu, STAGES } from '../../lib/plural';
-import { formatDateTime, getTimeZone } from './time';
+import { useUserTimezone } from '../football/storage';
+import { formatDateTime } from './time';
 import { weekendSchedule } from './weekendSchedule';
 import type { JolpicaRace } from './types';
 import { Badge, Button, EmptyState, Panel, PanelHeader, SegmentedControl } from '../../kit';
@@ -22,7 +23,7 @@ import './calendar.css';
 type Filter = 'upcoming' | 'past' | 'all';
 export function CalendarBoard({ races, year }: { races: JolpicaRace[]; year: number }) {
   const now = useNow(),
-    timezone = getTimeZone();
+    timezone = useUserTimezone();
   const ordered = useMemo(() => orderedCalendar(races), [races]);
   const next = ordered.find((r) => calendarPhase(r, now) === 'upcoming') ?? null;
   const [filter, setFilter] = useViewState<Filter>(
@@ -198,7 +199,7 @@ export function CalendarBoard({ races, year }: { races: JolpicaRace[]; year: num
                         )}
                       </span>
                     </span>
-                    <ChevronRight size={15} aria-hidden="true" />
+                    <ChevronRight size={15} className="calendar-stage-chevron" aria-hidden="true" />
                   </Button>
                 </div>
               );

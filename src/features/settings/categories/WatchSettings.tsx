@@ -88,7 +88,7 @@ export function WatchSettings() {
     const clientSecret = kinoClientForm.clientSecret.trim();
     if (!/^https:\/\/\S+$/.test(baseUrl) || !clientId || !clientSecret) {
       setKinoClientMessage(
-        'Заполните все поля: адрес должен начинаться с https://, Client ID и Client secret не пустые.',
+        'Заполните все поля: адрес сервера должен начинаться с https://, идентификатор и секрет клиента не пустые.',
       );
       return;
     }
@@ -105,16 +105,16 @@ export function WatchSettings() {
         setKinoClientForm({ baseUrl: '', clientId: '', clientSecret: '' });
         setKinoClientEditing(false);
         setKinoClientMessage(
-          'Настройки KinoPub сохранены и зашифрованы. Теперь можно войти по коду.',
+          'Настройки клиента Kino сохранены и зашифрованы. Теперь можно войти по коду.',
         );
         await refreshSecret();
       } else {
-        setKinoClientMessage('Не удалось сохранить настройки KinoPub.');
+        setKinoClientMessage('Не удалось сохранить настройки клиента Kino.');
       }
     } catch (e) {
       if (!mounted.current) return;
       setKinoClientMessage(
-        e instanceof Error ? e.message : 'Не удалось сохранить настройки KinoPub.',
+        e instanceof Error ? e.message : 'Не удалось сохранить настройки клиента Kino.',
       );
     } finally {
       if (mounted.current) setKinoClientBusy(false);
@@ -260,7 +260,9 @@ export function WatchSettings() {
     try {
       await logoutKinoSession();
       if (!mounted.current) return;
-      setKinoMessage('Выполнен выход из Kino в SportsDesk. Аккаунт в браузере/TV не затронут.');
+      setKinoMessage(
+        'Выполнен выход из Kino в SportsDesk. Аккаунт в браузере и на ТВ не затронут.',
+      );
       await refreshSecret();
     } catch (e) {
       if (!mounted.current) return;
@@ -279,7 +281,7 @@ export function WatchSettings() {
       <PanelHeader
         title={
           <>
-            <Tv size={16} aria-hidden /> Kino (KinoWatch)
+            <Tv size={16} aria-hidden /> Kino
           </>
         }
         action={
@@ -301,9 +303,9 @@ export function WatchSettings() {
           <p className="muted small">
             {kinoClientReady
               ? 'Сохранённые значения не показываются.'
-              : 'Сначала данные клиента KinoPub.'}
+              : 'Сначала укажите данные клиента Kino.'}
           </p>
-          <Field label="Адрес API (https://…)" htmlFor="kino-base-url">
+          <Field label="Адрес сервера" htmlFor="kino-base-url" hint="Начинается с https://">
             <input
               id="kino-base-url"
               type="url"
@@ -313,7 +315,7 @@ export function WatchSettings() {
               onChange={(e) => setKinoClientForm((f) => ({ ...f, baseUrl: e.target.value }))}
             />
           </Field>
-          <Field label="Client ID" htmlFor="kino-client-id">
+          <Field label="Идентификатор клиента" htmlFor="kino-client-id" hint="Client ID">
             <input
               id="kino-client-id"
               type="text"
@@ -323,7 +325,7 @@ export function WatchSettings() {
               onChange={(e) => setKinoClientForm((f) => ({ ...f, clientId: e.target.value }))}
             />
           </Field>
-          <Field label="Client secret" htmlFor="kino-client-secret">
+          <Field label="Секрет клиента" htmlFor="kino-client-secret" hint="Client secret">
             <input
               id="kino-client-secret"
               type="password"
@@ -334,7 +336,7 @@ export function WatchSettings() {
           </Field>
           <div className="settings-actions">
             <Button onClick={() => void saveKinoClient()} busy={kinoClientBusy}>
-              Сохранить настройки KinoPub
+              Сохранить настройки клиента
             </Button>
             {kinoClientReady && (
               <Button onClick={() => setKinoClientEditing(false)} disabled={kinoClientBusy}>

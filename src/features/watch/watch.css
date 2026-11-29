@@ -211,6 +211,11 @@ main.shell-content:has(.watch-root) {
   font-size: var(--text-14);
 }
 
+.watch-rail-search input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
 .watch-rail-search input:focus {
   border-color: var(--color-accent);
   outline: 2px solid var(--color-accent);
@@ -486,6 +491,10 @@ main.shell-content:has(.watch-root) {
   align-items: center;
   justify-content: center;
   background: var(--color-scrim);
+  cursor: default;
+}
+
+.watch-player-canvas.is-interactive {
   cursor: pointer;
 }
 
@@ -681,6 +690,17 @@ main.shell-content:has(.watch-root) {
 @media (max-width: 1080px) {
   .watch-layout {
     grid-template-columns: 268px minmax(0, 1fr);
+  }
+  .watch-filter-row {
+    gap: var(--space-4);
+    padding: 0 var(--space-8) var(--space-8);
+    flex-wrap: nowrap;
+  }
+  .watch-filter-row .ui-segmented__option {
+    padding: 0 var(--space-4);
+  }
+  .watch-view-toggle {
+    flex-shrink: 0;
   }
   .watch-volume {
     width: 60px;

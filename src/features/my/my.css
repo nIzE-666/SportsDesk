@@ -56,7 +56,9 @@
 }
 
 .my-tile.ui-button {
-  display: block;
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-start;
   height: auto;
   min-height: 0;
   padding: var(--space-16);
@@ -78,6 +80,7 @@
 .my-tile .ui-button__label,
 .my-row .ui-button__label {
   display: grid;
+  align-content: start;
   gap: var(--space-4);
   width: 100%;
   min-width: 0;
@@ -91,6 +94,7 @@
 }
 
 .my-row.ui-button {
+  align-items: flex-start;
   height: auto;
   min-height: 0;
   padding: var(--space-12);
@@ -100,6 +104,7 @@
   color: var(--color-text);
   font: inherit;
   text-align: left;
+  white-space: normal;
 }
 
 .my-row.ui-button:hover:not(:disabled) {
@@ -110,8 +115,22 @@
 
 .my-tile strong,
 .my-row strong {
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
+}
+
+.my-f1-groups {
+  display: grid;
+  gap: var(--space-12);
+}
+
+.my-f1-subgroup {
+  display: grid;
+  gap: var(--space-4);
+}
+
+.my-f1-sublabel {
+  color: var(--color-text-secondary);
+  font-size: var(--text-12);
 }
 
 .my-favorite-row {
@@ -126,6 +145,14 @@
   background: var(--color-surface-1);
   color: var(--color-text);
   font-size: var(--text-13);
+}
+
+.my-favorite .f1-team-dot {
+  flex: 0 0 auto;
+  width: 9px;
+  height: 9px;
+  border-radius: var(--radius-round);
+  background: var(--dot-color, var(--color-text-tertiary));
 }
 
 .my-favorite.ui-button:hover:not(:disabled) {

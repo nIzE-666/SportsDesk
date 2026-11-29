@@ -228,8 +228,10 @@ describe('PredictionsGame', () => {
   it('starts with a friendly empty state', () => {
     render(<PredictionsGame />);
     expect(text()).toContain('Прогнозов пока нет');
-    expect(text()).toContain('Пока нет оценённых прогнозов');
-    expect(buttonByText('Проверить результаты')?.disabled).toBe(true);
+    expect(text()).toContain('Premier League, Ла Лиги, Серии A, Бундеслиги или Лиги 1');
+    expect(host?.querySelector('.lights-stats')).toBeNull();
+    expect(buttonByText('Проверить результаты')).toBeUndefined();
+    expect(buttonByText('Стереть все прогнозы')).toBeUndefined();
   });
 
   it('shows totals, hides the score of a spoiler-hidden match and opens a match', () => {

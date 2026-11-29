@@ -55,6 +55,43 @@ test('F1 headings, season and layout', async ({ page }, testInfo) => {
     await expect(page.locator('.f1-root select[aria-label*="Сезон"]')).toHaveCount(1);
     await expect(page.getByRole('tablist', { name: 'Разделы Формулы-1' })).toHaveCount(0);
   }
-  await page.getByLabel('Сезон Формулы-1').selectOption('2025');
+  await page.getByLabel('Сезон Формулы 1').selectOption('2025');
   await expect.poll(() => requests.some((path) => path.includes('meetings?year=2025'))).toBe(true);
 });
+
+for (const width of [900, 850]) {
+  test(`F1 calendar RaceWeekend has zero right-edge clipping at ${width}x640`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 640 });
+    await setupVisualFixture(page, 'dark', true);
+    await page.goto('/');
+    await page
+      .getByRole('navigation', { name: 'Разделы' })
+      .getByRole('button', { name: 'Формула 1', exact: true })
+      .click();
+    await page.locator('.shell-tabs').getByRole('tab', { name: 'Календарь', exact: true }).click();
+    const weekend = page.locator('.race-weekend');
+    await expect(weekend).toBeVisible();
+    const metrics = await weekend.evaluate((el) => {
+      const rect = el.getBoundingClientRect();
+      const headerButtons = Array.from(el.querySelectorAll('.ui-panel__header button')).map((b) => {
+        const r = b.getBoundingClientRect();
+        return { right: r.right, width: r.width };
+      });
+      return {
+        clientWidth: el.clientWidth,
+        scrollWidth: el.scrollWidth,
+        right: rect.right,
+        viewportWidth: window.innerWidth,
+        docScrollWidth: document.documentElement.scrollWidth,
+        headerButtons,
+      };
+    });
+    expect(metrics.scrollWidth).toBeLessThanOrEqual(metrics.clientWidth + 1);
+    expect(metrics.right).toBeLessThanOrEqual(metrics.viewportWidth + 1);
+    expect(metrics.docScrollWidth).toBeLessThanOrEqual(metrics.viewportWidth + 1);
+    expect(metrics.headerButtons.length).toBeGreaterThan(0);
+    for (const btn of metrics.headerButtons) {
+      expect(btn.right).toBeLessThanOrEqual(metrics.viewportWidth + 1);
+    }
+  });
+}

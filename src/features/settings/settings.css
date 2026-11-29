@@ -33,6 +33,10 @@
   max-width: 360px;
 }
 
+.settings-category .settings-key-field.ui-field--inline .ui-field__control {
+  max-width: none;
+}
+
 .settings-category-hint {
   margin: 0;
 }
@@ -140,7 +144,8 @@
 }
 
 .settings-category .diagnostics-grid {
-  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
   gap: var(--space-8);
 }
 
@@ -211,10 +216,15 @@
 
 .shortcut-control {
   display: grid;
-  gap: var(--space-8);
   margin-top: var(--space-8);
   padding-top: var(--space-16);
   border-top: 1px solid var(--color-border);
+}
+
+.shortcut-status:empty {
+  height: 0;
+  margin: 0;
+  overflow: hidden;
 }
 
 .updates-panel progress {

@@ -1,3 +1,4 @@
+import { useNow } from '../../lib/useNow';
 import { findMeetingForRound, isCompleted } from './analysisChoice';
 import { meetingLabel, sessionLabel } from './analysisLabels';
 import { grandPrixTitle } from './calendarModel';
@@ -16,6 +17,7 @@ export function F1Analysis({
   onModeChange: (mode: F1AnalysisMode) => void;
 }) {
   const { year } = useSeason();
+  const now = useNow();
   const analysis = useAnalysisSelection(year, mode);
   const gpValue = analysis.choice.round === 'season' ? 'season' : String(analysis.choice.round);
   const knownRound = analysis.rounds.some((round) => Number(round.round) === analysis.choice.round);
@@ -65,32 +67,34 @@ export function F1Analysis({
             ))}
           </select>
         </div>
-        <div className="f1-muted f1-analysis-field">
-          <span>Сессия</span>
-          <select
-            className="f1-select"
-            aria-label="Сессия"
-            value={analysis.session?.session_key ?? ''}
-            onChange={(event) =>
-              analysis.setChoice((current) => ({
-                ...current,
-                session: event.target.value ? Number(event.target.value) : null,
-              }))
-            }
-            disabled={!analysis.meeting || analysis.fallback || analysis.sessionList.length === 0}
-          >
-            {analysis.sessionList.length === 0 ? <option value="">Нет данных</option> : null}
-            {analysis.sessionList.length > 0 && !analysis.session ? (
-              <option value="">Не выбрана</option>
-            ) : null}
-            {analysis.sessionList.map((session) => (
-              <option key={session.session_key} value={session.session_key}>
-                {sessionLabel(session)}
-                {isCompleted(session, Date.now()) ? '' : ' (предстоит)'}
-              </option>
-            ))}
-          </select>
-        </div>
+        {mode !== 'compare' ? (
+          <div className="f1-muted f1-analysis-field">
+            <span>Сессия</span>
+            <select
+              className="f1-select"
+              aria-label="Сессия"
+              value={analysis.session?.session_key ?? ''}
+              onChange={(event) =>
+                analysis.setChoice((current) => ({
+                  ...current,
+                  session: event.target.value ? Number(event.target.value) : null,
+                }))
+              }
+              disabled={!analysis.meeting || analysis.fallback || analysis.sessionList.length === 0}
+            >
+              {analysis.sessionList.length === 0 ? <option value="">Нет данных</option> : null}
+              {analysis.sessionList.length > 0 && !analysis.session ? (
+                <option value="">Не выбрана</option>
+              ) : null}
+              {analysis.sessionList.map((session) => (
+                <option key={session.session_key} value={session.session_key}>
+                  {sessionLabel(session)}
+                  {isCompleted(session, now) ? '' : ' (предстоит)'}
+                </option>
+              ))}
+            </select>
+          </div>
+        ) : null}
         {analysis.meeting ? (
           <span className="f1-muted f1-analysis-current">{meetingLabel(analysis.meeting)}</span>
         ) : null}

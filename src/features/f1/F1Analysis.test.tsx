@@ -199,15 +199,15 @@ it('switches modes and keeps one shared Grand Prix and session choice', async ()
 
   await choose('Гран-при', '2');
   expect(select('Гран-при').value).toBe('2');
-  expect(select('Сессия').value).toBe('5102');
-  expect(select('Сессия').selectedOptions[0]?.textContent).toContain('Гонка');
-
-  await choose('Сессия', '5101');
-  expect(select('Сессия').value).toBe('5101');
+  expect(host.querySelector('select[aria-label="Сессия"]')).toBeNull();
 
   await click(modeTabs()[1]!);
   expect(modeTabs()[1]?.getAttribute('aria-selected')).toBe('true');
   expect(select('Гран-при').value).toBe('2');
+  expect(select('Сессия').value).toBe('5102');
+  expect(select('Сессия').selectedOptions[0]?.textContent).toContain('Гонка');
+
+  await choose('Сессия', '5101');
   expect(select('Сессия').value).toBe('5101');
 
   await click(modeTabs()[2]!);
@@ -216,6 +216,9 @@ it('switches modes and keeps one shared Grand Prix and session choice', async ()
 
   await click(modeTabs()[0]!);
   expect(select('Гран-при').value).toBe('2');
+  expect(host.querySelector('select[aria-label="Сессия"]')).toBeNull();
+
+  await click(modeTabs()[2]!);
   expect(select('Сессия').value).toBe('5101');
 });
 

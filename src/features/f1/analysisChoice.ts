@@ -124,6 +124,22 @@ export function findMeetingForRound(
   return nearby?.meeting ?? null;
 }
 
+/** Inverse of findMeetingForRound: resolves the calendar round number for a displayed OpenF1 meeting. */
+export function findRoundForMeeting(
+  meeting: OpenF1Meeting | null,
+  rounds: readonly JolpicaRace[],
+  meetings: readonly OpenF1Meeting[],
+): string | null {
+  if (!meeting) return null;
+  for (const race of rounds) {
+    const roundNum = Number(race.round);
+    if (!Number.isInteger(roundNum) || roundNum <= 0) continue;
+    const matched = findMeetingForRound(roundNum, rounds, meetings);
+    if (matched?.meeting_key === meeting.meeting_key) return race.round;
+  }
+  return null;
+}
+
 export function isCompleted(session: OpenF1Session, now: number): boolean {
   if (!session.date_end) return false;
   const date = parseUtc(session.date_end.slice(0, 10), session.date_end.slice(11));

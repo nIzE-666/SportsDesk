@@ -66,6 +66,10 @@
   border: 0;
   min-width: 0;
 }
+.atmosphere-options input[type='range'] {
+  width: 100%;
+  max-width: 320px;
+}
 .atmosphere-subgroup {
   display: grid;
   gap: var(--space-12);

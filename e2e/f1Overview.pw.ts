@@ -141,8 +141,9 @@ test('calendar, standings and analysis use the kit and keep the shared choice', 
   await expect(page.locator('.f1-root select[aria-label*="Сезон"]')).toHaveCount(1);
   const choice = page.locator('.f1-analysis-choice');
   await expect(choice.getByLabel('Гран-при')).toHaveCount(1);
-  await expect(choice.getByLabel('Сессия')).toHaveCount(1);
+  await expect(choice.getByLabel('Сессия')).toHaveCount(0);
   await modes.getByRole('tab', { name: 'Темп по кругам', exact: true }).click();
+  await expect(choice.getByLabel('Сессия')).toHaveCount(1);
   const chosen = await choice.getByLabel('Сессия').inputValue();
   expect(chosen).not.toBe('');
   await modes.getByRole('tab', { name: 'Центр сессии', exact: true }).click();

@@ -146,7 +146,7 @@ export function DiaryEntryForm({
             value={note}
             onChange={(e) => setNote(e.target.value)}
           />
-          <span className="muted small">{note.length} / 1500</span>
+          <span className="muted small diary-num">{note.length} / 1500</span>
         </label>
       </div>
       {error && (
@@ -158,7 +158,7 @@ export function DiaryEntryForm({
         <p className="diary-notice">Сохранение недоступно. Проверьте состояние дневника.</p>
       )}
       <div className="diary-actions">
-        <Button small type="submit" disabled={!writable}>
+        <Button small variant="primary" type="submit" disabled={!writable}>
           Сохранить отметку
         </Button>
         <Button small variant="quiet" type="button" onClick={onCancel}>

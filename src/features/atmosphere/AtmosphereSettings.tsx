@@ -55,7 +55,7 @@ export function AtmosphereSettings() {
             value={s.ambientKind}
             onChange={(e) => writeAtmosphere({ ambientKind: e.target.value as AmbientChoice })}
           >
-            <option value="auto">Автоматически: стадион в футболе, двигатель в F1</option>
+            <option value="auto">Автоматически: стадион в футболе, двигатель в Формуле 1</option>
             <option value="stadium">Всегда стадион</option>
             <option value="engine">Всегда двигатель</option>
           </select>
@@ -96,7 +96,7 @@ export function AtmosphereSettings() {
         </Field>
       </fieldset>
       <Switch
-        label="Радио Формулы-1"
+        label="Радио Формулы 1"
         checked={radio}
         onChange={(value) => {
           setRadio(value);

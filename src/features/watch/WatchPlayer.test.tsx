@@ -142,6 +142,13 @@ it('retries the manifest and recovers media without claiming the stream is ready
     await act(async () => toggle.dispatchEvent(space));
     expect(space.defaultPrevented).toBe(false);
     expect(play).not.toHaveBeenCalled();
+
+    // Letter shortcuts M and F work once the stream is ready.
+    expect(video.muted).toBe(true);
+    await act(async () =>
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'm', bubbles: true })),
+    );
+    expect(video.muted).toBe(false);
   } finally {
     await act(async () => root.unmount());
     host.remove();
@@ -150,5 +157,41 @@ it('retries the manifest and recovers media without claiming the stream is ready
     load.mockRestore();
     play.mockRestore();
     vi.useRealTimers();
+  }
+});
+
+it('hides playback controls, removes duplicate footer link, and ignores shortcuts on idle channel', async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => undefined);
+  const load = vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => undefined);
+  const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await act(async () =>
+      root.render(
+        <PlayerPane
+          channel={{ id: 2, title: 'Offline Channel' }}
+          onOpenSite={() => undefined}
+          onOpenSitePage={() => undefined}
+        />,
+      ),
+    );
+    expect(host.querySelector('.watch-player-controls')).toBeNull();
+    expect(host.querySelector('.watch-player-foot')).toBeNull();
+    expect(host.textContent).toContain('Открыть на сайте');
+
+    await act(async () => {
+      host.querySelector<HTMLDivElement>('.watch-player-canvas')!.click();
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
+    });
+    expect(play).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    pause.mockRestore();
+    load.mockRestore();
+    play.mockRestore();
   }
 });
