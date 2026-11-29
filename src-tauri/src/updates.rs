@@ -82,8 +82,7 @@ pub async fn check_for_update(webview: Webview) -> Result<Option<Value>, String>
     let raw_endpoint = tauri::async_runtime::spawn_blocking(move || endpoint(&app))
         .await
         .map_err(|_| "Не удалось прочитать источник обновлений.".to_string())?;
-    let url = validate_source(&raw_endpoint)?
-        .ok_or("Источник обновлений ещё не подключён.")?;
+    let url = validate_source(&raw_endpoint)?.ok_or("Источник обновлений ещё не подключён.")?;
     let updater = webview
         .updater_builder()
         .endpoints(vec![url])

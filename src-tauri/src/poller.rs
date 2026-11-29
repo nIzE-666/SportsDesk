@@ -1729,13 +1729,7 @@ impl Poller {
                         let list =
                             parse_livescore_goal_events(&incidents.payload, home_id, away_id);
                         goals = advance_event_baseline(
-                            &mut next,
-                            &list,
-                            true,
-                            live,
-                            true,
-                            home_score,
-                            away_score,
+                            &mut next, &list, true, live, true, home_score, away_score,
                         );
                     }
                 }
@@ -1766,10 +1760,7 @@ impl Poller {
         // still reports not_started; final PitchAPI scores always take precedence.
         let preserve_live_across_gap = livescore_eid.is_none()
             && pitch_canonical == "scheduled"
-            && matches!(
-                crate::sports::status(&[&watch.status]),
-                "live" | "finished"
-            );
+            && matches!(crate::sports::status(&[&watch.status]), "live" | "finished");
         if !effective_stale && !preserve_live_across_gap {
             next.home_score = home_score;
             next.away_score = away_score;
@@ -3844,15 +3835,8 @@ mod tests {
         let events_1_0 = parse_livescore_goal_events(&inc_1_0, "home_1", "away_2");
         assert_eq!(events_1_0.len(), 1);
         // First observation establishes a silent baseline (no old goal spam).
-        let first = advance_event_baseline(
-            &mut watch,
-            &events_1_0,
-            true,
-            true,
-            true,
-            Some(1),
-            Some(0),
-        );
+        let first =
+            advance_event_baseline(&mut watch, &events_1_0, true, true, true, Some(1), Some(0));
         assert!(first.is_empty());
         assert!(watch.baseline_ready);
 
@@ -3874,15 +3858,8 @@ mod tests {
         });
         let events_2_0 = parse_livescore_goal_events(&inc_2_0, "home_1", "away_2");
         assert_eq!(events_2_0.len(), 2);
-        let second = advance_event_baseline(
-            &mut watch,
-            &events_2_0,
-            true,
-            true,
-            true,
-            Some(2),
-            Some(0),
-        );
+        let second =
+            advance_event_baseline(&mut watch, &events_2_0, true, true, true, Some(2), Some(0));
         assert_eq!(second.len(), 1);
         let (_, title, body) =
             watched_goal_notification(&second[0], "m_watch", "Arsenal", "Chelsea", 0).unwrap();
@@ -3890,15 +3867,8 @@ mod tests {
         assert_eq!(body, "90+4′ Kai Havertz · Arsenal — Chelsea");
 
         // VAR rollback back to 1-0 produces no goal alert; subsequent own goal (IT=39) at 1-1 notifies cleanly.
-        let rollback = advance_event_baseline(
-            &mut watch,
-            &events_1_0,
-            true,
-            true,
-            true,
-            Some(1),
-            Some(0),
-        );
+        let rollback =
+            advance_event_baseline(&mut watch, &events_1_0, true, true, true, Some(1), Some(0));
         assert!(rollback.is_empty());
 
         let inc_1_1 = serde_json::json!({
@@ -3912,15 +3882,8 @@ mod tests {
             }
         });
         let events_1_1 = parse_livescore_goal_events(&inc_1_1, "home_1", "away_2");
-        let third = advance_event_baseline(
-            &mut watch,
-            &events_1_1,
-            true,
-            true,
-            true,
-            Some(1),
-            Some(1),
-        );
+        let third =
+            advance_event_baseline(&mut watch, &events_1_1, true, true, true, Some(1), Some(1));
         assert_eq!(third.len(), 1);
         let (_, _, og_body) =
             watched_goal_notification(&third[0], "m_watch", "Arsenal", "Chelsea", 1).unwrap();
