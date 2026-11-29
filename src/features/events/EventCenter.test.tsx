@@ -206,3 +206,34 @@ it('keeps one short phrase and no filters when there are no events at all', asyn
     await view.unmount();
   }
 });
+
+it('omits the duplicate section heading inside the drawer and reacts to timezone changes', async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  localStorage.setItem('sportsdesk.timezone', 'UTC');
+  vi.mocked(rpc).mockResolvedValue([
+    {
+      ...goal('tz-1'),
+      occurredAt: Date.UTC(2026, 10, 8, 12, 0),
+    },
+  ]);
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(<EventCenter onOpen={vi.fn()} inDrawer />));
+    expect(host.querySelector('.section-heading')).toBeNull();
+    expect(host.querySelector('.event-center__intro')?.textContent).toContain('Обновить');
+    const before = host.querySelector('.event-entry time')?.textContent;
+    await act(async () => {
+      localStorage.setItem('sportsdesk.timezone', 'Asia/Tokyo');
+      window.dispatchEvent(new Event('sportsdesk-storage-changed'));
+    });
+    const after = host.querySelector('.event-entry time')?.textContent;
+    expect(before).toContain('12:00');
+    expect(after).toContain('21:00');
+  } finally {
+    localStorage.clear();
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});

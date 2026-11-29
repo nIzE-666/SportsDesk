@@ -7,6 +7,7 @@ mod catchup;
 mod diagnostics;
 mod event_center;
 mod f1_finish;
+mod f1_names;
 mod f1_reminders;
 mod history;
 mod kino;
@@ -244,11 +245,18 @@ async fn show_window(app: tauri::AppHandle) -> Result<(), String> {
 #[tauri::command]
 async fn open_mini_window(app: tauri::AppHandle) -> Result<(), String> {
     use tauri::{WebviewUrl, WebviewWindowBuilder};
+    let scheme = appearance::saved_scheme(&app);
     if let Some(existing) = app.get_webview_window("mini") {
-        existing.show().map_err(|e| e.to_string())?;
-        existing.set_focus().map_err(|e| e.to_string())?;
+        let _ = appearance::apply_to_window(&existing, &scheme);
+        existing
+            .show()
+            .map_err(|_| "Не удалось показать мини-окно.".to_string())?;
+        existing
+            .set_focus()
+            .map_err(|_| "Не удалось активировать мини-окно.".to_string())?;
         return Ok(());
     }
+    let (theme, bg) = appearance::theme_and_bg(&scheme);
     WebviewWindowBuilder::new(&app, "mini", WebviewUrl::App("index.html#mini".into()))
         .title("SportsDesk · Live")
         .inner_size(330.0, 460.0)
@@ -257,16 +265,19 @@ async fn open_mini_window(app: tauri::AppHandle) -> Result<(), String> {
         .decorations(false)
         .always_on_top(true)
         .skip_taskbar(true)
+        .theme(Some(theme))
+        .background_color(bg)
         .center()
         .build()
-        .map_err(|e| e.to_string())?;
+        .map_err(|_| "Не удалось открыть мини-окно.".to_string())?;
     Ok(())
 }
 
 #[tauri::command]
 async fn close_mini_window(app: tauri::AppHandle) -> Result<(), String> {
     if let Some(win) = app.get_webview_window("mini") {
-        win.close().map_err(|e| e.to_string())?;
+        win.close()
+            .map_err(|_| "Не удалось закрыть мини-окно.".to_string())?;
     }
     Ok(())
 }

@@ -55,6 +55,7 @@ export function parseCatchUpSummary(value: unknown): CatchUpSummary | null {
 }
 
 const PREVIEW_SIZE = 3;
+const CATCHUP_WINDOW_MS = 72 * 3_600_000;
 
 export function CatchUpPanel({
   refreshKey = 0,
@@ -163,7 +164,13 @@ export function CatchUpPanel({
           </Button>
         </div>
       </div>
-      {summary.truncated && <p className="muted small">Показаны последние 72 часа.</p>}
+      {summary.truncated && (
+        <p className="muted small">
+          {summary.to - summary.from > CATCHUP_WINDOW_MS
+            ? 'Часть перерыва старше 72 часов не восстановлена.'
+            : 'Показаны последние 72 часа.'}
+        </p>
+      )}
       {summary.footballIncomplete && (
         <p className="muted small">Футбол: неполные данные, догрузим при следующей проверке.</p>
       )}
@@ -187,7 +194,12 @@ export function CatchUpPanel({
                 <b>{spoilerSafeTitle(spoilers, e)}</b> · {spoilerSafeBody(spoilers, e)}
               </div>
               {onOpen && (e.matchId || (e.season && e.round)) && (
-                <Button small variant="quiet" onClick={() => onOpen(e)}>
+                <Button
+                  small
+                  variant="quiet"
+                  className="catchup-event-action"
+                  onClick={() => onOpen(e)}
+                >
                   {e.sport === 'f1' ? 'Открыть уикенд' : 'Открыть матч'}
                 </Button>
               )}

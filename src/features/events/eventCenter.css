@@ -1,0 +1,17 @@
+.event-center__intro {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8) var(--space-12);
+}
+
+.event-center__intro > p {
+  margin: 0;
+  flex: 1 1 14rem;
+  min-width: 0;
+}
+
+.event-entry time {
+  font-variant-numeric: tabular-nums;
+}

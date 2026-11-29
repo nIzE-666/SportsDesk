@@ -283,7 +283,7 @@ fn f1_scheduled_events(payload: &serde_json::Value, now_ms: i64) -> Vec<Schedule
                     id: format!("f1:{season}:{round}:{field}"),
                     title: format!(
                         "F1 · {} · {label}",
-                        race["raceName"].as_str().unwrap_or("Гран-при")
+                        crate::f1_names::grand_prix_title(race["raceName"].as_str().unwrap_or(""))
                     ),
                     start: start.timestamp_millis(),
                     target: serde_json::json!({"kind":"f1","season":season,"round":round}),
@@ -375,7 +375,8 @@ mod tests {
         let events = f1_scheduled_events(&shootout_only, now);
         assert!(events
             .iter()
-            .any(|e| e.id == "f1:2026:21:SprintQualifying" && e.title.contains("Спринт-квалификация")));
+            .any(|e| e.id == "f1:2026:21:SprintQualifying"
+                && e.title.contains("Спринт-квалификация")));
 
         let both = serde_json::json!({
             "MRData": { "RaceTable": { "Races": [{
@@ -393,5 +394,16 @@ mod tests {
                 .count(),
             1
         );
+
+        let english_gp = serde_json::json!({
+            "MRData": { "RaceTable": { "Races": [{
+                "season": "2026", "round": "8", "raceName": "Monaco Grand Prix",
+                "date": "2026-11-15", "time": "14:00:00Z"
+            }] } }
+        });
+        let localized = f1_scheduled_events(&english_gp, now);
+        assert!(localized
+            .iter()
+            .any(|e| e.title == "F1 · Гран-при Монако · Гонка"));
     }
 }

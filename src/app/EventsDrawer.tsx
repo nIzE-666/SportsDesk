@@ -25,7 +25,7 @@ export function EventsDrawer({ open, onClose, onOpenEvent, returnFocusRef }: Eve
       closeLabel="Закрыть события"
       className="events-drawer"
     >
-      <EventCenter onOpen={onOpenEvent} />
+      <EventCenter onOpen={onOpenEvent} inDrawer />
     </Dialog>
   );
 }

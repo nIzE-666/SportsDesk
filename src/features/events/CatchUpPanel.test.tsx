@@ -79,3 +79,23 @@ it('renders nothing for an invalid or empty summary', async () => {
     await act(async () => root.unmount());
   }
 });
+
+it('uses accurate truncation copy when a merged summary spans more than 72 hours', async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  vi.mocked(rpc).mockResolvedValue({
+    ...summary,
+    from: Date.UTC(2026, 10, 1),
+    to: Date.UTC(2026, 10, 9),
+    truncated: true,
+    footballIncomplete: false,
+  });
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(<CatchUpPanel />));
+    expect(host.textContent).toContain('Часть перерыва старше 72 часов не восстановлена.');
+    expect(host.textContent).not.toContain('Показаны последние 72 часа.');
+  } finally {
+    await act(async () => root.unmount());
+  }
+});

@@ -163,9 +163,9 @@ fn due_with_lead(payload: &Value, now_ms: i64, lead_ms: i64) -> Vec<Reminder> {
     for race in races {
         let season = str_field(race, "season").unwrap_or("").to_string();
         let round = str_field(race, "round").unwrap_or("").to_string();
-        let race_name = str_field(race, "raceName")
-            .unwrap_or("Гран-при")
-            .to_string();
+        let race_name =
+            crate::f1_names::grand_prix_title(str_field(race, "raceName").unwrap_or(""))
+                .to_string();
         if season.is_empty() || round.is_empty() {
             continue;
         }
@@ -775,5 +775,17 @@ mod tests {
     fn iso_helper_roundtrip_is_stable() {
         let ms = parse_utc_ms("2026-06-01", "12:00:00Z").unwrap();
         assert!(iso_utc_ms(ms).starts_with("2026-06-01T12:00:00"));
+    }
+
+    #[test]
+    fn reminder_localizes_english_jolpica_race_name() {
+        let now = base_now();
+        let payload = race_json(serde_json::json!({
+            "season": "2026", "round": "8", "raceName": "Monaco Grand Prix",
+            "date": "2026-06-01", "time": "12:10:00Z"
+        }));
+        let due = due_reminders(&payload, now);
+        assert_eq!(due.len(), 1);
+        assert!(due[0].body.contains("Гран-при Монако"));
     }
 }

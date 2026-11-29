@@ -86,7 +86,7 @@ export function MiniWindow() {
           ? 'Показаны сохранённые данные. ' + (reply.failure?.message ?? 'Нет связи с источником.')
           : null,
       );
-      setUpdatedAt(reply.fetchedAt ?? new Date().toISOString());
+      setUpdatedAt(reply.fetchedAt ?? null);
     } catch (e) {
       if (!mounted.current || reqId !== reqIdRef.current) return;
       setError(e instanceof Error ? e.message : 'Нет данных');
@@ -145,7 +145,7 @@ export function MiniWindow() {
 
   return (
     <div className="mini-root app-root" data-scheme={scheme} data-density={density}>
-      <header className="mini-top">
+      <header className="mini-top" data-tauri-drag-region="deep">
         <span className="mini-title">
           <Radio size={13} aria-hidden /> Live-мини
         </span>
@@ -154,13 +154,24 @@ export function MiniWindow() {
         </span>
         <IconButton
           small
+          data-tauri-drag-region="false"
           onClick={() => void close()}
           aria-label="Закрыть"
           icon={<X size={13} aria-hidden />}
         />
       </header>
 
-      {error && (
+      {error && shown.length > 0 && (
+        <div className="mini-stale-bar" role="status">
+          <WifiOff size={14} aria-hidden className="mini-stale-bar__icon" />
+          <span className="mini-stale-bar__text">{error}</span>
+          <Button variant="quiet" small onClick={() => void load()}>
+            Повторить
+          </Button>
+        </div>
+      )}
+
+      {error && shown.length === 0 && (
         <EmptyState
           className="mini-error"
           tone="error"
@@ -189,7 +200,7 @@ export function MiniWindow() {
           const kickOff = status === 'scheduled' && m.time ? shortKickOff(m.time, tz) : null;
           return (
             <MatchRow
-              key={`${m.home}-${m.away}-${i}`}
+              key={m.id || `${m.home ?? ''}-${m.away ?? ''}-${m.time ?? i}`}
               size="compact"
               competition={m.competition ?? undefined}
               home={{ name: m.home ?? '—', imageUrl: m.home_image_url ?? null }}

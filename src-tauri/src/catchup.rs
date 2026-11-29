@@ -293,10 +293,11 @@ pub fn result_event(session: &F1Session, payload: &Value) -> Option<Event> {
         Some(team) => format!("{name} ({team})"),
         None => name,
     };
+    let race_title = crate::f1_names::grand_prix_title(&session.race_name);
     let body = if session.sid == "qualifying" {
-        format!("{} · поул: {who}", session.race_name)
+        format!("{race_title} · поул: {who}")
     } else {
-        format!("{} · победитель: {who}", session.race_name)
+        format!("{race_title} · победитель: {who}")
     };
     Some(Event {
         id: format!(

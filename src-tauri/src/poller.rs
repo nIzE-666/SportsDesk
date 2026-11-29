@@ -409,14 +409,11 @@ pub(crate) fn pitch_match(value: &Value) -> Option<FlatMatch> {
             .and_then(|l| l.get("name"))
             .and_then(Value::as_str)
             .map(str::to_owned),
-        league_id: value
-            .get("league")
-            .and_then(|l| l.get("id"))
-            .and_then(|v| {
-                v.as_str()
-                    .map(str::to_owned)
-                    .or_else(|| v.as_i64().map(|n| n.to_string()))
-            }),
+        league_id: value.get("league").and_then(|l| l.get("id")).and_then(|v| {
+            v.as_str()
+                .map(str::to_owned)
+                .or_else(|| v.as_i64().map(|n| n.to_string()))
+        }),
     })
 }
 pub(crate) fn favorite_ids(m: &FlatMatch, cfg: &PollConfig) -> Vec<String> {
@@ -1146,9 +1143,23 @@ fn should_fetch_events(live: bool, score_changed: bool) -> bool {
 struct DailyBatch {
     matches: HashMap<String, FlatMatch>,
     fetched_at: HashMap<String, i64>,
+    latest_fetched_at: Option<i64>,
     ambiguous: HashSet<String>,
     failure: Option<crate::bridge::ApiFailure>,
     fresh_days: usize,
+}
+
+fn resolve_feed_fetched_at(
+    fresh_days: usize,
+    latest_batch_fetched_at: Option<i64>,
+    prev_fetched_at: Option<&str>,
+) -> Option<String> {
+    if fresh_days == 0 {
+        return prev_fetched_at.map(str::to_owned);
+    }
+    latest_batch_fetched_at
+        .map(crate::cache::iso_utc_ms)
+        .or_else(|| prev_fetched_at.map(str::to_owned))
 }
 
 impl DailyBatch {
@@ -1176,6 +1187,12 @@ impl DailyBatch {
             return;
         };
         self.fresh_days += 1;
+        if let Some(timestamp) = fetched_at {
+            self.latest_fetched_at = Some(
+                self.latest_fetched_at
+                    .map_or(timestamp, |prev| prev.max(timestamp)),
+            );
+        }
         for value in list {
             if let Some(m) = pitch_match(value) {
                 if let Some(existing) = self.matches.get(&m.id) {
@@ -1888,6 +1905,11 @@ impl Poller {
                         fetched_ms,
                     ) > 0
                     {
+                        batch.latest_fetched_at = Some(
+                            batch
+                                .latest_fetched_at
+                                .map_or(fetched_ms, |prev| prev.max(fetched_ms)),
+                        );
                         for updated in &matches {
                             batch.matches.insert(updated.id.clone(), updated.clone());
                         }
@@ -1903,8 +1925,9 @@ impl Poller {
         self.remind_selected_fixtures(app, &batch);
         // Retain the last displayed rows when any day is unavailable, but
         // never use those saved rows to detect new match events.
+        let prev_feed = self.live_feed();
         if batch.failure.is_some() {
-            for m in self.live_feed().matches {
+            for m in prev_feed.matches {
                 if !favorite_ids(&m, &cfg).is_empty() {
                     future.entry(m.id.clone()).or_insert(m);
                 }
@@ -1919,7 +1942,11 @@ impl Poller {
         all.sort_by_key(|m| m.time.clone().unwrap_or_default());
         let feed = LiveFeed {
             matches: all,
-            fetched_at: Some(crate::cache::iso_utc_ms(now_ms())),
+            fetched_at: resolve_feed_fetched_at(
+                batch.fresh_days,
+                batch.latest_fetched_at,
+                prev_feed.fetched_at.as_deref(),
+            ),
             stale: batch.failure.is_some(),
             failure: batch.failure.clone(),
         };
@@ -1984,7 +2011,7 @@ impl Poller {
                     kind: "reminder".into(),
                     key,
                     title,
-                    body: match_label(m),
+                    body,
                     ids,
                     team_names: Vec::new(),
                     score_dedup: None,
@@ -3124,7 +3151,8 @@ mod tests {
         assert_eq!(cache.list_events(at + 1).unwrap().len(), 2);
 
         // Neutral score events likewise have distinct event-center IDs.
-        let first_score = watched_event(&score_key("m", 1, 0, 0), "Score", "1:0", "m", None, at + 2);
+        let first_score =
+            watched_event(&score_key("m", 1, 0, 0), "Score", "1:0", "m", None, at + 2);
         let second_score =
             watched_event(&score_key("m", 1, 0, 1), "Score", "1:0", "m", None, at + 3);
         assert!(cache.insert_event(&first_score, at + 2).unwrap());
@@ -3291,5 +3319,23 @@ mod tests {
         assert_eq!(fetched_at.get("m_live"), Some(&123_456));
         assert_eq!(matches[1].status.as_deref(), Some("finished"));
         assert_eq!(matches[1].home_score, Some(Value::from(3)));
+    }
+
+    #[test]
+    fn live_feed_fetched_at_never_fabricates_now_when_stale() {
+        assert_eq!(resolve_feed_fetched_at(0, None, None), None);
+        assert_eq!(
+            resolve_feed_fetched_at(0, Some(999_000), Some("2026-10-27T09:00:00Z")),
+            Some("2026-10-27T09:00:00Z".into())
+        );
+        let fresh_ms = parse_time_ms("2026-10-27T10:30:00Z").unwrap();
+        assert_eq!(
+            resolve_feed_fetched_at(1, Some(fresh_ms), Some("2026-10-27T09:00:00Z")),
+            Some(crate::cache::iso_utc_ms(fresh_ms))
+        );
+        assert_eq!(
+            resolve_feed_fetched_at(1, None, Some("2026-10-27T09:00:00Z")),
+            Some("2026-10-27T09:00:00Z".into())
+        );
     }
 }

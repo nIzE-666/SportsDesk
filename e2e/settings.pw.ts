@@ -375,3 +375,108 @@ test('the live mini window stays compact and uses the kit empty and error states
   ).toBeVisible();
   await error.close();
 });
+
+test('the live mini window keeps rows non-overlapping across widths and uses a compact stale bar', async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+
+  const page = await browser.newPage({ viewport: { width: 330, height: 460 } });
+  await setupVisualFixture(page, 'dark', true);
+  await page.addInitScript(() => {
+    const teams = [
+      { id: 't-wolves', name: 'Wolverhampton Wanderers', leagueId: 'l_4WFCIZ' },
+      { id: 't-nottm', name: 'Nottingham Forest', leagueId: 'l_4WFCIZ' },
+      { id: 't-brighton', name: 'Brighton & Hove Albion', leagueId: 'l_4WFCIZ' },
+    ];
+    localStorage.setItem(
+      'sportsdesk.football.favorites.teams',
+      JSON.stringify({ ids: teams.map((team) => team.id) }),
+    );
+    localStorage.setItem('sportsdesk.football.catalogue', JSON.stringify(teams));
+  });
+  let firstCall = true;
+  await page.route('**/bridge/api?*', async (route) => {
+    const payload = {
+      data: {
+        matches: [
+          {
+            id: 'mini-1',
+            home_team: { id: 't-wolves', name: 'Wolverhampton Wanderers', image_url: null },
+            away_team: { id: 't-nottm', name: 'Nottingham Forest', image_url: null },
+            score_home: 2,
+            score_away: 1,
+            status: 'inprogress',
+            status_text: "67'",
+            time_utc: '2026-10-24T17:00:00Z',
+            league: { name: 'Premier League' },
+          },
+          {
+            id: 'mini-2',
+            home_team: { id: 't-brighton', name: 'Brighton & Hove Albion', image_url: null },
+            away_team: { id: 't-wolves', name: 'Wolverhampton Wanderers', image_url: null },
+            score_home: null,
+            score_away: null,
+            status: 'not_started',
+            status_text: null,
+            time_utc: '2026-10-24T20:00:00Z',
+            league: { name: 'UEFA Champions League' },
+          },
+        ],
+      },
+    };
+    const stale = !firstCall;
+    await route.fulfill({
+      json: {
+        payload,
+        fetchedAt: '2026-10-24T18:00:00Z',
+        stale,
+        failure: stale ? { kind: 'upstream', message: 'Источник временно недоступен.' } : null,
+      },
+    });
+  });
+
+  await page.goto('/#mini');
+  await expect(page.locator('.ui-match-row--compact')).toHaveCount(2);
+  await expect(page.locator('.mini-top')).toHaveAttribute('data-tauri-drag-region', 'deep');
+  await expect(page.getByRole('button', { name: 'Закрыть' })).toHaveAttribute(
+    'data-tauri-drag-region',
+    'false',
+  );
+
+  for (const size of [
+    { width: 330, height: 460 },
+    { width: 492, height: 460 },
+    { width: 240, height: 300 },
+  ]) {
+    await page.setViewportSize(size);
+    const geometry = await page.evaluate(() => {
+      const rows = Array.from(document.querySelectorAll<HTMLElement>('.ui-match-row--compact'));
+      const rects = rows.map((row) => ({
+        top: row.getBoundingClientRect().top,
+        bottom: row.getBoundingClientRect().bottom,
+        overflowY: row.scrollHeight > row.clientHeight + 1,
+      }));
+      return {
+        horizontalOverflow: document.documentElement.scrollWidth > window.innerWidth + 1,
+        overlap: rects.length >= 2 && rects[0]!.bottom > rects[1]!.top + 1,
+        anyRowOverflowY: rects.some((r) => r.overflowY),
+      };
+    });
+    expect(geometry, `MiniWindow geometry at ${size.width}x${size.height}`).toEqual({
+      horizontalOverflow: false,
+      overlap: false,
+      anyRowOverflowY: false,
+    });
+  }
+
+  firstCall = false;
+  await page.setViewportSize({ width: 330, height: 460 });
+  await page.evaluate(() => window.dispatchEvent(new Event('sportsdesk-live-refresh')));
+  await expect(page.locator('.mini-stale-bar')).toBeVisible();
+  await expect(page.locator('.ui-empty--error')).toHaveCount(0);
+  await expect(page.locator('.ui-match-row--compact')).toHaveCount(2);
+  const barBox = await page.locator('.mini-stale-bar').boundingBox();
+  expect(barBox?.height ?? 999).toBeLessThan(90);
+  await page.close();
+});

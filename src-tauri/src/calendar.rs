@@ -163,7 +163,7 @@ pub fn write_ics(path: &str, content: &str) -> Result<(), String> {
     {
         return Err("Файл должен иметь расширение .ics".into());
     }
-    std::fs::write(p, content).map_err(|e| format!("Не удалось записать файл: {e}"))
+    std::fs::write(p, content).map_err(|_| "Не удалось записать файл календаря.".to_string())
 }
 
 #[cfg(test)]

@@ -57,6 +57,8 @@ test(`the bell opens the events drawer, keeps focus inside and closes on Escape`
   const dialog = page.getByRole('dialog', { name: 'События' });
   await expect(dialog).toBeVisible();
   await expect(dialog.getByRole('heading', { name: 'События', exact: true })).toBeVisible();
+  await expect(dialog.locator('.section-heading')).toHaveCount(0);
+  await expect(dialog.locator('.event-center__intro')).toContainText('Обновить');
   await expect(dialog.locator('article')).toHaveCount(2);
   await expect(dialog.getByText('Изменение счёта')).toBeVisible();
   await expect(dialog.getByRole('button', { name: 'Закрыть события' })).toBeFocused();

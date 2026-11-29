@@ -39,7 +39,7 @@ it('is called Live-мини like the button that opens it and says plainly when 
   expect(host.textContent).not.toMatch(/SportsDesk Live|отслеживаем/);
 });
 
-it('keeps showing the matches of favourite clubs and marks saved data', async () => {
+it('keeps showing the matches of favourite clubs with a compact stale bar and drag attributes', async () => {
   vi.mocked(loadLiveFeed).mockResolvedValue({
     matches: [
       {
@@ -59,12 +59,33 @@ it('keeps showing the matches of favourite clubs and marks saved data', async ()
     stale: true,
   });
   await act(async () => root.render(<MiniWindow />));
+  expect(host.querySelector('.mini-top')?.getAttribute('data-tauri-drag-region')).toBe('deep');
+  expect(host.querySelector('[aria-label="Закрыть"]')?.getAttribute('data-tauri-drag-region')).toBe(
+    'false',
+  );
   expect(host.querySelector('.ui-match-row')?.textContent).toContain('Arsenal2 : 1Chelsea');
   expect(host.querySelector('.ui-match-row__time')?.textContent).toBe("67'");
   expect(host.querySelector('.ui-match-row__state')?.textContent).toBe('Идёт');
-  expect(host.querySelector('.mini-error')?.textContent).toContain('Показаны сохранённые данные');
-  expect(host.querySelector('.ui-empty--error')).not.toBeNull();
-  expect(host.querySelector('.ui-empty:not(.ui-empty--error)')).toBeNull();
+  expect(host.querySelector('.mini-stale-bar')?.textContent).toContain(
+    'Показаны сохранённые данные',
+  );
+  expect(host.querySelector('.mini-stale-bar button')?.textContent).toBe('Повторить');
+  expect(host.querySelector('.ui-empty--error')).toBeNull();
+  expect(host.querySelector('.ui-empty')).toBeNull();
+});
+
+it('uses the full error empty state when stale and no rows exist, without fabricating updatedAt', async () => {
+  vi.mocked(loadLiveFeed).mockResolvedValue({
+    matches: [],
+    fetchedAt: null,
+    stale: true,
+  });
+  await act(async () => root.render(<MiniWindow />));
+  expect(host.querySelector('.mini-updated')?.textContent).toBe('');
+  expect(host.querySelector('.mini-stale-bar')).toBeNull();
+  expect(host.querySelector('.ui-empty--error')?.textContent).toContain(
+    'Показаны сохранённые данные',
+  );
 });
 
 it('syncs theme and density from storage and appearance events', async () => {

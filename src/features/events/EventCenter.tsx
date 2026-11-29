@@ -4,11 +4,12 @@ import { isTauriRuntime, rpc } from '../../lib/bridge';
 import { EmptyBlock, ErrorBlock, LoadingBlock } from '../../components/StateViews';
 import { Badge, Button, SegmentedControl } from '../../kit';
 import { formatHumanDateTime } from '../../lib/humanDate';
-import { getUserTimezone } from '../football/storage';
+import { useUserTimezone } from '../football/storage';
 import { CatchUpPanel } from './CatchUpPanel';
 import { spoilerSafeBody, spoilerSafeTitle, useSpoilerSet } from '../spoilers/spoilerStore';
 import { eventFilterChoices, filterEvents, type EventFilter } from './eventFilters';
 import { notifyEventsChanged } from './unreadEvents';
+import './eventCenter.css';
 const FILTER_LABELS: Record<Exclude<EventFilter, 'unread'>, string> = {
   all: 'Все',
   football: 'Футбол',
@@ -27,7 +28,14 @@ export interface SportsEvent {
   season?: string;
   round?: string;
 }
-export function EventCenter({ onOpen }: { onOpen: (event: SportsEvent) => void }) {
+export function EventCenter({
+  onOpen,
+  inDrawer = false,
+}: {
+  onOpen: (event: SportsEvent) => void;
+  inDrawer?: boolean;
+}) {
+  const timezone = useUserTimezone();
   const [events, setEvents] = useState<SportsEvent[]>([]),
     [loading, setLoading] = useState(true),
     [error, setError] = useState(''),
@@ -106,22 +114,34 @@ export function EventCenter({ onOpen }: { onOpen: (event: SportsEvent) => void }
   const choices = eventFilterChoices(events, filter),
     shown = filterEvents(events, filter),
     unread = events.filter((e) => !e.read);
+  const refreshButton = (
+    <Button
+      small
+      variant="quiet"
+      icon={<RefreshCw size={15} aria-hidden="true" />}
+      onClick={() => setTick((n) => n + 1)}
+    >
+      Обновить
+    </Button>
+  );
   return (
     <div className="event-center">
-      <div className="section-heading">
-        <h2 className="screen-title">
-          <Bell size={24} aria-hidden="true" /> Центр событий
-        </h2>
-        <Button
-          small
-          variant="quiet"
-          icon={<RefreshCw size={15} aria-hidden="true" />}
-          onClick={() => setTick((n) => n + 1)}
-        >
-          Обновить
-        </Button>
-      </div>
-      <p className="muted">События за последние 30 дней, пока приложение запущено.</p>
+      {inDrawer ? (
+        <div className="event-center__intro">
+          <p className="muted">События за последние 30 дней, пока приложение запущено.</p>
+          {refreshButton}
+        </div>
+      ) : (
+        <>
+          <div className="section-heading">
+            <h2 className="screen-title">
+              <Bell size={24} aria-hidden="true" /> Центр событий
+            </h2>
+            {refreshButton}
+          </div>
+          <p className="muted">События за последние 30 дней, пока приложение запущено.</p>
+        </>
+      )}
       <CatchUpPanel
         refreshKey={tick}
         onOpen={(e) => {
@@ -191,7 +211,7 @@ export function EventCenter({ onOpen }: { onOpen: (event: SportsEvent) => void }
                 {!e.read ? ' · Новое' : ''}
               </Badge>
               <time dateTime={new Date(e.occurredAt).toISOString()}>
-                {formatHumanDateTime(e.occurredAt, getUserTimezone())}
+                {formatHumanDateTime(e.occurredAt, timezone)}
               </time>
             </div>
             <h2>{spoilerSafeTitle(spoilers, e)}</h2>

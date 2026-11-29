@@ -161,7 +161,10 @@ pub fn finish_event(session: &F1Session, podium: &[PodiumEntry], now: i64) -> Op
         sport: "f1".into(),
         kind: "result".into(),
         title: format!("{}: итоги", session.label),
-        body: format!("{} · победитель: {who}", session.race_name),
+        body: format!(
+            "{} · победитель: {who}",
+            crate::f1_names::grand_prix_title(&session.race_name)
+        ),
         occurred_at: now,
         read: false,
         match_id: None,
@@ -503,6 +506,10 @@ mod tests {
         assert_eq!(ours.id, theirs.id);
         assert_eq!(ours.title, theirs.title);
         assert_eq!(ours.body, theirs.body);
+        assert_eq!(
+            ours.body,
+            "Гран-при Абу-Даби · победитель: Max Verstappen (Red Bull)"
+        );
         assert_eq!(ours.id, "f1|result|2026|21|race");
         assert_eq!(ours.occurred_at, 5);
         assert!(finish_event(&session, &[], 5).is_none());

@@ -26,19 +26,41 @@ fn reveal_at_startup(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+pub fn saved_scheme(app: &AppHandle) -> String {
+    app.path()
+        .app_local_data_dir()
+        .ok()
+        .and_then(|d| std::fs::read_to_string(d.join("appearance.txt")).ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| s == "light" || s == "dark")
+        .unwrap_or_else(|| "dark".into())
+}
+
+pub fn theme_and_bg(scheme: &str) -> (Theme, Color) {
+    if scheme == "light" {
+        (Theme::Light, Color(243, 246, 251, 255))
+    } else {
+        (Theme::Dark, Color(24, 24, 24, 255))
+    }
+}
+
+pub fn apply_to_window(window: &tauri::WebviewWindow, scheme: &str) -> Result<(), String> {
+    let (theme, bg) = theme_and_bg(scheme);
+    window
+        .set_theme(Some(theme))
+        .map_err(|_| "Не удалось применить оформление окна.")?;
+    window
+        .set_background_color(Some(bg))
+        .map_err(|_| "Не удалось применить фон окна.")?;
+    Ok(())
+}
+
 fn apply(app: &AppHandle, scheme: &str) -> Result<(), String> {
-    let light = scheme == "light";
     if let Some(window) = app.get_webview_window("main") {
-        window
-            .set_theme(Some(if light { Theme::Light } else { Theme::Dark }))
-            .map_err(|_| "Не удалось применить оформление окна.")?;
-        window
-            .set_background_color(Some(if light {
-                Color(243, 246, 251, 255)
-            } else {
-                Color(24, 24, 24, 255)
-            }))
-            .map_err(|_| "Не удалось применить фон окна.")?;
+        apply_to_window(&window, scheme)?;
+    }
+    if let Some(mini) = app.get_webview_window("mini") {
+        let _ = apply_to_window(&mini, scheme);
     }
     Ok(())
 }
@@ -54,12 +76,7 @@ pub fn setup(app: &AppHandle) {
         revealed: AtomicBool::new(false),
         mica,
     });
-    let scheme = app
-        .path()
-        .app_local_data_dir()
-        .ok()
-        .and_then(|d| std::fs::read_to_string(d.join("appearance.txt")).ok())
-        .unwrap_or_else(|| "dark".into());
+    let scheme = saved_scheme(app);
     let _ = apply(app, &scheme);
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
