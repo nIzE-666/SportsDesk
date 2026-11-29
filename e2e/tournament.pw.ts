@@ -191,7 +191,7 @@ test('the table, the bracket with real home sides and the player dialog', async 
     /lucide-chevron-right/,
   );
   await expect(
-    dialog.getByRole('button', { name: 'Профиль на сайте источника' }).locator('svg'),
+    dialog.getByRole('button', { name: 'Открыть внешний профиль' }).locator('svg'),
   ).toHaveClass(/lucide-arrow-up-right/);
   await dialog.getByRole('button', { name: 'Закрыть профиль игрока' }).click();
   await expect(dialog).toHaveCount(0);

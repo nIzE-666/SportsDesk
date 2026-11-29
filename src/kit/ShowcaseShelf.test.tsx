@@ -118,4 +118,33 @@ describe('ShowcaseShelf', () => {
     await pressKey(first!, 'ArrowLeft');
     expect(document.activeElement).toBe(first);
   });
+
+  it('keeps scrollLeft at 0 when cards prepend or reorder before user interaction', async () => {
+    const initial = [
+      <button type="button" key="b">
+        Вторая
+      </button>,
+      <button type="button" key="c">
+        Третья
+      </button>,
+    ];
+    await app.render(
+      <ShowcaseShelf title="Главное впереди" emptyText="Пусто">
+        {initial}
+      </ShowcaseShelf>,
+    );
+    const row = app.host.querySelector<HTMLElement>('.ui-showcase-shelf__row')!;
+    row.scrollLeft = 329;
+    await app.render(
+      <ShowcaseShelf title="Главное впереди" emptyText="Пусто">
+        {[
+          <button type="button" key="a">
+            Первая
+          </button>,
+          ...initial,
+        ]}
+      </ShowcaseShelf>,
+    );
+    expect(row.scrollLeft).toBe(0);
+  });
 });

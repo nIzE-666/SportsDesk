@@ -336,8 +336,12 @@ it('groups the season by month and opens a match through «Разбор»', asyn
     '.club-matches button[aria-label="Разбор матча: Arsenal — Chelsea"]',
   )!;
   await act(async () => analysis.click());
-  expect(viewState.read('match.old-win.tab', '')).toBe('');
+  expect(viewState.read('match.old-win.tab', '')).toBe('stats');
   expect(onOpenMatch).toHaveBeenCalledWith('old-win');
+
+  viewState.write('match.old-win.tab', 'lineups');
+  await act(async () => analysis.click());
+  expect(viewState.read('match.old-win.tab', '')).toBe('lineups');
 });
 
 it('groups the squad by position and expands a long list', async () => {

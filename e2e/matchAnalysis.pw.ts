@@ -249,8 +249,12 @@ test('unavailable analytics preserve the score and other match tabs', async ({ p
   await setup(page, 'dark', true);
   await page.goto('/');
   await openMatch(page);
-  await expect(page.locator('.match-analysis')).toContainText('Источник не опубликовал удары');
-  await expect(page.locator('.match-analysis')).toContainText('Источник не опубликовал давление');
+  await expect(page.locator('.match-analysis')).toContainText(
+    'Данных об ударах для этого матча нет.',
+  );
+  await expect(page.locator('.match-analysis')).toContainText(
+    'Данных о давлении для этого матча нет.',
+  );
   await expect(page.locator('.md-score')).toContainText('2 : 1');
   await page.getByRole('tab', { name: 'Обзор', exact: true }).click();
   await expect(page.locator('.md-events')).toContainText('Лента событий пуста.');

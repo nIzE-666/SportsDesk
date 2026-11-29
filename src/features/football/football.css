@@ -234,8 +234,7 @@
   white-space: nowrap;
 }
 
-/* Club names are never cut: a long one wraps inside the kit row. */
-.team-schedule-row,
+/* Club names are never cut: a long one wraps inside the kit row while the badge stays beside it. */
 .team-schedule-row .ui-match-row__team-name {
   white-space: normal;
   overflow: visible;
@@ -243,8 +242,9 @@
   text-overflow: clip;
 }
 
-.team-schedule-row .ui-match-row__team {
-  flex-wrap: wrap;
+.matches-view .match-list__fixture .ui-match-row,
+.club-matches .ui-match-row {
+  --match-row-actions: calc(var(--space-48) * 2);
 }
 
 /* Flat live feed */
@@ -271,11 +271,23 @@
 .matches-toolbar {
   flex-direction: row;
   flex-wrap: wrap;
-  align-items: flex-end;
+  align-items: flex-start;
   gap: var(--space-16);
   width: 100%;
   max-width: 100%;
   padding: var(--space-12) var(--space-16);
+}
+
+.matches-toolbar--live {
+  width: auto;
+  align-self: flex-start;
+  padding: var(--space-8) var(--space-12);
+}
+
+.matches-toolbar--live .matches-toolbar__filter {
+  flex-direction: row;
+  align-items: center;
+  gap: var(--space-12);
 }
 
 .matches-toolbar__filter,
@@ -289,7 +301,7 @@
   display: flex;
   flex: 1;
   flex-wrap: wrap;
-  align-items: flex-end;
+  align-items: flex-start;
   gap: var(--space-12);
 }
 

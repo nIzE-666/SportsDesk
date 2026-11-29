@@ -572,3 +572,37 @@ it('migrates every old match tab to the four new ones on read', () => {
   expect(migrateMatchTab('unknown')).toBeUndefined();
   expect(migrateMatchTab(null)).toBeUndefined();
 });
+
+it('normalizes already-saved football-match locations in rememberedLocation', () => {
+  const fromLocation = rememberedLocation(
+    'football',
+    {
+      location: {
+        section: 'football',
+        route: { kind: 'football-match', matchId: 'm-1', competitionId: LEAGUES[1].id },
+        sport: 'football',
+        leagueId: LEAGUES[1].id,
+        cupId: DEFAULT_CUP_ID,
+      },
+    },
+    { leagueId: DEFAULT_LEAGUE_ID },
+  );
+  expect(fromLocation.route).toEqual({
+    kind: 'football',
+    competitionId: LEAGUES[1].id,
+    tab: defaultFootballTab(LEAGUES[1].id),
+  });
+
+  const fromRoute = rememberedLocation(
+    'football',
+    {
+      route: { kind: 'football-match', matchId: 'm-2', competitionId: CHAMPIONS_LEAGUE_ID },
+    },
+    { leagueId: DEFAULT_LEAGUE_ID },
+  );
+  expect(fromRoute.route).toEqual({
+    kind: 'football',
+    competitionId: CHAMPIONS_LEAGUE_ID,
+    tab: defaultFootballTab(CHAMPIONS_LEAGUE_ID),
+  });
+});

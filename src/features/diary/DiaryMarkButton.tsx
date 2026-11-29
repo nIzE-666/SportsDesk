@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Button } from '../../kit';
 import { formatHumanDate } from '../../lib/humanDate';
 import { useModules } from '../../lib/modules';
-import { getUserTimezone } from '../football/storage';
+import { useUserTimezone } from '../football/storage';
 import { useResultHidden, f1SpoilerId } from '../spoilers/spoilerStore';
 import {
   diaryEventKey,
@@ -23,19 +23,27 @@ export function diarySpoiler(event: DiaryEvent) {
       : { kind: 'f1' as const, id: f1SpoilerId(ref.season, ref.round) }
     : null;
 }
-export function DiaryMarkButton(props: { event: DiaryEvent; label?: string }) {
+export function DiaryMarkButton(props: {
+  event: DiaryEvent;
+  label?: string;
+  /** Событие ещё не началось — предварительное скрытие не блокирует дневник. */
+  bypassSpoiler?: boolean;
+}) {
   return <DiaryMarkState key={diaryEventKey(props.event) ?? props.event.title} {...props} />;
 }
 function DiaryMarkState({
   event,
   label = 'Отметить просмотр',
+  bypassSpoiler = false,
 }: {
   event: DiaryEvent;
   label?: string;
+  bypassSpoiler?: boolean;
 }) {
+  const timezone = useUserTimezone();
   const { store, writable, error } = useDiary();
   const target = diarySpoiler(event),
-    hidden = useResultHidden(target?.kind ?? 'football', target?.id);
+    hidden = useResultHidden(target?.kind ?? 'football', target?.id) && !bypassSpoiler;
   const diaryOn = useModules().diary;
   const existing = store.entries.find((e) => e.id === diaryEventKey(event));
   const [editing, setEditing] = useState<DiaryEntry | null>(null),
@@ -50,8 +58,7 @@ function DiaryMarkState({
           onClick={() => {
             setMessage('');
             setEditing(
-              existing ??
-                newDiaryEntry(event, todayInTimezone(getUserTimezone()), crypto.randomUUID()),
+              existing ?? newDiaryEntry(event, todayInTimezone(timezone), crypto.randomUUID()),
             );
           }}
         >
@@ -59,7 +66,7 @@ function DiaryMarkState({
         </Button>
         {existing && !hidden && (
           <span className="muted small">
-            Просмотрено · {formatHumanDate(existing.watchedOn, getUserTimezone())}
+            Просмотрено · {formatHumanDate(existing.watchedOn, timezone)}
           </span>
         )}
         {hidden && (

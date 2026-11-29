@@ -21,6 +21,7 @@ import { migrateClubTab, type ClubTab } from '../../lib/navigation';
 import { countRu, MATCHES, pluralRu } from '../../lib/plural';
 import { useNow } from '../../lib/useNow';
 import { useViewState } from '../../lib/useViewState';
+import { viewState } from '../../lib/viewState';
 import { spoilerKey, useResultHidden, useSpoilerSet } from '../spoilers/spoilerStore';
 import { buildLeagueTable, clubSnapshot } from '../today/todayModel';
 import { ClubPlayers } from './ClubPlayers';
@@ -33,6 +34,7 @@ import {
   pointsProgression,
   type HistoryMatch,
 } from './history';
+import { minuteLabel } from './liveFeed';
 import { MatchList, matchDayKey } from './MatchList';
 import { normalizeName, useUserTimezone } from './storage';
 import type { MatchSummary } from './types';
@@ -600,8 +602,9 @@ function ClubSnapshot({
         away={{ name: match.away_team.name, imageUrl: match.away_team.image_url }}
         time={formatFixtureTime(match, timezone)}
         status={rowStatus(match)}
+        minute={state === 'live' ? minuteLabel(match.status_text ?? null) : null}
         score={
-          state === 'finished'
+          state === 'finished' || state === 'live'
             ? { home: match.score_home ?? null, away: match.score_away ?? null }
             : null
         }
@@ -780,11 +783,7 @@ function PointsPanel({
           tone="error"
           title="Ход очков недоступен"
           message={current.error}
-          action={
-            <Button variant="quiet" onClick={() => setAttempt((value) => value + 1)}>
-              Повторить
-            </Button>
-          }
+          action={<Button onClick={() => setAttempt((value) => value + 1)}>Повторить</Button>}
         />
       </Panel>
     );
@@ -922,8 +921,9 @@ function ClubMatchRow({
       }}
       time={formatFixtureTime(match, timezone)}
       status={rowStatus(match)}
+      minute={state === 'live' ? minuteLabel(match.status_text ?? null) : null}
       score={
-        state === 'finished'
+        state === 'finished' || state === 'live'
           ? { home: match.score_home ?? null, away: match.score_away ?? null }
           : null
       }
@@ -932,7 +932,13 @@ function ClubMatchRow({
         <Button
           variant="quiet"
           small
-          onClick={() => onOpenMatch(match.id)}
+          onClick={() => {
+            const tabKey = `match.${match.id}.tab`;
+            if (state === 'finished' && viewState.read<string | null>(tabKey, null) === null) {
+              viewState.write(tabKey, 'stats');
+            }
+            onOpenMatch(match.id);
+          }}
           aria-label={state === 'scheduled' ? `Открыть матч: ${label}` : `Разбор матча: ${label}`}
         >
           {state === 'scheduled' ? 'Открыть' : 'Разбор'}
@@ -1079,11 +1085,7 @@ function HeadToHeadTab({
           tone="error"
           title="Личные встречи недоступны"
           message={current.error}
-          action={
-            <Button variant="quiet" onClick={() => setAttempt((value) => value + 1)}>
-              Повторить
-            </Button>
-          }
+          action={<Button onClick={() => setAttempt((value) => value + 1)}>Повторить</Button>}
         />
       )}
 
@@ -1146,6 +1148,7 @@ function H2HRow({
   return (
     <MatchRow
       size="compact"
+      className="team-schedule-row club-match-row--wide"
       home={{ name: match.homeName, action: isHome ? outcomeBadge : undefined }}
       away={{ name: match.awayName, action: !isHome ? outcomeBadge : undefined }}
       time={formatHumanDate(match.date, timezone)}

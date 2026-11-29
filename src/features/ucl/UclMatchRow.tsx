@@ -2,7 +2,7 @@ import { MatchRow, type MatchRowSize, type MatchRowStatus } from '../../kit';
 import { classifyMatchStatus } from '../../lib/sportsIdentity';
 import { formatHumanDateTime } from '../../lib/humanDate';
 import { useResultHidden } from '../spoilers/spoilerStore';
-import { getUserTimezone } from '../football/storage';
+import { useUserTimezone } from '../football/storage';
 import type { MatchSummary } from '../football/types';
 import type { ReactNode } from 'react';
 
@@ -36,9 +36,10 @@ export function UclMatchRow({
   competition?: ReactNode;
 }) {
   const hidden = useResultHidden('football', match.id);
+  const timezone = useUserTimezone();
   const when =
     time === undefined
-      ? formatHumanDateTime(match.time_utc ?? match.date, getUserTimezone())
+      ? formatHumanDateTime(match.time_utc ?? match.date, timezone)
       : (time ?? undefined);
   return (
     <MatchRow

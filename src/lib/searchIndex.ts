@@ -179,7 +179,7 @@ function sectionItem(
 /** Sections, «Моё» tabs and F1 tabs: everything that is a fixed screen. */
 export const searchSections: SearchItem[] = [
   sectionItem('home', 'Главное', 'Обзор недели', 'витрина неделя'),
-  sectionItem('today', 'Сегодня', 'Главная', 'матчи дня сейчас'),
+  sectionItem('today', 'Сегодня', 'Расписание и события дня', 'главная матчи дня сейчас'),
   sectionItem('football', 'Футбол', 'Матчи, таблицы и клубы', 'турниры лиги'),
   sectionItem('f1', 'Формула 1', 'Гонки и зачёты', 'f1 паддок'),
   sectionItem('watch', 'Смотреть', 'Онлайн-просмотр', 'каналы трансляции'),

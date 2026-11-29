@@ -154,7 +154,7 @@ export function opponentName(match: MatchSummary | null, teamId: string): string
   return '';
 }
 
-/** Human constructor names for the favourite teams. Unknown ids stay visible as-is. */
+/** Human constructor names for the favourite teams. Unknown ids are humanized cleanly. */
 const F1_TEAM_NAMES: Readonly<Record<string, string>> = {
   mercedes: 'Mercedes',
   red_bull: 'Red Bull',
@@ -163,14 +163,25 @@ const F1_TEAM_NAMES: Readonly<Record<string, string>> = {
   aston_martin: 'Aston Martin',
   alpine: 'Alpine',
   williams: 'Williams',
-  rb: 'RB',
+  rb: 'Racing Bulls',
+  racing_bulls: 'Racing Bulls',
+  alphatauri: 'Racing Bulls',
   sauber: 'Sauber',
   kick_sauber: 'Kick Sauber',
+  stake: 'Kick Sauber',
   audi: 'Audi',
   haas: 'Haas',
   cadillac: 'Cadillac',
 };
 
 export function f1TeamName(id: string): string {
-  return F1_TEAM_NAMES[id] ?? id;
+  const key = id.trim().toLowerCase();
+  if (!key) return 'Команда';
+  const known = F1_TEAM_NAMES[key];
+  if (known) return known;
+  const words = key
+    .split(/[_-]+/)
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1));
+  return words.length ? words.join(' ') : id;
 }

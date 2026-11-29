@@ -39,13 +39,7 @@ export function ErrorBlock({
       icon={<AlertTriangle size={20} />}
       title={title}
       message={message}
-      action={
-        onRetry ? (
-          <Button variant="quiet" onClick={onRetry}>
-            Повторить
-          </Button>
-        ) : undefined
-      }
+      action={onRetry ? <Button onClick={onRetry}>Повторить</Button> : undefined}
     />
   );
 }

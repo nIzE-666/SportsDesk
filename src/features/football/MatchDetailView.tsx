@@ -9,10 +9,12 @@ import { Badge, Button, EmptyState, IconButton, Panel, PanelHeader, Tabs } from 
 import { api, isTauriRuntime, rpc } from '../../lib/bridge';
 import { useModules } from '../../lib/modules';
 import { migrateMatchTab, type MatchTab } from '../../lib/navigation';
+import { LEAGUES } from '../../lib/navigationMetadata';
 import { useViewState } from '../../lib/useViewState';
 import { useNow } from '../../lib/useNow';
 import { retainResource } from '../../lib/resourceHealth';
 import { WatchEventButton } from '../../lib/watchIntent';
+import { CUP_COMPETITIONS } from '../ucl/cupMetadata';
 import { MatchPlayersComparison, PlayersTab } from './MatchPlayers';
 import './matchStats.css';
 import './matchDetail.css';
@@ -24,9 +26,11 @@ import { DiaryMarkButton } from '../diary/DiaryMarkButton';
 import { footballDiaryEvent } from '../diary/diaryModel';
 import { HiddenScore, SpoilerGate } from '../spoilers/SpoilerGate';
 import { SpoilerToggle } from '../spoilers/SpoilerToggle';
+import { useResultHidden } from '../spoilers/spoilerStore';
 import { PredictionPanel } from '../games/PredictionPanel';
 import '../spoilers/spoilers.css';
 import { formatHumanDateTime } from '../../lib/humanDate';
+import { minuteLabel } from './liveFeed';
 import {
   fetchLiveMatchSnapshot,
   isMatchPotentiallyLive,
@@ -35,7 +39,7 @@ import {
   type LiveMatchSnapshot,
   type ResolvedLiveMatchRef,
 } from './liveMatchDetail';
-import { formatUpdatedAt, getUserTimezone } from './storage';
+import { formatUpdatedAt, useUserTimezone } from './storage';
 import type {
   EventsPayload,
   LineupsPayload,
@@ -108,7 +112,8 @@ export function MatchDetailView({
   onBack?: () => void;
 }) {
   const modules = useModules();
-  const timezone = getUserTimezone();
+  const timezone = useUserTimezone();
+  const resultHidden = useResultHidden('football', matchId);
   const [storedTab, setStoredTab] = useViewState<unknown>(
     `match.${matchId}.tab`,
     'overview',
@@ -488,16 +493,19 @@ export function MatchDetailView({
           tone="error"
           title="Матч недоступен"
           message={error ?? 'Пустой ответ'}
-          action={
-            <Button variant="quiet" onClick={() => setRetry((value) => value + 1)}>
-              Повторить
-            </Button>
-          }
+          action={<Button onClick={() => setRetry((value) => value + 1)}>Повторить</Button>}
         />
       </div>
     );
   }
 
+  const matchState = classifyMatchStatus(detail.status, detail.status_text);
+  const isUpcoming = matchState === 'scheduled';
+  const scoreMasked = resultHidden && !isUpcoming;
+  const liveMinute =
+    matchState === 'live'
+      ? (minuteLabel(useLiveOverlay ? liveSnap?.minute : null) ?? minuteLabel(detail.status_text))
+      : null;
   const tabs: Array<{ id: MatchTab; label: string }> = [
     { id: 'overview', label: 'Обзор' },
     { id: 'lineups', label: 'Составы' },
@@ -544,24 +552,21 @@ export function MatchDetailView({
           </div>
           <div className="md-center">
             <strong className="md-score">
-              <HiddenScore kind="football" id={detail.id}>
-                {detail.score_home ?? '—'} : {detail.score_away ?? '—'}
-              </HiddenScore>
-            </strong>
-            <Badge>
-              {useLiveOverlay && liveSnap?.minute
-                ? liveSnap.minute === 'HT'
-                  ? 'Перерыв'
-                  : liveSnap.minute
-                : matchStatusLabel(detail.status)}
-            </Badge>
-            {classifyMatchStatus(detail.status) === 'live' &&
-              (isTauriRuntime() || useLiveOverlay) && (
-                <Badge variant="live">
-                  <Radio size={10} className="watch-spin-slow" /> следим{' '}
-                  {liveAt ? `· обновлено ${formatUpdatedAt(liveAt, timezone)}` : '· автообновление'}
-                </Badge>
+              {isUpcoming ? (
+                `${detail.score_home ?? '—'} : ${detail.score_away ?? '—'}`
+              ) : (
+                <HiddenScore kind="football" id={detail.id}>
+                  {detail.score_home ?? '—'} : {detail.score_away ?? '—'}
+                </HiddenScore>
               )}
+            </strong>
+            <Badge>{liveMinute ?? matchStatusLabel(detail.status, detail.status_text)}</Badge>
+            {matchState === 'live' && (isTauriRuntime() || useLiveOverlay) && (
+              <Badge variant="live">
+                <Radio size={10} className="watch-spin-slow" /> следим{' '}
+                {liveAt ? `· обновлено ${formatUpdatedAt(liveAt, timezone)}` : '· автообновление'}
+              </Badge>
+            )}
           </div>
           <div className="md-side away">
             <span className="md-team-name" title={detail.away_team.name}>
@@ -584,25 +589,28 @@ export function MatchDetailView({
               title: `${detail.home_team.name} — ${detail.away_team.name}`,
             }}
           />
-          <DiaryMarkButton event={footballDiaryEvent(detail)} label="Просмотрено" />
-          <PredictionPanel key={detail.id} detail={detail} compact />
-          <SpoilerToggle
-            kind="football"
-            id={detail.id}
-            label={`${detail.home_team.name} — ${detail.away_team.name}`}
-            eventTime={detail.time_utc ?? detail.date}
-            compact
+          <DiaryMarkButton
+            event={footballDiaryEvent(detail)}
+            label="Просмотрено"
+            bypassSpoiler={isUpcoming}
           />
+          <PredictionPanel key={detail.id} detail={detail} compact />
+          {!scoreMasked && (
+            <SpoilerToggle
+              kind="football"
+              id={detail.id}
+              label={`${detail.home_team.name} — ${detail.away_team.name}`}
+              eventTime={detail.time_utc ?? detail.date}
+              scheduled={isUpcoming}
+              compact
+            />
+          )}
         </div>
       </Panel>
 
       <Tabs ariaLabel="Разделы матча" active={activeTab} onChange={changeTab} items={tabs} />
 
-      <SpoilerGate
-        kind="football"
-        id={detail.id}
-        bypass={classifyMatchStatus(detail.status) === 'scheduled'}
-      >
+      <SpoilerGate kind="football" id={detail.id} bypass={isUpcoming}>
         <SectionBoundary resetKey={`${matchId}.${activeTab}.${boardOpen}`} name="Вкладка матча">
           {tabLoading ? (
             <LoadingBlock
@@ -706,11 +714,20 @@ export function MatchDetailView({
   );
 }
 
+function canonicalLeagueName(league?: MatchDetail['league']): string | undefined {
+  if (!league) return undefined;
+  return (
+    LEAGUES.find((item) => item.id === league.id)?.label ??
+    CUP_COMPETITIONS.find((item) => item.id === league.id)?.title ??
+    league.name
+  );
+}
+
 /** Одна строка: турнир · тур · дата и время · стадион · арбитр; только известное. */
 function MatchMeta({ detail, timezone }: { detail: MatchDetail; timezone: string }) {
   const date = formatHumanDateTime(detail.time_utc ?? detail.date, timezone);
   const parts = [
-    detail.league?.name,
+    canonicalLeagueName(detail.league),
     detail.round_name ? roundLabel(detail.round_name) : null,
     date && date !== '—' ? date : null,
     detail.stadium,
@@ -740,8 +757,8 @@ function roundLabel(value: string) {
 }
 
 function formatEventMinute(ev: MatchEvent): string {
-  const base = ev.minute != null ? String(ev.minute) : '—';
-  return ev.minute_added ? `${base}+${ev.minute_added}′` : `${base}′`;
+  if (ev.minute == null || !Number.isFinite(ev.minute)) return '—';
+  return ev.minute_added ? `${ev.minute}+${ev.minute_added}′` : `${ev.minute}′`;
 }
 
 function cardLabel(eventType: string): string {
@@ -779,7 +796,7 @@ function Overview({
   const allGroups: StatGroup[] = allPeriod?.groups ?? [];
 
   const summaryLines: string[] = [];
-  if (classifyMatchStatus(detail.status) === 'finished') {
+  if (classifyMatchStatus(detail.status, detail.status_text) === 'finished') {
     summaryLines.push(
       `${detail.home_team.name} — ${detail.away_team.name}, счёт ${detail.score_home ?? '—'}:${detail.score_away ?? '—'}.`,
     );
@@ -817,7 +834,7 @@ function Overview({
     }
   } else {
     summaryLines.push(
-      `Начало ${formatHumanDateTime(detail.time_utc ?? detail.date, timezone)} · ${matchStatusLabel(detail.status)}.`,
+      `Начало ${formatHumanDateTime(detail.time_utc ?? detail.date, timezone)} · ${matchStatusLabel(detail.status, detail.status_text)}.`,
     );
   }
 
@@ -881,7 +898,9 @@ function Overview({
           <ul className="event-list">
             {commentary.map((item, i) => (
               <li key={i} className="event-row">
-                <span className="event-min">{item.minute || '—'}</span>
+                <span className="event-min">
+                  {minuteLabel(item.minute) ?? (item.minute || '—')}
+                </span>
                 <span className="event-player">{item.text}</span>
               </li>
             ))}
@@ -895,10 +914,7 @@ function Overview({
 function EventRow({ ev, detail }: { ev: MatchEvent; detail: MatchDetail }) {
   return (
     <li className={`event-row ${ev.event_type}`}>
-      <span className="event-min">
-        {ev.minute}
-        {ev.minute_added ? `+${ev.minute_added}` : ''}′
-      </span>
+      <span className="event-min">{formatEventMinute(ev)}</span>
       <span className="event-type">{labelEvent(ev.event_type)}</span>
       <span className="event-team">
         {ev.team_id === detail.home_team.id

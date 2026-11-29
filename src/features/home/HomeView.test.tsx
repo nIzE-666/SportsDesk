@@ -63,7 +63,7 @@ afterEach(async () => {
 it('uses the app planner, tracks selected reminders and opens the actual event', async () => {
   await mount();
   const live = host.querySelector('.home-live-row');
-  expect(live?.textContent).toContain("85'");
+  expect(live?.textContent).toContain('85′');
   expect(live?.textContent).toContain('2 : 2');
   const title = /Аякс — Интер/;
   await act(async () => button(/Буду смотреть, Аякс — Интер/).click());

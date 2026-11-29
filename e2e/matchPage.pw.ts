@@ -428,3 +428,189 @@ test('the page height at 1440 × 900', async ({ page }) => {
   expect(heights['Обзор']).toBeLessThanOrEqual(1800);
   expect(heights['Статистика']).toBeLessThanOrEqual(1800);
 });
+
+test('11v11 4-2-3-1 lineups have zero player overlaps at 900, 1024 and 1440 px', async ({
+  page,
+}) => {
+  const errors = await setup(page, 'dark');
+  const makeEleven = (prefix: string) => [
+    {
+      player_id: `${prefix}1`,
+      name: `${prefix} Keeper`,
+      shirt_number: '1',
+      pitch_x: 0.08,
+      pitch_y: 0.5,
+    },
+    {
+      player_id: `${prefix}2`,
+      name: `${prefix} RightBack`,
+      shirt_number: '2',
+      pitch_x: 0.25,
+      pitch_y: 0.1,
+    },
+    {
+      player_id: `${prefix}3`,
+      name: `${prefix} CenterBackL`,
+      shirt_number: '4',
+      pitch_x: 0.25,
+      pitch_y: 0.36,
+    },
+    {
+      player_id: `${prefix}4`,
+      name: `${prefix} CenterBackR`,
+      shirt_number: '5',
+      pitch_x: 0.25,
+      pitch_y: 0.64,
+    },
+    {
+      player_id: `${prefix}5`,
+      name: `${prefix} LeftBack`,
+      shirt_number: '3',
+      pitch_x: 0.25,
+      pitch_y: 0.9,
+    },
+    {
+      player_id: `${prefix}6`,
+      name: `${prefix} PivotL`,
+      shirt_number: '6',
+      pitch_x: 0.46,
+      pitch_y: 0.35,
+    },
+    {
+      player_id: `${prefix}7`,
+      name: `${prefix} PivotR`,
+      shirt_number: '8',
+      pitch_x: 0.46,
+      pitch_y: 0.65,
+    },
+    {
+      player_id: `${prefix}8`,
+      name: `${prefix} WingL`,
+      shirt_number: '7',
+      pitch_x: 0.68,
+      pitch_y: 0.14,
+    },
+    {
+      player_id: `${prefix}9`,
+      name: `${prefix} Playmaker`,
+      shirt_number: '10',
+      pitch_x: 0.68,
+      pitch_y: 0.5,
+    },
+    {
+      player_id: `${prefix}10`,
+      name: `${prefix} WingR`,
+      shirt_number: '11',
+      pitch_x: 0.68,
+      pitch_y: 0.86,
+    },
+    {
+      player_id: `${prefix}11`,
+      name: `${prefix} Striker`,
+      shirt_number: '9',
+      pitch_x: 0.88,
+      pitch_y: 0.5,
+    },
+  ];
+  await page.route(
+    (url) => url.pathname === '/bridge/api',
+    async (route) => {
+      const url = new URL(route.request().url());
+      if (url.searchParams.get('path') !== 'matches/test-match/lineups') return route.fallback();
+      return route.fulfill({
+        json: {
+          payload: {
+            data: {
+              match_id: 'test-match',
+              home_team: home,
+              away_team: away,
+              home: {
+                formation: '4-2-3-1',
+                confirmed: true,
+                starters: makeEleven('Home'),
+                subs: [],
+              },
+              away: {
+                formation: '4-2-3-1',
+                confirmed: true,
+                starters: makeEleven('Away'),
+                subs: [],
+              },
+            },
+          },
+          source: 'pitch',
+          stale: false,
+          fetchedAt: '2026-10-22T00:00:00Z',
+        },
+      });
+    },
+  );
+  await page.goto('/');
+  await openMatch(page);
+  await matchTabs(page).filter({ hasText: 'Составы' }).click();
+  await expect(page.locator('.lineup-pitch .pitch-player')).toHaveCount(22);
+
+  for (const width of [900, 1024, 1440] as const) {
+    await page.setViewportSize({ width, height: 800 });
+    const overlaps = await page.evaluate(() => {
+      const players = Array.from(
+        document.querySelectorAll<HTMLElement>('.lineup-pitch .pitch-player'),
+      );
+      const boxes = players.map((el) => ({
+        label: el.getAttribute('aria-label') ?? '',
+        rect: el.getBoundingClientRect(),
+      }));
+      const hits: string[] = [];
+      for (let i = 0; i < boxes.length; i += 1) {
+        for (let j = i + 1; j < boxes.length; j += 1) {
+          const a = boxes[i]!.rect;
+          const b = boxes[j]!.rect;
+          if (
+            a.left < b.right - 1 &&
+            a.right > b.left + 1 &&
+            a.top < b.bottom - 1 &&
+            a.bottom > b.top + 1
+          ) {
+            hits.push(`${boxes[i]!.label} <-> ${boxes[j]!.label}`);
+          }
+        }
+      }
+      const badgeHits: string[] = [];
+      for (const el of players) {
+        const avatar = el.querySelector('.person-avatar')?.getBoundingClientRect();
+        const badge = el.querySelector('.pitch-player-portrait > small')?.getBoundingClientRect();
+        if (avatar && badge && badge.right > avatar.left + 1) {
+          badgeHits.push(el.getAttribute('aria-label') ?? '');
+        }
+      }
+      return { hits, badgeHits };
+    });
+    expect(overlaps.hits, `player overlaps at ${width}px`).toEqual([]);
+    expect(overlaps.badgeHits, `shirt badge overlaps avatar at ${width}px`).toEqual([]);
+  }
+  expect(errors).toEqual([]);
+});
+
+test('pre-hiding a scheduled match keeps dashes, cancel control and diary access', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1100, height: 720 });
+  const errors = await setup(page, 'dark');
+  await page.goto('/');
+  await openMatch(page, 'next-match');
+  await expect(page.locator('.md-score')).toHaveText('— : —');
+  await page.locator('.md-actions').getByRole('button', { name: 'Без спойлеров' }).click();
+  await expect(page.locator('.md-score')).toHaveText('— : —');
+  await expect(page.locator('.md-actions')).not.toContainText('Показать результат');
+  await expect(
+    page.locator('.md-actions').getByRole('button', { name: 'Отменить скрытие' }),
+  ).toBeVisible();
+  await expect(
+    page.locator('.md-actions').getByRole('button', { name: 'Просмотрено' }),
+  ).toBeEnabled();
+  await page.locator('.md-actions').getByRole('button', { name: 'Отменить скрытие' }).click();
+  await expect(
+    page.locator('.md-actions').getByRole('button', { name: 'Без спойлеров' }),
+  ).toBeVisible();
+  expect(errors).toEqual([]);
+});

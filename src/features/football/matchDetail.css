@@ -148,9 +148,14 @@
 
 .match-detail .md-goals .timeline li {
   display: grid;
-  grid-template-columns: 44px minmax(90px, 140px) minmax(0, 1fr) auto;
+  grid-template-columns: 52px minmax(110px, 180px) minmax(0, 1fr) auto;
   align-items: center;
   gap: var(--space-8) var(--space-12);
+}
+
+.match-detail .md-goals .timeline .t-team {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .match-detail .md-goals .timeline li:last-child {

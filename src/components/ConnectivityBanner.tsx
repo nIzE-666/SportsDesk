@@ -1,7 +1,7 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { CloudOff, History, RefreshCw } from 'lucide-react';
 import { Button } from '../kit';
-import { formatUpdatedAt, getUserTimezone } from '../features/football/storage';
+import { formatUpdatedAt, useUserTimezone } from '../features/football/storage';
 import {
   getHealthSnapshot,
   subscribeHealth,
@@ -11,6 +11,7 @@ import {
 
 export function ConnectivityBanner({ sources }: { sources?: readonly string[] }) {
   const health = useSyncExternalStore(subscribeHealth, getHealthSnapshot);
+  const timezone = useUserTimezone();
   const [online, setOnline] = useState(() => navigator.onLine !== false);
   const scope = JSON.stringify(sources ?? null);
   useEffect(() => {
@@ -38,7 +39,7 @@ export function ConnectivityBanner({ sources }: { sources?: readonly string[] })
         {online ? 'Часть источников недоступна.' : 'Нет сети.'}{' '}
         {saved ? 'Показаны сохранённые данные.' : 'Часть данных пока не загружена.'}
       </span>
-      {saved && <small>Сохранено {formatUpdatedAt(saved, getUserTimezone())}</small>}
+      {saved && <small>Сохранено {formatUpdatedAt(saved, timezone)}</small>}
       <Button
         small
         icon={<RefreshCw size={13} className={health.retrying ? 'spin' : ''} />}

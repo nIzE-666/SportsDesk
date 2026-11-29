@@ -356,7 +356,7 @@ export function sectionOfRoute(route: ShellRoute): Section | undefined {
 
 /** The legacy sport of a route, kept for the saved `sportsdesk.sport` key. */
 export function sportOfRoute(route: ShellRoute): Sport | undefined {
-  if (route.kind === 'football') {
+  if (route.kind === 'football' || route.kind === 'football-match') {
     const kind = competitionKind(route.competitionId);
     return kind === 'league'
       ? 'football'
@@ -364,9 +364,10 @@ export function sportOfRoute(route: ShellRoute): Sport | undefined {
         ? 'ucl'
         : kind === 'cup'
           ? 'cup'
-          : undefined;
+          : route.kind === 'football-match'
+            ? 'football'
+            : undefined;
   }
-  if (route.kind === 'football-match') return 'football';
   if (route.kind === 'f1') return 'f1';
   return undefined;
 }
@@ -612,6 +613,21 @@ export function migrateLocation(value: unknown, context: LegacyContext = {}): Lo
   };
 }
 
+function normalizeRememberedLocation(location: Location): Location {
+  if (location.route.kind !== 'football-match') return location;
+  const competitionId = location.route.competitionId;
+  const route: ShellRoute = {
+    kind: 'football',
+    competitionId,
+    tab: defaultFootballTab(competitionId),
+  };
+  return {
+    ...location,
+    route,
+    sport: sportOfRoute(route) ?? location.sport,
+  };
+}
+
 /**
  * Restores the remembered place of a section. Old `navigation2.*` keys are
  * migrated on read, so a restored 1.7.0/1.8.0 backup keeps opening the same
@@ -625,14 +641,14 @@ export function rememberedLocation(
   fallback?: ShellRoute,
 ): Location {
   const fromLocation = migrateLocation(sources.location, context);
-  if (fromLocation?.section === section) return fromLocation;
+  if (fromLocation?.section === section) return normalizeRememberedLocation(fromLocation);
 
   const fromTab = tabRoute(section, sources.tab, context);
   if (fromTab) return locationForRoute(fromTab, context);
 
   const fromRoute = migrateRoute(sources.route, context);
   if (fromRoute && sectionOfRoute(fromRoute) === section)
-    return locationForRoute(fromRoute, context);
+    return normalizeRememberedLocation(locationForRoute(fromRoute, context));
 
   return locationForRoute(fallbackForSection(section, context, fallback), context);
 }

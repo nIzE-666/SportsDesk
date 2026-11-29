@@ -516,14 +516,20 @@ button.ui-match-row {
 /* A narrow panel: the meta keeps its width on a second line instead of
    squeezing the team names to nothing. */
 @container (max-width: 480px) {
-  .ui-match-row {
-    --match-row-meta: 0px;
-  }
-
   .ui-match-row__meta {
     grid-column: 1 / -1;
     grid-row: 2;
     width: auto;
+  }
+
+  .ui-match-row__meta--spacer {
+    display: none;
+  }
+
+  .ui-match-row__actions {
+    grid-column: 1 / -1;
+    grid-row: 3;
+    min-width: 0;
   }
 }
 
@@ -533,6 +539,7 @@ button.ui-match-row {
   align-items: center;
   justify-content: flex-end;
   gap: var(--space-4);
+  min-width: var(--match-row-actions, 0px);
 }
 
 .ui-match-row--compact {
@@ -868,7 +875,7 @@ button.ui-match-row {
   left: 50%;
   z-index: var(--layer-tooltip);
   width: max-content;
-  max-width: calc(var(--space-48) * 4);
+  max-width: min(calc(var(--space-48) * 4), calc(100vw - var(--space-32)));
   padding: var(--space-8) var(--space-12);
   transform: translateX(-50%);
   border: 1px solid var(--color-border-strong);
@@ -878,6 +885,8 @@ button.ui-match-row {
   box-shadow: var(--shadow-1);
   font-size: var(--text-12);
   line-height: var(--line-body);
+  text-align: left;
+  white-space: normal;
   visibility: hidden;
   opacity: 0;
   pointer-events: none;
@@ -889,6 +898,18 @@ button.ui-match-row {
 .ui-tooltip[data-side='bottom'] .ui-tooltip__bubble {
   top: calc(100% + var(--space-8));
   bottom: auto;
+}
+
+.ui-tooltip[data-align='start'] .ui-tooltip__bubble {
+  left: 0;
+  right: auto;
+  transform: none;
+}
+
+.ui-tooltip[data-align='end'] .ui-tooltip__bubble {
+  left: auto;
+  right: 0;
+  transform: none;
 }
 
 .ui-tooltip:hover .ui-tooltip__bubble,

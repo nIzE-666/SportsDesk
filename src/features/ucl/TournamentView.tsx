@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUpRight, ChevronRight, GitBranch, Search, X } from 'lucide-react';
+import { ArrowUpRight, ChevronRight, EyeOff, GitBranch, Search, X } from 'lucide-react';
 import { useViewState } from '../../lib/useViewState';
 import { usePageScroll } from '../../lib/usePageScroll';
 import { FeaturedMatchCover, selectFeaturedMatch } from '../football/FeaturedMatchCover';
@@ -25,9 +25,10 @@ import {
 } from '../football/StandingsView';
 import { CompetitionInsights, statSummaryTiles, type StatTileId } from './CompetitionInsights';
 import { TournamentBracket } from './TournamentBracket';
-import { countRu, MATCHES } from '../../lib/plural';
+import { countRu, MATCHES, pluralRu } from '../../lib/plural';
 import { formatHumanTime } from '../../lib/humanDate';
-import { getString, getUserTimezone, setString, normalizeName } from '../football/storage';
+import { getString, normalizeName, setString, useUserTimezone } from '../football/storage';
+import { spoilerKey, useSpoilerSet } from '../spoilers/spoilerStore';
 import {
   currentUclSeason,
   fetchUclSeason,
@@ -172,6 +173,8 @@ export function TournamentView({
   );
   const [selectedPlayer, setSelectedPlayer] = useState<UclScorer | null>(null);
   const [playerInfo, setPlayerInfo] = useState<Record<string, unknown> | null>(null);
+  const [revealedTableScope, setRevealedTableScope] = useState<string | null>(null);
+  const [revealedPlayersScope, setRevealedPlayersScope] = useState<string | null>(null);
   const activeMatch = matchId !== undefined ? matchId : selectedMatch;
 
   usePageScroll(`${viewScope}.${season}.${activeMatch ? `match.${activeMatch}` : tab}`);
@@ -349,10 +352,27 @@ export function TournamentView({
     };
   }, [selectedPlayer]);
 
-  const timezone = getUserTimezone();
+  const timezone = useUserTimezone();
+  const spoilers = useSpoilerSet();
   const matches = data?.matches ?? [];
-  const played = matches.filter(
+  const finishedMatches = matches.filter(
     (match) => classifyMatchStatus(match.status, match.status_text) === 'finished',
+  );
+  const hiddenFinishedIds = finishedMatches
+    .filter((match) => spoilers.has(spoilerKey('football', match.id)))
+    .map((match) => match.id)
+    .sort();
+  const spoilerScope =
+    hiddenFinishedIds.length > 0
+      ? `${competitionId}:${season}:${hiddenFinishedIds.join(',')}`
+      : null;
+  const tableGated = spoilerScope !== null && revealedTableScope !== spoilerScope;
+  const playersGated = spoilerScope !== null && revealedPlayersScope !== spoilerScope;
+  const played = finishedMatches.filter(
+    (match) =>
+      !spoilers.has(spoilerKey('football', match.id)) &&
+      match.score_home != null &&
+      match.score_away != null,
   );
   const totalGoals = played.reduce(
     (sum, match) => sum + (match.score_home ?? 0) + (match.score_away ?? 0),
@@ -447,7 +467,12 @@ export function TournamentView({
             </select>
           </div>
         ) : null}
-        <Button small onClick={() => setRefresh((value) => value + 1)} disabled={loading}>
+        <Button
+          small
+          variant="quiet"
+          onClick={() => setRefresh((value) => value + 1)}
+          disabled={loading}
+        >
           Обновить
         </Button>
       </div>
@@ -478,7 +503,12 @@ export function TournamentView({
                 onOpenMatch={openMatch}
                 onSeeAllMatches={() => chooseTab('matches')}
               />
-              <CompetitionInsights teams={teams.length} played={played.length} goals={totalGoals} />
+              <CompetitionInsights
+                teams={teams.length}
+                played={played.length}
+                goals={totalGoals}
+                hiddenCount={hiddenFinishedIds.length}
+              />
               <Panel className="filters-bar">
                 <SegmentedControl
                   ariaLabel="Статус матчей"
@@ -563,6 +593,17 @@ export function TournamentView({
             />
           ) : tableBusy || tableGroups === null ? (
             <UclLoading label="Загрузка таблицы…" rows={8} />
+          ) : tableGated ? (
+            <div className="spoiler-gate" role="region" aria-label="Таблица скрыта">
+              <div className="spoiler-gate-icon">
+                <EyeOff size={20} aria-hidden="true" />
+              </div>
+              <div className="spoiler-gate-body">
+                <strong>Таблица скрыта</strong>
+                <p>В этом сезоне есть скрытые матчи — очки и разница мячей могут раскрыть счёт.</p>
+              </div>
+              <Button onClick={() => setRevealedTableScope(spoilerScope)}>Показать таблицу</Button>
+            </div>
           ) : hasTableRows ? (
             <>
               {isUcl && (
@@ -665,6 +706,11 @@ export function TournamentView({
               ))}
             </div>
           )}
+          {hiddenFinishedIds.length > 0 && (
+            <p className="muted small ucl-insights-note">
+              Сводка без скрытых матчей ({hiddenFinishedIds.length}).
+            </p>
+          )}
           <Panel>
             <PanelHeader
               title="Рейтинг игроков"
@@ -682,6 +728,19 @@ export function TournamentView({
             />
             {season !== currentSeason ? (
               <EmptyState message="Рейтинг игроков есть только для текущего розыгрыша." />
+            ) : playersGated ? (
+              <div className="spoiler-gate" role="region" aria-label="Рейтинг скрыт">
+                <div className="spoiler-gate-icon">
+                  <EyeOff size={20} aria-hidden="true" />
+                </div>
+                <div className="spoiler-gate-body">
+                  <strong>Рейтинг скрыт</strong>
+                  <p>В этом сезоне есть скрытые матчи — статистика игроков может раскрыть счёт.</p>
+                </div>
+                <Button onClick={() => setRevealedPlayersScope(spoilerScope)}>
+                  Показать рейтинг
+                </Button>
+              </div>
             ) : scorerError ? (
               <UclError
                 title="Рейтинг недоступен"
@@ -692,29 +751,40 @@ export function TournamentView({
               <UclLoading label="Загружаем рейтинг игроков…" rows={4} />
             ) : scorers.length ? (
               <div className="scorer-grid">
-                {scorers.map((player) => (
-                  <Button
-                    key={player.slug ?? player.name}
-                    variant="quiet"
-                    className="scorer-card"
-                    onClick={() => setSelectedPlayer(player)}
-                  >
-                    <span className="scorer-rank">{String(player.rank).padStart(2, '0')}</span>
-                    <span className="scorer-photo">
-                      <TeamBadge
-                        name={player.name}
-                        imageUrl={player.photo || player.teamLogo}
-                        size={48}
-                      />
-                    </span>
-                    <strong>{player.name}</strong>
-                    <small>{player.team}</small>
-                    <span className="scorer-value">
-                      {ranking === 'goals' ? (player.goals ?? '—') : (player.assists ?? '—')}
-                      <small>{ranking === 'goals' ? 'голов' : 'ассистов'}</small>
-                    </span>
-                  </Button>
-                ))}
+                {scorers.map((player) => {
+                  const metricValue = ranking === 'goals' ? player.goals : player.assists;
+                  const metricUnit =
+                    metricValue == null
+                      ? ranking === 'goals'
+                        ? 'голов'
+                        : 'ассистов'
+                      : ranking === 'goals'
+                        ? pluralRu(metricValue, ['гол', 'гола', 'голов'])
+                        : pluralRu(metricValue, ['ассист', 'ассиста', 'ассистов']);
+                  return (
+                    <Button
+                      key={player.slug ?? player.name}
+                      variant="quiet"
+                      className="scorer-card"
+                      onClick={() => setSelectedPlayer(player)}
+                    >
+                      <span className="scorer-rank">{String(player.rank).padStart(2, '0')}</span>
+                      <span className="scorer-photo">
+                        <TeamBadge
+                          name={player.name}
+                          imageUrl={player.photo || player.teamLogo}
+                          size={48}
+                        />
+                      </span>
+                      <strong>{player.name}</strong>
+                      <small>{player.team}</small>
+                      <span className="scorer-value">
+                        {metricValue ?? '—'}
+                        <small>{metricUnit}</small>
+                      </span>
+                    </Button>
+                  );
+                })}
               </div>
             ) : (
               <EmptyState message="Рейтинг пока пуст." />
@@ -729,7 +799,7 @@ export function TournamentView({
       />
 
       <Dialog
-        open={!!selectedPlayer}
+        open={!!selectedPlayer && !playersGated}
         onClose={() => setSelectedPlayer(null)}
         title={selectedPlayer?.name ?? ''}
         closeLabel="Закрыть профиль игрока"
@@ -753,7 +823,7 @@ export function TournamentView({
                     openExternal(`https://sportscore.com/football/player/${selectedPlayer.slug}/`)
                   }
                 >
-                  Профиль на сайте источника <ArrowUpRight size={14} aria-hidden="true" />
+                  Открыть внешний профиль <ArrowUpRight size={14} aria-hidden="true" />
                 </Button>
               )}
             </>

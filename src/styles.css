@@ -178,10 +178,13 @@ a {
 }
 
 .connectivity-banner small {
-  margin-left: auto;
   color: var(--color-text-secondary);
   font-weight: 500;
   white-space: nowrap;
+}
+
+.connectivity-banner small:last-of-type {
+  margin-left: auto;
 }
 
 /* Shell responsiveness is owned by design.css; component layouts stay here. */

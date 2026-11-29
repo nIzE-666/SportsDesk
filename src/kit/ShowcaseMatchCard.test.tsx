@@ -104,4 +104,23 @@ describe('ShowcaseMatchCard', () => {
     await pressKey(card, 'Enter');
     expect(app.host.querySelector('.ui-showcase-card--open')).toBeNull();
   });
+
+  it('masks score with ? and spoiler aria-label when hideScore is true', async () => {
+    await app.render(
+      <ShowcaseMatchCard
+        competition="Лига чемпионов"
+        home={HOME}
+        away={AWAY}
+        interest={4}
+        hideScore
+        onOpen={() => undefined}
+      />,
+    );
+    expect(
+      [...app.host.querySelectorAll('.ui-showcase-board__digit')].map((digit) => digit.textContent),
+    ).toEqual(['?', '?']);
+    expect(app.host.querySelector('.ui-showcase-card')?.getAttribute('aria-label')).toBe(
+      'Манчестер Юнайтед — Рома, результат скрыт, Лига чемпионов',
+    );
+  });
 });

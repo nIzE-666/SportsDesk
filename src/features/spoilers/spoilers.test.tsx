@@ -18,6 +18,7 @@ import {
   scoreText,
   spoilerSafeBody,
   HIDDEN_EVENT_BODY,
+  HIDDEN_F1_EVENT_BODY,
   getSpoilerSnapshot,
 } from './spoilerStore';
 import { SpoilerToggle } from './SpoilerToggle';
@@ -177,10 +178,34 @@ it('a hidden Formula 1 weekend masks its result events but not its reminders', (
     season: '2026',
     round: '21',
   };
-  expect(spoilerSafeBody(set, result)).toBe(HIDDEN_EVENT_BODY);
+  expect(spoilerSafeBody(set, result)).toBe(HIDDEN_F1_EVENT_BODY);
   expect(spoilerSafeBody(set, { ...result, kind: 'reminder' })).toBe(result.body);
   expect(spoilerSafeBody(set, { ...result, round: '20' })).toBe(result.body);
   expect(spoilerSafeBody(set, { ...result, season: undefined })).toBe(result.body);
   expect(isResultHidden('f1', f1SpoilerId('2026', '21'))).toBe(true);
   expect(isResultHidden('football', f1SpoilerId('2026', '21'))).toBe(false);
+});
+
+it('adapts SpoilerGate copy for Formula 1 and SpoilerToggle for pre-hidden scheduled events', () => {
+  hideResult({ kind: 'f1', id: '2026|21' });
+  render(
+    <>
+      <SpoilerToggle kind="football" id="upcoming-1" scheduled />
+      <SpoilerGate kind="f1" id="2026|21">
+        <p>Победитель: Норрис</p>
+      </SpoilerGate>
+    </>,
+  );
+  expect(container.textContent).toContain('Подиум, позиции и результаты сессий скрыты.');
+  expect(container.textContent).not.toContain('Победитель: Норрис');
+
+  const toggle = container.querySelector('button.spoiler-toggle') as HTMLButtonElement;
+  expect(toggle.textContent).toBe('Без спойлеров');
+  act(() => toggle.click());
+  expect(toggle.getAttribute('aria-pressed')).toBe('true');
+  expect(toggle.textContent).toBe('Отменить скрытие');
+  expect(toggle.textContent).not.toContain('Показать результат');
+  act(() => toggle.click());
+  expect(toggle.getAttribute('aria-pressed')).toBe('false');
+  expect(toggle.textContent).toBe('Без спойлеров');
 });

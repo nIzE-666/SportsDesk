@@ -1,12 +1,27 @@
 .team-badge {
   width: var(--badge-size);
   height: var(--badge-size);
+  flex-shrink: 0;
 }
 
 .team-badge-fallback {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
   width: var(--badge-size);
   height: var(--badge-size);
+  overflow: hidden;
   font-size: var(--text-12);
+  line-height: 1;
+  white-space: nowrap;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+
+.team-badge-fallback--compact {
+  font-size: var(--showcase-font-10);
+  letter-spacing: -0.02em;
 }
 
 .team-badge-fallback--large {

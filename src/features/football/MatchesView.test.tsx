@@ -205,7 +205,11 @@ it('opens the match page from «Разбор» and toggles a favourite star', as
   expect(open).not.toBeNull();
   await act(async () => open!.click());
   expect(onOpenMatch).toHaveBeenCalledWith('today');
-  expect(viewState.read('match.today.tab', 'overview')).toBe('overview');
+  expect(viewState.read('match.today.tab', 'overview')).toBe('stats');
+
+  viewState.write('match.today.tab', 'lineups');
+  await act(async () => open!.click());
+  expect(viewState.read('match.today.tab', 'overview')).toBe('lineups');
 
   const star = [...host.querySelectorAll<HTMLButtonElement>('button')].find((button) =>
     button.getAttribute('aria-label')?.includes('Arsenal'),
@@ -266,7 +270,7 @@ it('opens the live feed under «Сейчас идут» and remembers the filter
   await act(async () => live.click());
   await act(async () => {});
   expect(host.querySelector('.live-panel')).not.toBeNull();
-  expect(host.textContent).toContain("67'");
+  expect(host.textContent).toContain('67′');
   expect(host.textContent).toContain('Arsenal');
   expect(host.querySelector('[role="combobox"][aria-label="Тур"]')).toBeNull();
   expect(viewState.read('football.matches.filter', 'all')).toBe('live');

@@ -705,11 +705,18 @@ for (const width of [1100, 1440])
       await expect(home).toBeVisible();
     };
 
-    // Nothing ahead and no tracked club: empty blocks are not rendered at all.
+    // Nothing ahead and no tracked club: one calm empty state, no data blocks.
     await openHome([], false);
     await expect(home.locator('[data-block]')).toHaveCount(0);
-    await expect(home.locator('.state-block')).toHaveCount(0);
+    await expect(home.locator('.state-block')).toHaveCount(1);
+    await expect(home.locator('.state-block')).toContainText('На сегодня событий нет');
     await shoot(page, testInfo, `broadcast-${width}-home-nothing`);
+
+    // A tracked club without live or upcoming events: club tile + subtle note, no heavy empty block.
+    await openHome(['club-2'], false);
+    await expect(home.locator('[data-block="teams"] .today-team-tile')).toHaveCount(1);
+    await expect(home.locator('.state-block')).toHaveCount(0);
+    await expect(home.locator('.today-schedule-empty')).toBeVisible();
 
     // A tracked club and matches ahead: the blocks with values, one club tile.
     await openHome(['club-2'], true);

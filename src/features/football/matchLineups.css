@@ -46,7 +46,7 @@
   min-width: 0;
 }
 .pitch-team-headings > div.away {
-  justify-content: flex-end;
+  justify-content: flex-start;
   text-align: right;
   flex-direction: row-reverse;
 }
@@ -70,9 +70,9 @@
 .lineup-pitch {
   position: relative;
   width: 100%;
-  min-width: 760px;
-  min-height: 560px;
-  aspect-ratio: 1.61;
+  min-width: 960px;
+  min-height: 620px;
+  aspect-ratio: 1.55;
   border: 1px solid color-mix(in srgb, var(--color-chart-3) 55%, var(--color-border));
   isolation: isolate;
   border-radius: var(--radius-lg);
@@ -128,7 +128,7 @@
   left: var(--pitch-x);
   top: var(--pitch-y);
   transform: translate(-50%, -50%);
-  width: 78px;
+  width: 72px;
   height: auto;
   min-height: 0;
   display: grid;
@@ -175,20 +175,22 @@
 }
 .lineup-pitch .pitch-player-portrait > small {
   position: absolute;
-  bottom: -4px;
-  left: -12px;
+  bottom: 0;
+  right: calc(100% + 2px);
   display: grid;
   place-items: center;
-  min-width: 18px;
-  height: 16px;
+  min-width: 16px;
+  height: 15px;
   padding: 0 3px;
   border-radius: var(--radius-sm);
   background: var(--color-surface-3);
   border: 1px solid var(--color-border-strong);
   color: var(--color-text);
-  font-size: var(--text-12);
+  font-size: var(--showcase-font-10);
   font-weight: var(--weight-bold);
+  font-variant-numeric: tabular-nums;
   line-height: 1;
+  z-index: 2;
 }
 .lineup-pitch .pitch-player.away .pitch-player-portrait > small {
   border-color: var(--color-team-away);
@@ -307,7 +309,7 @@
 }
 .lineup-pitch .pitch-player-name {
   display: block;
-  max-width: 78px;
+  max-width: 72px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;

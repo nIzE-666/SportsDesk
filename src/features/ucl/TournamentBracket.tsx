@@ -1,11 +1,11 @@
-import { useState, type CSSProperties } from 'react';
-import { Trophy } from 'lucide-react';
-import { Badge, EmptyState, MatchRow, type MatchRowStatus } from '../../kit';
+import { useMemo, useState, type CSSProperties } from 'react';
+import { EyeOff, Trophy } from 'lucide-react';
+import { Badge, Button, EmptyState, MatchRow, type MatchRowStatus } from '../../kit';
 import { cx } from '../../kit/classes';
 import { countRu, MATCHES } from '../../lib/plural';
 import { classifyMatchStatus } from '../../lib/sportsIdentity';
 import { formatHumanDateTime } from '../../lib/humanDate';
-import { getUserTimezone } from '../football/storage';
+import { useUserTimezone } from '../football/storage';
 import { spoilerKey, useSpoilerSet } from '../spoilers/spoilerStore';
 import type {
   BracketData,
@@ -89,10 +89,19 @@ function legRow(
   );
 }
 
+const ROUND_TIER: Record<UclKnockoutRound, number> = {
+  playoff: 0,
+  r16: 1,
+  quarter: 2,
+  semi: 3,
+  third: 4,
+  final: 4,
+};
+
 function TieCard({ tie, onOpen }: { tie: BracketTie; onOpen: (id: string) => void }) {
   const [open, setOpen] = useState(false);
   const hidden = useSpoilerSet();
-  const timezone = getUserTimezone();
+  const timezone = useUserTimezone();
   const legLabel = countRu(tie.legs.length, MATCHES);
   const aggregate =
     tie.aggregateHome != null || tie.aggregateAway != null
@@ -116,7 +125,7 @@ function TieCard({ tie, onOpen }: { tie: BracketTie; onOpen: (id: string) => voi
         ariaExpanded={open}
       />
       {tie.complete && !tie.winnerId && !hiddenLeg && (
-        <em className="bracket-tie__note">Итоговый победитель не указан источником</em>
+        <em className="bracket-tie__note">Победитель пары не указан</em>
       )}
       {open && (
         <div className="bracket-tie__legs">
@@ -146,6 +155,56 @@ export function TournamentBracket({
   onOpenMatch: (id: string) => void;
 }) {
   const rounds = roundsForBracket(format, season);
+  const hidden = useSpoilerSet();
+  const [revealedTies, setRevealedTies] = useState<Record<string, string>>({});
+
+  const gatedScopeByTieId = useMemo(() => {
+    const scopeByTie = new Map<string, string>();
+    const byTier = new Map<number, BracketTie[]>();
+    for (const tie of bracket.ties) {
+      const tier = ROUND_TIER[tie.round];
+      const list = byTier.get(tier) ?? [];
+      list.push(tie);
+      byTier.set(tier, list);
+    }
+    const tiers = [...byTier.keys()].sort((a, b) => a - b);
+    const hiddenTeams = new Map<string, Set<string>>();
+    for (const tier of tiers) {
+      const tierTies = byTier.get(tier) ?? [];
+      const nextHidden = new Map<string, Set<string>>();
+      for (const tie of tierTies) {
+        const upstreamIds = new Set<string>([
+          ...(hiddenTeams.get(tie.home.id) ?? []),
+          ...(hiddenTeams.get(tie.away.id) ?? []),
+        ]);
+        if (upstreamIds.size > 0) {
+          scopeByTie.set(tie.id, [...upstreamIds].sort().join(','));
+        }
+        const ownHiddenIds = tie.legs
+          .filter(
+            (leg) =>
+              classifyMatchStatus(leg.status) === 'finished' &&
+              hidden.has(spoilerKey('football', leg.id)),
+          )
+          .map((leg) => leg.id);
+        const propagated = new Set<string>([...upstreamIds, ...ownHiddenIds]);
+        if (propagated.size > 0) {
+          for (const teamId of [tie.home.id, tie.away.id]) {
+            const existing = nextHidden.get(teamId) ?? new Set<string>();
+            for (const id of propagated) existing.add(id);
+            nextHidden.set(teamId, existing);
+          }
+        }
+      }
+      for (const [teamId, ids] of nextHidden) {
+        const existing = hiddenTeams.get(teamId) ?? new Set<string>();
+        for (const id of ids) existing.add(id);
+        hiddenTeams.set(teamId, existing);
+      }
+    }
+    return scopeByTie;
+  }, [bracket.ties, hidden]);
+
   return (
     <>
       <div className="knockout-scroll">
@@ -163,9 +222,39 @@ export function TournamentBracket({
               <div className="stage-ties">
                 {bracket.ties
                   .filter((tie) => tie.round === round.id)
-                  .map((tie) => (
-                    <TieCard key={tie.id} tie={tie} onOpen={onOpenMatch} />
-                  ))}
+                  .map((tie) => {
+                    const gatedScope = gatedScopeByTieId.get(tie.id);
+                    if (gatedScope && revealedTies[tie.id] !== gatedScope) {
+                      return (
+                        <div
+                          key={tie.id}
+                          className={
+                            tie.round === 'final'
+                              ? 'bracket-tie final-tie bracket-tie__gated'
+                              : 'bracket-tie bracket-tie__gated'
+                          }
+                          role="region"
+                          aria-label="Участники пары скрыты"
+                        >
+                          <div className="bracket-tie__gated-head">
+                            <EyeOff size={14} aria-hidden="true" />
+                            <strong>Участники скрыты</strong>
+                          </div>
+                          <p className="muted small">Предыдущая стадия содержит скрытый матч.</p>
+                          <Button
+                            small
+                            variant="quiet"
+                            onClick={() =>
+                              setRevealedTies((prev) => ({ ...prev, [tie.id]: gatedScope }))
+                            }
+                          >
+                            Показать пару
+                          </Button>
+                        </div>
+                      );
+                    }
+                    return <TieCard key={tie.id} tie={tie} onOpen={onOpenMatch} />;
+                  })}
                 {!bracket.ties.some((tie) => tie.round === round.id) && (
                   <EmptyState
                     className="ucl-stage-empty"

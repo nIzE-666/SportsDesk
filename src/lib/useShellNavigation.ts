@@ -4,7 +4,9 @@ import { isModuleOn } from './modules';
 import { viewState } from './viewState';
 import {
   competitionKind,
+  defaultFootballTab,
   isStartSection,
+  locationForRoute,
   migrateCupId,
   migrateLeagueId,
   migrateSport,
@@ -93,11 +95,35 @@ export function useShellNavigation() {
   const changeSection = useCallback(
     (section: Section) => {
       const current = ref.current.entries[ref.current.cursor]!;
-      const target = rememberedLocation(section, sourcesForSection(section), {
+      const context = {
         sport: current.sport,
         leagueId: current.leagueId,
         cupId: current.cupId,
-      });
+      };
+      const matchFallback: ShellRoute | undefined =
+        section === 'football' && current.route.kind === 'football-match'
+          ? {
+              kind: 'football',
+              competitionId: current.route.competitionId,
+              tab: defaultFootballTab(current.route.competitionId),
+            }
+          : undefined;
+      const target = rememberedLocation(
+        section,
+        sourcesForSection(section),
+        context,
+        matchFallback,
+      );
+      if (
+        matchFallback &&
+        current.route.kind === 'football-match' &&
+        target.route.kind === 'football' &&
+        target.route.competitionId !== current.route.competitionId
+      ) {
+        const nextLocation = locationForRoute(matchFallback, context);
+        navigate(nextLocation.route, nextLocation);
+        return;
+      }
       navigate(target.route, target);
     },
     [navigate],
@@ -107,7 +133,9 @@ export function useShellNavigation() {
     setString('sportsdesk.league', location.leagueId);
     setString('sportsdesk.cup.current', location.cupId);
     const section = sectionOfRoute(location.route);
-    if (section) viewState.write('navigation2.' + section, location);
+    if (section && location.route.kind !== 'football-match') {
+      viewState.write('navigation2.' + section, location);
+    }
   }, [location]);
   useEffect(() => {
     const keyboard = (e: KeyboardEvent) => {

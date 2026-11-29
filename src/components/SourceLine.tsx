@@ -1,7 +1,7 @@
 import { ExternalLink } from 'lucide-react';
 import { Fragment } from 'react';
 import { Button } from '../kit';
-import { formatUpdatedAt, getUserTimezone } from '../features/football/storage';
+import { formatUpdatedAt, useUserTimezone } from '../features/football/storage';
 import { openExternal } from '../lib/bridge';
 import { sourceLabels } from '../lib/sourceLabels';
 
@@ -30,9 +30,10 @@ export function SourceLine({
   timezone,
   role,
 }: Props) {
+  const userTimezone = useUserTimezone();
   const names = sourceLabels(sources);
   if (!names.length) return null;
-  const updated = fetchedAt ? formatUpdatedAt(fetchedAt, timezone ?? getUserTimezone()) : null;
+  const updated = fetchedAt ? formatUpdatedAt(fetchedAt, timezone ?? userTimezone) : null;
   return (
     <div className="source-foot muted small" role={role}>
       <span>

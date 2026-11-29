@@ -121,8 +121,8 @@ for (const scheme of ['dark', 'light'] as const)
       await expect(feedFilter).toBeVisible();
       await expect(feedFilter.getByRole('radio')).toHaveText([
         'Все (0)',
-        'Live (0)',
-        'Завершённые',
+        'В игре (0)',
+        'Завершённые (0)',
         'Избранные (0)',
       ]);
       await expect(page.locator('.live-panel .source-foot')).toContainText('LiveScore');
@@ -159,15 +159,15 @@ test('the live feed keeps its own filter with counts', async ({ page }) => {
   const feed = page.getByRole('radiogroup', { name: 'Фильтр ленты' });
   await expect(feed.getByRole('radio')).toHaveText([
     'Все (36)',
-    'Live (0)',
-    'Завершённые',
+    'В игре (0)',
+    'Завершённые (36)',
     'Избранные (8)',
   ]);
-  await feed.getByRole('radio', { name: 'Завершённые', exact: true }).click();
+  await feed.getByRole('radio', { name: 'Завершённые (36)', exact: true }).click();
   await expect(page.locator('.ui-match-row')).toHaveCount(36);
   await feed.getByRole('radio', { name: 'Избранные (8)', exact: true }).click();
   await expect(page.locator('.ui-match-row')).toHaveCount(8);
-  await feed.getByRole('radio', { name: 'Live (0)', exact: true }).click();
+  await feed.getByRole('radio', { name: 'В игре (0)', exact: true }).click();
   await expect(page.locator('.ui-match-row')).toHaveCount(0);
   await expect(page.locator('.live-panel')).toContainText('Нет матчей в выбранном фильтре');
   await expect(page.locator('.live-panel')).toContainText('Попробуйте другой фильтр.');
@@ -179,6 +179,8 @@ test('a match that has not started has no statistics', async ({ page }) => {
   await page.goto('/');
   await openMatches(page);
   await page.locator('[data-match-id="next-match"] .mt-open').first().click();
+  await expect(page.getByRole('tab', { name: 'Обзор' })).toHaveAttribute('aria-selected', 'true');
+  await page.getByRole('tab', { name: 'Статистика', exact: true }).click();
   await expect(page.getByRole('tab', { name: 'Статистика' })).toHaveAttribute(
     'aria-selected',
     'true',

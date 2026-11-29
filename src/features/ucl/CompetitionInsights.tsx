@@ -6,6 +6,8 @@ export interface CompetitionFigures {
   /** Finished matches. */
   played: number;
   goals: number;
+  /** Finished matches excluded by spoiler mode. */
+  hiddenCount?: number;
 }
 export type CompetitionTileId = 'teams' | 'played' | 'goals';
 
@@ -53,24 +55,32 @@ const caption = (id: CompetitionTileId, value: number) =>
 /** The overview tile row of a tournament; absent while there is nothing to count. */
 export function CompetitionInsights(figures: CompetitionFigures) {
   const tiles = competitionTiles(figures);
-  if (!tiles.length) return null;
+  const hiddenCount = figures.hiddenCount ?? 0;
+  if (!tiles.length && hiddenCount <= 0) return null;
   return (
-    <div className="insights-row ucl-insights">
-      {tiles.map(({ id, value }) => (
-        <div key={id}>
-          {id === 'teams' ? (
-            <Trophy size={18} />
-          ) : id === 'played' ? (
-            <CalendarDays size={18} />
-          ) : (
-            <span className="metric-star">✦</span>
-          )}
-          <span>
-            <strong>{value}</strong>
-            <small>{caption(id, value)}</small>
-          </span>
+    <>
+      {tiles.length > 0 && (
+        <div className="insights-row ucl-insights">
+          {tiles.map(({ id, value }) => (
+            <div key={id}>
+              {id === 'teams' ? (
+                <Trophy size={18} />
+              ) : id === 'played' ? (
+                <CalendarDays size={18} />
+              ) : (
+                <span className="metric-star">✦</span>
+              )}
+              <span>
+                <strong>{value}</strong>
+                <small>{caption(id, value)}</small>
+              </span>
+            </div>
+          ))}
         </div>
-      ))}
-    </div>
+      )}
+      {hiddenCount > 0 && (
+        <p className="muted small ucl-insights-note">Сводка без скрытых матчей ({hiddenCount}).</p>
+      )}
+    </>
   );
 }

@@ -37,6 +37,8 @@ export interface MatchRowProps {
   competition?: ReactNode;
   /** One badge next to the competition, for example «Избранное» or a result letter. */
   badge?: ReactNode;
+  /** Reserves the meta track width even on rows without competition/badge so scores stay aligned. */
+  reserveMeta?: 'badge' | 'competition';
   /** Buttons and links of the row. With actions the row itself is not clickable. */
   actions?: ReactNode;
   size?: MatchRowSize;
@@ -92,6 +94,7 @@ export function MatchRow({
   hideScore = false,
   competition,
   badge,
+  reserveMeta,
   actions,
   size = 'normal',
   onClick,
@@ -107,6 +110,9 @@ export function MatchRow({
   const hidden = hideScore && (score?.home != null || score?.away != null);
   const hasCompetition = competition != null && competition !== '';
   const hasBadge = badge != null && badge !== '';
+  const showMeta = hasCompetition || hasBadge;
+  const reserveCompetition = hasCompetition || reserveMeta === 'competition';
+  const reserveBadge = hasBadge || reserveMeta === 'badge';
   const hasTeamAction = home.action != null || away.action != null;
   const content = (
     <>
@@ -136,8 +142,11 @@ export function MatchRow({
         <span className="ui-match-row__team-name">{away.name}</span>
         <TeamBadge name={away.name} imageUrl={away.imageUrl} size={badgeSize} />
       </span>
-      {(hasCompetition || hasBadge) && (
-        <span className="ui-match-row__meta">
+      {(showMeta || reserveMeta != null) && (
+        <span
+          className={cx('ui-match-row__meta', !showMeta && 'ui-match-row__meta--spacer')}
+          aria-hidden={!showMeta || undefined}
+        >
           {hasCompetition && <span className="ui-match-row__competition">{competition}</span>}
           {hasBadge && <span className="ui-match-row__badge">{badge}</span>}
         </span>
@@ -150,8 +159,8 @@ export function MatchRow({
     'ui-match-row',
     size === 'compact' && 'ui-match-row--compact',
     size === 'large' && 'ui-match-row--large',
-    hasCompetition && 'ui-match-row--with-competition',
-    hasBadge && 'ui-match-row--with-badge',
+    reserveCompetition && 'ui-match-row--with-competition',
+    reserveBadge && 'ui-match-row--with-badge',
     className,
   );
 

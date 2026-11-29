@@ -77,7 +77,7 @@ export function NavRail({
             <Bell size={20} aria-hidden="true" />
             {unreadCount > 0 && (
               <span className="nav-rail-badge" aria-hidden="true">
-                {unreadCount}
+                {unreadCount > 99 ? '99+' : unreadCount}
               </span>
             )}
           </span>

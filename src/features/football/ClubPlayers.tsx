@@ -20,7 +20,7 @@ import { PlayerFormPanel } from './PlayerFormPanel';
 import { loadSquad, mergeSquad, squadPositionGroups, type SquadMember } from './squad';
 import { formatHumanDate } from '../../lib/humanDate';
 import { countRu, PLAYERS } from '../../lib/plural';
-import { getUserTimezone } from './storage';
+import { useUserTimezone } from './storage';
 import type { FavoritePlayer, MatchSummary, TeamRef } from './types';
 import './players.css';
 
@@ -61,6 +61,7 @@ export function ClubPlayers({
   /** Collapse a long list after this many players; 0 shows all. */
   visibleLimit?: number;
 }) {
+  const timezone = useUserTimezone();
   const { isPlayerFavorite, togglePlayer } = useFavorites();
   const top = useRef<HTMLDivElement>(null);
   const [expanded, setExpanded] = useState(false);
@@ -266,7 +267,12 @@ export function ClubPlayers({
       />
       <p className="players-note">
         {match
-          ? `Заявка последнего завершённого матча: ${match.home_team.name} — ${match.away_team.name} · ${formatHumanDate(match.time_utc ?? match.date, getUserTimezone())}.`
+          ? (() => {
+              const lastDate = formatHumanDate(match.time_utc ?? match.date, timezone);
+              const suffix = lastDate && lastDate !== '—' ? ` · ${lastDate}` : '';
+              const period = suffix.endsWith('.') ? '' : '.';
+              return `Заявка последнего завершённого матча: ${match.home_team.name} — ${match.away_team.name}${suffix}${period}`;
+            })()
           : 'В расписании нет завершённого матча этого клуба.'}
       </p>
       {match && !current && (
@@ -282,11 +288,7 @@ export function ClubPlayers({
           tone="error"
           title="Состав недоступен"
           message={current.error}
-          action={
-            <Button variant="quiet" onClick={() => setRetry((n) => n + 1)}>
-              Повторить
-            </Button>
-          }
+          action={<Button onClick={() => setRetry((n) => n + 1)}>Повторить</Button>}
         />
       )}
       {current?.note && (

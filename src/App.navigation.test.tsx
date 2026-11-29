@@ -542,3 +542,18 @@ it('opens a 1.7.0 profile in the new structure without losing its data', async (
   expect(localStorage.getItem('sportsdesk.view.games.predictions')).not.toBeNull();
   expect(localStorage.getItem('sportsdesk.football.tactics')).not.toBeNull();
 });
+
+it('leaves football-match when clicking Football in NavRail and keeps match in Back history', async () => {
+  await renderApp();
+  await click(railButton('Футбол'));
+  await click(headerTab('Матчи'));
+  await click(host.querySelector<HTMLButtonElement>('[data-match-id="test-match"] .mt-open')!);
+  expect(host.querySelector('.match-detail')).not.toBeNull();
+
+  await click(railButton('Футбол'));
+  expect(host.querySelector('.match-detail')).toBeNull();
+  expect(host.querySelector('.matches-view')).not.toBeNull();
+
+  await click(host.querySelector<HTMLButtonElement>('.shell-header-bar [aria-label="Назад"]')!);
+  expect(host.querySelector('.match-detail')).not.toBeNull();
+});

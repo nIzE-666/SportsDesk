@@ -284,7 +284,7 @@ it('shows live minute, score and competition, and opens only a known PitchAPI ma
   state.live.matches = [liveMatch()];
   await render();
 
-  expect(host.textContent).toContain("67'");
+  expect(host.textContent).toContain('67′');
   expect(host.textContent).toContain('2 : 1');
   expect(host.textContent).toContain('Premier League');
   const open = [...host.querySelectorAll('button')].find(
@@ -411,6 +411,7 @@ it('hides a result in spoiler mode, including live scores in «Сейчас»', 
   const tile = host.querySelector('.today-team-tile');
   expect(tile?.textContent).toContain('? : ?');
   expect(tile?.textContent).not.toContain('2:1');
+  expect(tile?.textContent).not.toContain('1-е');
 
   const liveBlock = host.querySelector('[data-block="live"]');
   expect(liveBlock).not.toBeNull();

@@ -212,11 +212,26 @@ async function focusWalk(
         .map((name) => `.${name}`)
         .join('');
       const element = `<${active.tagName.toLowerCase()}${active.id ? `#${active.id}` : ''}${classes}>`;
-      const style = getComputedStyle(active);
-      const outline = style.outlineStyle !== 'none' && Number.parseFloat(style.outlineWidth) >= 1.5;
-      const shadow = style.boxShadow !== 'none';
+      const hasRing = (node: Element | null) => {
+        if (!node) return false;
+        const style = getComputedStyle(node);
+        const outline =
+          style.outlineStyle !== 'none' && Number.parseFloat(style.outlineWidth) >= 1.5;
+        const shadow = style.boxShadow !== 'none';
+        return outline || shadow;
+      };
+      const compositeWrapper = active.parentElement?.matches(
+        '.search-select-field, .command-input-field',
+      )
+        ? active.parentElement
+        : null;
       const inside = trapSelector ? !!active.closest(trapSelector) : true;
-      return { missing: false, ring: outline || shadow, inside, element };
+      return {
+        missing: false,
+        ring: hasRing(active) || hasRing(compositeWrapper),
+        inside,
+        element,
+      };
     }, trap);
     if (step.missing) {
       if (trap)
@@ -326,8 +341,8 @@ test('key screens have one h1, a named rail, named controls and a focus ring', a
   await matchFilter.getByRole('radio', { name: 'Сейчас идут', exact: true }).click();
   await screen('Футбол · матчи · сейчас идут', '.live-panel');
   const liveFilter = page.getByRole('radiogroup', { name: 'Фильтр ленты' });
-  await liveFilter.getByRole('radio', { name: /^Live/ }).click();
-  await screen('Футбол · матчи · сейчас идут · Live', '.live-panel');
+  await liveFilter.getByRole('radio', { name: /^В игре/ }).click();
+  await screen('Футбол · матчи · сейчас идут · В игре', '.live-panel');
   await liveFilter.getByRole('radio', { name: /^Все/ }).click();
   await matchFilter.getByRole('radio', { name: 'Все', exact: true }).click();
   await page.getByRole('button', { name: 'Меню', exact: true }).click();

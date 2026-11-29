@@ -58,7 +58,7 @@ export const HOME_WIDGETS: readonly HomeWidgetMeta[] = [
   {
     id: 'teams',
     label: 'Мои команды',
-    description: 'Любимые клубы и команды Формулы-1',
+    description: 'Любимые клубы и команды Формулы 1',
     scope: 'today',
   },
 ];

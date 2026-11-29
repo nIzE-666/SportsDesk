@@ -1,4 +1,9 @@
 /* The one standings table: league, Champions League phase and cup groups. */
+.standings-table-scroll {
+  max-height: min(68vh, 680px);
+  scroll-padding-top: var(--control-md);
+  overscroll-behavior: contain;
+}
 .standings-view .ui-panel > .ui-table-scroll {
   border: 0;
   border-radius: 0;
@@ -43,8 +48,7 @@
   border-radius: var(--radius-sm);
   font-size: var(--text-12);
 }
-.standings-table__position--direct,
-.standings-table__position--qualification {
+.standings-table__position--direct {
   background: var(--color-accent-soft);
   color: var(--color-accent);
 }
@@ -60,8 +64,7 @@
   background: color-mix(in srgb, var(--color-loss) 14%, var(--color-surface-2));
   color: var(--color-loss);
 }
-.standings-table__row--direct td:first-child,
-.standings-table__row--qualification td:first-child {
+.standings-table__row--direct td:first-child {
   box-shadow: inset var(--space-4) 0 var(--color-accent);
 }
 .standings-table__row--qualification td:first-child {

@@ -308,4 +308,68 @@ describe('WeekTrack', () => {
       'Неделя 30 ноября — 6 декабря, сейчас — четверг, 3 декабря',
     );
   });
+
+  it('falls back safely on invalid timezone, adds edge tooltip alignment and offsets colliding now dots', async () => {
+    const utcWeekStart = '2026-11-09T00:00:00.000Z';
+    const utcNow = '2026-11-12T19:30:00.000Z';
+    const events: WeekTrackEvent[] = [
+      {
+        id: 'edge-start',
+        kind: 'match',
+        start: '2026-11-09T06:00:00.000Z',
+        interest: 2,
+        label: 'Утро понедельника',
+      },
+      {
+        id: 'at-now',
+        kind: 'match',
+        start: '2026-11-12T19:30:00.000Z',
+        interest: 3,
+        label: 'В момент сейчас',
+      },
+      {
+        id: 'edge-end',
+        kind: 'match',
+        start: '2026-11-15T20:00:00.000Z',
+        interest: 2,
+        label: 'Вечер воскресенья',
+      },
+    ];
+    await app.render(
+      <WeekTrack
+        weekStart={utcWeekStart}
+        now={utcNow}
+        timezone="Invalid/Zone"
+        events={events}
+        onOpen={() => undefined}
+        onPrevWeek={() => undefined}
+        onNextWeek={() => undefined}
+        renderPreview={(id) => <div>{id}</div>}
+      />,
+    );
+    const startBtn = buttons().find((b) => b.getAttribute('aria-label') === 'Утро понедельника')!;
+    await act(async () => {
+      startBtn.focus();
+    });
+    expect(
+      app.host
+        .querySelector('.ui-week-track__tip')
+        ?.classList.contains('ui-week-track__tip--align-start'),
+    ).toBe(true);
+
+    const endBtn = buttons().find((b) => b.getAttribute('aria-label') === 'Вечер воскресенья')!;
+    await act(async () => {
+      endBtn.focus();
+    });
+    expect(
+      app.host
+        .querySelector('.ui-week-track__tip')
+        ?.classList.contains('ui-week-track__tip--align-end'),
+    ).toBe(true);
+
+    const nowBtn = buttons().find((b) => b.getAttribute('aria-label') === 'В момент сейчас')!;
+    expect(
+      nowBtn.closest('.ui-week-track__slot')?.classList.contains('ui-week-track__slot--lane-0'),
+    ).toBe(false);
+  });
 });

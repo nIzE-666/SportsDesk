@@ -131,7 +131,7 @@ test('four content blocks, mode tabs, a club tile and the live source choice', a
   await expect(blocks.nth(3)).toHaveAttribute('data-block', 'teams');
 
   await expect(page.locator('[data-block="catchup"]')).toContainText('Пока вас не было · 2');
-  await expect(page.locator('[data-block="live"]')).toContainText("67'");
+  await expect(page.locator('[data-block="live"]')).toContainText('67′');
   await expect(page.locator('[data-block="live"]')).toContainText('2 : 1');
   await expect(page.locator('[data-block="live"]')).toContainText('Premier League');
   await expect(
@@ -212,5 +212,29 @@ test('a long catch-up list leaves room for the schedule and expands from the key
   await expect(rows).toHaveCount(3);
   await panel.getByRole('button', { name: 'Скрыть', exact: true }).click();
   await expect(panel).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test('catch-up items open football matches and F1 weekends and return with Back', async ({
+  page,
+}) => {
+  const errors = await openToday(page);
+  const panel = page.getByRole('region', { name: 'Пока вас не было' });
+  const rows = panel.getByRole('listitem');
+  await expect(rows).toHaveCount(2);
+
+  await rows.nth(0).getByRole('button', { name: 'Открыть матч', exact: true }).click();
+  await expect(page.locator('.match-detail')).toBeVisible();
+  await page.locator('.shell-header-bar').getByRole('button', { name: 'Назад' }).click();
+  await expect(page.locator('.today-view')).toBeVisible();
+
+  const secondRow = page
+    .getByRole('region', { name: 'Пока вас не было' })
+    .getByRole('listitem')
+    .nth(1);
+  await secondRow.getByRole('button', { name: 'Открыть уикенд', exact: true }).click();
+  await expect(page.locator('.calendar-board')).toBeVisible();
+  await page.locator('.shell-header-bar').getByRole('button', { name: 'Назад' }).click();
+  await expect(page.locator('.today-view')).toBeVisible();
   expect(errors).toEqual([]);
 });

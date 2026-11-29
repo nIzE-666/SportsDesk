@@ -79,6 +79,20 @@
   gap: var(--space-12);
 }
 
+.home-live-head {
+  margin-bottom: 0;
+}
+
+.home-live > .ui-showcase-shelf__title {
+  justify-self: start;
+  flex-direction: row;
+}
+
+.home-race-gain {
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+
 .home-live-list {
   display: grid;
   gap: var(--space-8);

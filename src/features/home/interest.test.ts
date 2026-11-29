@@ -67,7 +67,7 @@ it('names a winner in added time', () => {
 
   expect(result.reasons).toContainEqual({
     kind: 'late',
-    text: 'победный гол на 90+3',
+    text: 'победный гол на 90+3′',
     points: 2,
     spoiler: true,
   });
@@ -296,4 +296,13 @@ it('combines the stage and the derby for an upcoming match', () => {
 
   expect(result.reasons.map((item) => item.text)).toEqual(['финал', 'дерби']);
   expect(result.score).toBe(4);
+});
+
+it('recognizes red_card and second_yellow and deduplicates double records for one player', () => {
+  const result = rateFinished(finished('Home', 'Away', 1, 0), [
+    { event_type: 'second_yellow', minute: 52, player: { id: 'p1', name: 'Player One' } },
+    { event_type: 'red_card', minute: 52, player: { id: 'p1', name: 'Player One' } },
+  ]);
+  expect(result.reasons.map((item) => item.text)).toContain('удаление');
+  expect(result.reasons.filter((item) => item.kind === 'red-card')).toHaveLength(1);
 });

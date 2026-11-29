@@ -153,6 +153,7 @@ export function RouteContent({
               onModeChange={(mode) => onNavigate({ kind: 'today', mode })}
               onOpenMatch={onOpenMatch}
               onOpenWeekend={(race) => onOpenWeekend(race.season, race.round)}
+              onOpenF1Weekend={onOpenWeekend}
               onOpenTeam={(id, _name, teamLeagueId) => {
                 const teamLeague = isLeagueId(teamLeagueId) ? teamLeagueId : leagueId;
                 onNavigate(

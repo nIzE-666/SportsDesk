@@ -18,6 +18,7 @@ import { isTauriRuntime, rpc } from '../../lib/bridge';
 import { isMatchesFilter, MATCHES_FILTER_VIEW_KEY, type MatchesFilter } from '../../lib/navigation';
 import { classifyMatchStatus } from '../../lib/sportsIdentity';
 import { useViewState } from '../../lib/useViewState';
+import { viewState } from '../../lib/viewState';
 import { useResultHidden } from '../spoilers/spoilerStore';
 import {
   buildCalendar,
@@ -194,9 +195,26 @@ export function MatchesView({
     });
   }, [data.matches, filter, isFavoriteMatch, round, team]);
 
+  const hasAnyFavorite = useMemo(
+    () => visibleMatches.some(isFavoriteMatch),
+    [visibleMatches, isFavoriteMatch],
+  );
+
+  const openMatchWithReviewDefault = useCallback(
+    (match: MatchSummary) => {
+      const state = classifyMatchStatus(match.status, match.status_text);
+      const tabKey = `match.${match.id}.tab`;
+      if (state === 'finished' && viewState.read<string | null>(tabKey, null) === null) {
+        viewState.write(tabKey, 'stats');
+      }
+      onOpenMatch(match.id);
+    },
+    [onOpenMatch],
+  );
+
   const subtitle =
     filter === 'live'
-      ? 'Матчи ваших клубов и турниров.'
+      ? 'Сегодняшние матчи ваших клубов и турниров'
       : `${data.leagueName(data.selectedLeagueId)} · сезон ${data.season ?? '—'}`;
 
   const resetFilters = () => {
@@ -287,7 +305,10 @@ export function MatchesView({
         </div>
       </div>
 
-      <Panel className="matches-toolbar" aria-label="Параметры матчей">
+      <Panel
+        className={filter === 'live' ? 'matches-toolbar matches-toolbar--live' : 'matches-toolbar'}
+        aria-label="Параметры матчей"
+      >
         <div className="matches-toolbar__filter">
           <span className="matches-toolbar__label">Показать</span>
           <SegmentedControl
@@ -355,11 +376,7 @@ export function MatchesView({
               tone="error"
               title="Матчи недоступны"
               message={data.matchesError}
-              action={
-                <Button variant="quiet" onClick={data.reload}>
-                  Повторить
-                </Button>
-              }
+              action={<Button onClick={data.reload}>Повторить</Button>}
             />
           )}
           {!data.matchesLoading && !data.matchesError && visibleMatches.length === 0 && (
@@ -395,11 +412,12 @@ export function MatchesView({
                     match={match}
                     timezone={timezone}
                     favorite={isFavoriteMatch(match)}
+                    reserveBadge={hasAnyFavorite}
                     homeFavorite={isTeamFavorite(match.home_team.id)}
                     awayFavorite={isTeamFavorite(match.away_team.id)}
                     onToggleHome={() => toggleTeam(match.home_team.id)}
                     onToggleAway={() => toggleTeam(match.away_team.id)}
-                    onOpen={() => onOpenMatch(match.id)}
+                    onOpen={() => openMatchWithReviewDefault(match)}
                   />
                 </div>
               )}
@@ -443,6 +461,7 @@ function FixtureRow({
   match,
   timezone,
   favorite,
+  reserveBadge,
   homeFavorite,
   awayFavorite,
   onToggleHome,
@@ -452,6 +471,7 @@ function FixtureRow({
   match: MatchSummary;
   timezone: string;
   favorite: boolean;
+  reserveBadge: boolean;
   homeFavorite: boolean;
   awayFavorite: boolean;
   onToggleHome: () => void;
@@ -499,6 +519,7 @@ function FixtureRow({
       score={{ home: match.score_home, away: match.score_away }}
       hideScore={hidden}
       badge={favorite ? <Badge>Избранное</Badge> : undefined}
+      reserveMeta={reserveBadge ? 'badge' : undefined}
       actions={
         <Button
           variant="quiet"

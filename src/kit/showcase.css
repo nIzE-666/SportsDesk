@@ -878,12 +878,12 @@
   animation: ui-showcase-tip 0.15s ease-out both;
 }
 
-.showcase .ui-week-track__dot:first-child .ui-week-track__tip {
+.showcase .ui-week-track__tip--align-start {
   left: 0;
   transform: none;
 }
 
-.showcase .ui-week-track__dot:last-child .ui-week-track__tip {
+.showcase .ui-week-track__tip--align-end {
   right: 0;
   left: auto;
   transform: none;
@@ -903,15 +903,15 @@
   transform: translateX(-50%) rotate(45deg);
 }
 
-.showcase .ui-week-track__dot:first-child .ui-week-track__tip::after {
-  left: 14px;
-  transform: rotate(45deg);
+.showcase .ui-week-track__tip--align-start::after {
+  left: 12px;
+  transform: translateX(-50%) rotate(45deg);
 }
 
-.showcase .ui-week-track__dot:last-child .ui-week-track__tip::after {
-  right: 14px;
+.showcase .ui-week-track__tip--align-end::after {
+  right: 12px;
   left: auto;
-  transform: rotate(45deg);
+  transform: translateX(50%) rotate(45deg);
 }
 
 .showcase .ui-week-track__now {
@@ -1030,10 +1030,16 @@
   margin: -6px -4px -16px;
   padding: 6px 4px 16px;
   overflow-x: auto;
+  overflow-anchor: none;
   list-style: none;
   scroll-padding-inline: 4px;
   scroll-snap-type: x mandatory;
   scrollbar-width: none;
+}
+
+.showcase .ui-showcase-shelf__row:has(.ui-showcase-upcoming) {
+  padding-inline: 12px;
+  scroll-padding-inline: 12px;
 }
 
 .showcase .ui-showcase-shelf__row::-webkit-scrollbar {

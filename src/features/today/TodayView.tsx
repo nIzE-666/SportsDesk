@@ -6,10 +6,11 @@ import { SourceLine } from '../../components/SourceLine';
 import { Button, MatchRow } from '../../kit';
 import { formatHumanDate, formatHumanDateTime } from '../../lib/humanDate';
 import { isCompetitionVisible, useModules } from '../../lib/modules';
-import { teamMatchesFavorite } from '../../lib/sportsIdentity';
+import { classifyMatchStatus, teamMatchesFavorite } from '../../lib/sportsIdentity';
 import type { TodayMode } from '../../lib/navigation';
 import { WatchEventButton } from '../../lib/watchIntent';
 import { CatchUpPanel } from '../events/CatchUpPanel';
+import type { SportsEvent } from '../events/EventCenter';
 import { useFavoriteTeams } from '../f1/useFavorites';
 import { racePresentation } from '../f1/calendarModel';
 import type { JolpicaRace } from '../f1/types';
@@ -30,7 +31,7 @@ import {
   type ViewingEvent,
 } from '../planner/plannerData';
 import { ViewingPlanner } from '../planner/ViewingPlanner';
-import { spoilerKey, useResultHidden, useSpoilerSet } from '../spoilers/spoilerStore';
+import { SPOILER_MASK, spoilerKey, useResultHidden, useSpoilerSet } from '../spoilers/spoilerStore';
 import { usePlannerPriorities, useTodayPlanData, type TodayPlanData } from './todayData';
 import {
   buildLeagueTable,
@@ -339,10 +340,13 @@ function ClubTile({
   const last = snapshot.last;
   const next = snapshot.next;
   const hidden = useResultHidden('football', last?.id);
-  const lastScore =
-    last && !hidden && last.score_home !== null && last.score_away !== null
-      ? `${last.score_home}:${last.score_away}`
-      : '? : ?';
+  const lastScore = !last
+    ? '—'
+    : hidden
+      ? SPOILER_MASK
+      : last.score_home !== null && last.score_away !== null
+        ? `${last.score_home}:${last.score_away}`
+        : '—';
   const lastText = last
     ? `${formatHumanDate(last.time_utc ?? last.date ?? null, tz, now)} · ${lastScore} · ${opponentName(last, team.id)}`
     : '—';
@@ -385,6 +389,7 @@ function MyTeamsBlock({
 }) {
   const { favoriteTeamNames } = useFavorites();
   const [f1TeamIds] = useFavoriteTeams();
+  const spoilers = useSpoilerSet();
   const favoriteClubs = useMemo(
     () => data.football.teams.filter((team) => teamMatchesFavorite(team.name, favoriteTeamNames)),
     [data.football.teams, favoriteTeamNames],
@@ -392,12 +397,19 @@ function MyTeamsBlock({
   const tables = useMemo(
     () =>
       new Map(
-        data.football.leagues.map((league) => [
-          league.id,
-          buildLeagueTable(data.football.matchesForLeague(league.id)),
-        ]),
+        data.football.leagues.map((league) => {
+          const leagueMatches = data.football.matchesForLeague(league.id);
+          const hasHiddenFinished = leagueMatches.some(
+            (match) =>
+              classifyMatchStatus(match.status) === 'finished' &&
+              match.score_home !== null &&
+              match.score_away !== null &&
+              spoilers.has(spoilerKey('football', match.id)),
+          );
+          return [league.id, hasHiddenFinished ? undefined : buildLeagueTable(leagueMatches)];
+        }),
       ),
-    [data.football],
+    [data.football, spoilers],
   );
   if (!favoriteClubs.length && !f1TeamIds.length) return null;
   return (
@@ -442,12 +454,14 @@ function TodayOverview({
   onOpenMatch,
   onOpenTeam,
   onOpenWeekend,
+  onOpenF1Weekend,
   onOpenF1,
 }: {
   data: TodayPlanData;
   onOpenMatch: (matchId: string, leagueId?: string) => void;
   onOpenTeam: (teamId: string, teamName?: string, leagueId?: string) => void;
   onOpenWeekend: (race: JolpicaRace) => void;
+  onOpenF1Weekend?: (season: string | number, round: string | number) => void;
   onOpenF1: () => void;
 }) {
   const modules = useModules();
@@ -482,8 +496,20 @@ function TodayOverview({
   const layout = useHomeLayout('classic', 'today');
   const [editing, setEditing] = useState(false);
   const [catchupVisible, setCatchupVisible] = useState(false);
+  const openCatchUpEvent = (event: SportsEvent) => {
+    if (event.sport === 'f1' && event.season && event.round) {
+      if (onOpenF1Weekend) onOpenF1Weekend(event.season, event.round);
+      else onOpenF1();
+      return;
+    }
+    if (event.matchId) {
+      onOpenMatch(event.matchId, event.leagueId);
+    }
+  };
   const blocks: Record<HomeWidgetId, ReactNode> = {
-    catchup: <CatchUpPanel block onVisibilityChange={setCatchupVisible} />,
+    catchup: (
+      <CatchUpPanel block onOpen={openCatchUpEvent} onVisibilityChange={setCatchupVisible} />
+    ),
     live: (
       <LiveNowBlock matches={liveMatches} pitchMatches={pitchMatches} onOpenMatch={onOpenMatch} />
     ),
@@ -504,6 +530,16 @@ function TodayOverview({
     (visible.includes('live') && liveMatches.length > 0) ||
     (visible.includes('upcoming') && hasUpcoming) ||
     (visible.includes('teams') && hasTeams);
+  const showScheduleEmptyNote =
+    anyVisibleContent &&
+    visible.includes('live') &&
+    visible.includes('upcoming') &&
+    liveMatches.length === 0 &&
+    !hasUpcoming &&
+    !data.football.matchesLoading &&
+    !data.football.matchesError &&
+    !live.loading &&
+    !live.error;
   const liveFetchedAt = live.fetchedAt;
   const fetchedAt = [data.fetchedAt, liveFetchedAt]
     .filter((value): value is string => !!value && Number.isFinite(Date.parse(value)))
@@ -538,6 +574,11 @@ function TodayOverview({
           message={data.football.matchesError}
           onRetry={data.football.reload}
         />
+      )}
+      {showScheduleEmptyNote && (
+        <p className="muted small today-schedule-empty">
+          Ближайших матчей и заездов в расписании пока нет.
+        </p>
       )}
       <div className="today-blocks">
         {visible.map((id) => (
@@ -576,10 +617,18 @@ export interface TodayViewProps {
   onOpenMatch: (matchId: string, leagueId?: string) => void;
   onOpenTeam: (teamId: string, teamName?: string, leagueId?: string) => void;
   onOpenWeekend: (race: JolpicaRace) => void;
+  onOpenF1Weekend?: (season: string | number, round: string | number) => void;
   onOpenF1: () => void;
 }
 
-function TodayBoard({ mode, onOpenMatch, onOpenTeam, onOpenWeekend, onOpenF1 }: TodayViewProps) {
+function TodayBoard({
+  mode,
+  onOpenMatch,
+  onOpenTeam,
+  onOpenWeekend,
+  onOpenF1Weekend,
+  onOpenF1,
+}: TodayViewProps) {
   const data = useTodayPlanData();
   return (
     <div className="today-view">
@@ -591,6 +640,7 @@ function TodayBoard({ mode, onOpenMatch, onOpenTeam, onOpenWeekend, onOpenF1 }: 
           onOpenMatch={onOpenMatch}
           onOpenTeam={onOpenTeam}
           onOpenWeekend={onOpenWeekend}
+          onOpenF1Weekend={onOpenF1Weekend}
           onOpenF1={onOpenF1}
         />
       )}

@@ -4,6 +4,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   type KeyboardEvent,
@@ -54,10 +55,18 @@ export function ShowcaseShelf({
 }: ShowcaseShelfProps) {
   const titleId = useId();
   const rowRef = useRef<HTMLUListElement>(null);
+  const interactedRef = useRef(false);
   const [atStart, setAtStart] = useState(true);
   const [atEnd, setAtEnd] = useState(true);
   const cards = Children.toArray(children);
+  const cardSignature = cards
+    .map((card, index) => (isValidElement(card) ? String(card.key ?? index) : String(index)))
+    .join('\u0000');
   const Heading = headingLevel === 2 ? 'h2' : 'h3';
+
+  const markInteracted = () => {
+    interactedRef.current = true;
+  };
 
   const updateEnds = useCallback(() => {
     const row = rowRef.current;
@@ -67,22 +76,37 @@ export function ShowcaseShelf({
     setAtEnd(max <= 1 || row.scrollLeft >= max - 1);
   }, []);
 
+  useLayoutEffect(() => {
+    const row = rowRef.current;
+    if (row && !interactedRef.current && row.scrollLeft !== 0) {
+      row.scrollLeft = 0;
+    }
+    updateEnds();
+  }, [cardSignature, updateEnds]);
+
   useEffect(() => {
     updateEnds();
     const row = rowRef.current;
     if (!row) return;
-    row.addEventListener('scroll', updateEnds, { passive: true });
+    const onScroll = () => {
+      if (!interactedRef.current && row.scrollLeft !== 0) {
+        row.scrollLeft = 0;
+      }
+      updateEnds();
+    };
+    row.addEventListener('scroll', onScroll, { passive: true });
     const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(updateEnds) : null;
     observer?.observe(row);
     return () => {
-      row.removeEventListener('scroll', updateEnds);
+      row.removeEventListener('scroll', onScroll);
       observer?.disconnect();
     };
-  }, [updateEnds, cards.length]);
+  }, [updateEnds, cardSignature]);
 
   const page = (direction: 1 | -1) => {
     const row = rowRef.current;
     if (!row) return;
+    interactedRef.current = true;
     smoothScroll(row, direction * row.clientWidth);
   };
 
@@ -104,6 +128,7 @@ export function ShowcaseShelf({
     } else {
       return;
     }
+    interactedRef.current = true;
     event.preventDefault();
     const item = items[next];
     if (item) focusCard(item);
@@ -146,6 +171,11 @@ export function ShowcaseShelf({
           role="list"
           aria-labelledby={titleId}
           onKeyDown={onKeyDown}
+          onFocus={markInteracted}
+          onPointerDown={markInteracted}
+          onMouseDown={markInteracted}
+          onWheel={markInteracted}
+          onTouchStart={markInteracted}
         >
           {cards.map((card, index) => (
             <li

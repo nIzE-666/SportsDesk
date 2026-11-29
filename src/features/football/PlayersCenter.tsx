@@ -353,11 +353,7 @@ function CompareContent({
           tone="error"
           title={`Нет данных: ${a.player.name}`}
           message={a.error}
-          action={
-            <Button variant="quiet" onClick={a.retry}>
-              Повторить
-            </Button>
-          }
+          action={<Button onClick={a.retry}>Повторить</Button>}
         />
       )}
       {b.error && (
@@ -365,11 +361,7 @@ function CompareContent({
           tone="error"
           title={`Нет данных: ${b.player.name}`}
           message={b.error}
-          action={
-            <Button variant="quiet" onClick={b.retry}>
-              Повторить
-            </Button>
-          }
+          action={<Button onClick={b.retry}>Повторить</Button>}
         />
       )}
       <div className="ui-table-scroll players-compare__table">
@@ -677,11 +669,7 @@ export function PlayersCenter({
               tone="error"
               title="Каталог клубов недоступен"
               message={catalogueError}
-              action={
-                <Button variant="quiet" onClick={data.reload}>
-                  Повторить
-                </Button>
-              }
+              action={<Button onClick={data.reload}>Повторить</Button>}
             />
           )}
           {directoryOptions.length > 0 && (

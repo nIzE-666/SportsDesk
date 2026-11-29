@@ -33,13 +33,15 @@ export function TeamBadge({ name, imageUrl, size = 28, side }: TeamBadgeProps) {
   const geometry = { '--badge-size': `${size}px` } as CSSProperties;
 
   if (!imageUrl || broken) {
+    const sizeClass =
+      size <= 22
+        ? ' team-badge-fallback--compact'
+        : size >= 32
+          ? ' team-badge-fallback--large'
+          : '';
     const sideClass = side ? ` team-badge-fallback--${side}` : '';
     return (
-      <span
-        className={`team-badge-fallback${size >= 32 ? ' team-badge-fallback--large' : ''}${sideClass}`}
-        style={geometry}
-        aria-hidden
-      >
+      <span className={`team-badge-fallback${sizeClass}${sideClass}`} style={geometry} aria-hidden>
         {initials(name)}
       </span>
     );

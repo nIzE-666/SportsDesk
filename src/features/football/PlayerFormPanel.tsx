@@ -21,9 +21,25 @@ import {
   type PlayerFormWindow,
 } from './playerForm';
 import { formatHumanDate } from '../../lib/humanDate';
-import { formatDate, getUserTimezone } from './storage';
+import { MATCHES, pluralRu } from '../../lib/plural';
+import { formatDate, useUserTimezone } from './storage';
 import type { MatchSummary } from './types';
 import './playerForm.css';
+
+const GENITIVE_MATCHES = ['матча', 'матчей', 'матчей'] as const;
+
+function recentMatchesPhrase(count: number, capitalized: boolean): string {
+  const noun = pluralRu(count, MATCHES);
+  const adj =
+    noun === 'матч'
+      ? capitalized
+        ? 'Последний'
+        : 'последний'
+      : capitalized
+        ? 'Последние'
+        : 'последние';
+  return `${adj} ${count} ${noun}`;
+}
 
 const METRICS: { key: PlayerFormMetricKey; label: string; unit: string }[] = [
   { key: 'rating', label: 'Рейтинг', unit: '' },
@@ -94,7 +110,7 @@ export function PlayerFormPanel({
   const chosenMetric = METRICS.find((m) => m.key === metric)!;
   const graph = data?.rows.map((row, i) => ({ ...row, index: i + 1, value: row[metric] })) ?? [];
   const average = data?.baseline.metrics[metric].mean ?? null;
-  const tz = getUserTimezone();
+  const tz = useUserTimezone();
   return (
     <Panel className="player-form" aria-label="Форма игрока">
       <PanelHeader
@@ -137,7 +153,7 @@ export function PlayerFormPanel({
           tone="error"
           message={error}
           action={
-            <Button variant="quiet" small onClick={() => void load()}>
+            <Button small onClick={() => void load()}>
               Повторить
             </Button>
           }
@@ -147,11 +163,12 @@ export function PlayerFormPanel({
         <>
           <div className="player-form__coverage">
             <strong>
-              Последние {data.recent.fixtures} матчей команды · показатели есть в{' '}
+              {recentMatchesPhrase(data.recent.fixtures, true)} команды · показатели есть в{' '}
               {data.recent.available}
             </strong>
             <span>
-              База: {data.baseline.fixtures} из {data.totalCandidates} матчей
+              База: {data.baseline.fixtures} из {data.totalCandidates}{' '}
+              {pluralRu(data.totalCandidates, GENITIVE_MATCHES)}
               {data.stale ? ' · есть сохранённые данные' : ''}
               {data.failed ? ` · не загрузились: ${data.failed}` : ''}
             </span>
@@ -202,7 +219,7 @@ export function PlayerFormPanel({
           <div
             className="player-form__chart"
             role="img"
-            aria-label={`График: ${chosenMetric.label}, последние ${data.recent.fixtures} матчей`}
+            aria-label={`График: ${chosenMetric.label}, ${recentMatchesPhrase(data.recent.fixtures, false)}`}
           >
             <ResponsiveContainer width="100%" height={220}>
               <LineChart data={graph} margin={{ top: 15, right: 20, bottom: 12, left: 0 }}>

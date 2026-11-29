@@ -201,7 +201,7 @@ function comebackReasons(steps: readonly GoalStep[], score: Score): InterestReas
 }
 
 function minuteLabel(step: GoalStep): string {
-  return step.added > 0 ? `${step.minute}+${step.added}` : `${step.minute}-й`;
+  return step.added > 0 ? `${step.minute}+${step.added}′` : `${step.minute}-й`;
 }
 
 /**
@@ -238,8 +238,42 @@ function lateReason(steps: readonly GoalStep[], score: Score): InterestReason | 
   return reason('late', text, 2, true);
 }
 
+function isRedCardEventType(eventType: string | undefined): boolean {
+  const normalized = eventType?.toLowerCase();
+  return (
+    normalized === 'redcard' ||
+    normalized === 'red_card' ||
+    normalized === 'second_yellow' ||
+    normalized === 'yellowred'
+  );
+}
+
 function redCardReasons(events: readonly MatchEvent[]): InterestReason[] {
-  const redCards = events.filter((event) => event.event_type === 'redcard').length;
+  const seenPlayers = new Set<string>();
+  const anonBySlot = new Map<string, Set<string>>();
+  let redCards = 0;
+
+  for (const event of events) {
+    if (!isRedCardEventType(event.event_type)) continue;
+    const type = event.event_type.toLowerCase();
+    const playerKey = event.player?.id?.trim() || event.player?.name?.trim().toLowerCase() || '';
+    if (playerKey) {
+      if (seenPlayers.has(playerKey)) continue;
+      seenPlayers.add(playerKey);
+      redCards += 1;
+      continue;
+    }
+    const slot = `${event.team_id ?? ''}:${eventMinute(event) ?? 'na'}:${addedMinutes(event)}`;
+    const seenTypes = anonBySlot.get(slot);
+    if (seenTypes && !seenTypes.has(type)) {
+      // Paired second_yellow + redcard for the same unnamed incident: count once.
+      seenTypes.add(type);
+      continue;
+    }
+    if (!seenTypes) anonBySlot.set(slot, new Set([type]));
+    redCards += 1;
+  }
+
   if (redCards === 0) return [];
   const text = redCards === 1 ? 'удаление' : countRu(redCards, RED_CARD_FORMS);
   return [reason('red-card', text, 1, true)];

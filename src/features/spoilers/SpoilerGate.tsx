@@ -19,6 +19,11 @@ export function HiddenScore({
   return <>{hidden ? mask : children}</>;
 }
 
+const DEFAULT_MESSAGES: Record<SpoilerKind, string> = {
+  football: 'События, статистика и оценки скрыты.',
+  f1: 'Подиум, позиции и результаты сессий скрыты.',
+};
+
 /**
  * Закрывает раскрывающее результат содержимое (события, статистику, оценки),
  * пока событие отмечено «без спойлеров». bypass — для ещё не начавшихся событий.
@@ -27,11 +32,15 @@ export function SpoilerGate({
   kind,
   id,
   bypass = false,
+  title = 'Результат скрыт',
+  message,
   children,
 }: {
   kind: SpoilerKind;
   id: string | null | undefined;
   bypass?: boolean;
+  title?: string;
+  message?: string;
   children: ReactNode;
 }) {
   const hidden = useResultHidden(kind, id);
@@ -40,8 +49,8 @@ export function SpoilerGate({
     <EmptyState
       className="spoiler-gate"
       icon={<EyeOff size={20} />}
-      title="Результат скрыт"
-      message="События, статистика и оценки скрыты."
+      title={title}
+      message={message ?? DEFAULT_MESSAGES[kind]}
       action={
         <Button small onClick={() => revealResult(kind, id)}>
           Показать результат

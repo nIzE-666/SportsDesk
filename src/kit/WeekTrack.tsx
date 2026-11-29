@@ -234,16 +234,30 @@ export function WeekTrack({
   const plotRef = useRef<HTMLDivElement>(null);
   const tipBase = `ui-week-tip-${useId().replace(/:/g, '')}`;
 
-  const format = new Intl.DateTimeFormat('en-CA', {
-    timeZone: timezone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hourCycle: 'h23',
-  });
+  let format: Intl.DateTimeFormat;
+  try {
+    format = new Intl.DateTimeFormat('en-CA', {
+      timeZone: timezone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+    });
+  } catch {
+    format = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'UTC',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+    });
+  }
   const firstDay = startOfDay(wallTime(weekStart, format));
   const nowDate = wallTime(now, format);
   const nowMs = nowDate.getTime();
@@ -356,11 +370,18 @@ export function WeekTrack({
                         placedByDay[index]?.get(event.id) ?? positionOf(starts.get(event.id)!);
                       const crowded =
                         index === nowDay && Math.abs(position - nowBase) < MIN_GAP_STEPS;
-                      const lane = Math.max(
-                        0,
-                        lastPosition.findIndex((last) => position - last >= MIN_TARGET_GAP_STEPS),
+                      const overlapsNow =
+                        index === nowDay && Math.abs(position - nowBase) < MIN_TARGET_GAP_STEPS;
+                      const laneIndex = lastPosition.findIndex(
+                        (last, laneCandidate) =>
+                          !(laneCandidate === 0 && overlapsNow) &&
+                          position - last >= MIN_TARGET_GAP_STEPS,
                       );
+                      const lane = laneIndex >= 0 ? laneIndex : overlapsNow ? 1 : 0;
                       lastPosition[lane] = position;
+                      const weekFraction = (index + position / POSITION_STEPS) / 7;
+                      const tipAlign =
+                        weekFraction < 0.22 ? 'start' : weekFraction > 0.78 ? 'end' : 'center';
                       return (
                         <div
                           className={cx(
@@ -402,7 +423,15 @@ export function WeekTrack({
                             </span>
                           )}
                           {open && (
-                            <div className="ui-week-track__tip" role="tooltip" id={tipId}>
+                            <div
+                              className={cx(
+                                'ui-week-track__tip',
+                                tipAlign === 'start' && 'ui-week-track__tip--align-start',
+                                tipAlign === 'end' && 'ui-week-track__tip--align-end',
+                              )}
+                              role="tooltip"
+                              id={tipId}
+                            >
                               {renderPreview(event.id)}
                             </div>
                           )}

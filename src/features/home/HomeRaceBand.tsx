@@ -33,7 +33,12 @@ export function HomeRaceBand({
       ? [
           {
             label: 'Больше всего отыграл',
-            value: `${highlights.gained.driver} · +${highlights.gained.count}`,
+            value: (
+              <>
+                {highlights.gained.driver}
+                <span className="home-race-gain">{`\u00A0·\u00A0+${highlights.gained.count}`}</span>
+              </>
+            ),
           },
         ]
       : []),

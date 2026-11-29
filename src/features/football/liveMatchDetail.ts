@@ -1,6 +1,7 @@
 import { api } from '../../lib/bridge';
 import { classifyMatchStatus } from '../../lib/sportsIdentity';
 import { clubKey } from './clubNames';
+import { minuteLabel } from './liveFeed';
 import { loadLiveDay, loadLiveNow } from './liveData';
 import { espnSlugForLeague, type LiveMatch, type LiveSource } from './liveSources';
 import type {
@@ -140,8 +141,9 @@ function liveScoreStatusFromEps(eps: string | undefined): {
   if (clean === 'Postp.' || clean === 'Postp') return { status: 'postponed', minute: null };
   if (clean === 'Canc.' || clean === 'Canc') return { status: 'cancelled', minute: null };
   if (clean === 'HT') return { status: 'live', minute: 'HT' };
-  if (/^\d{1,3}(?:\+\d{1,2})?'?$/.test(clean)) {
-    return { status: 'live', minute: clean.endsWith("'") ? clean : `${clean}'` };
+  const formatted = minuteLabel(clean);
+  if (formatted) {
+    return { status: 'live', minute: formatted };
   }
   return { status: 'live', minute: clean };
 }
@@ -440,7 +442,7 @@ export function parseLiveScoreLineups(raw: unknown, detail: MatchDetail): Lineup
 
 function parseClockMinute(display: string | undefined): { minute: number; added?: number } | null {
   if (!display) return null;
-  const match = /^(\d{1,3})'?(?:\+(\d{1,2})'?)?$/.exec(display.trim());
+  const match = /^(\d{1,3})['′]?(?:\+(\d{1,2})['′]?)?$/.exec(display.trim());
   if (!match) return null;
   const minute = Number(match[1]);
   const added = match[2] ? Number(match[2]) : undefined;
@@ -471,7 +473,7 @@ export function parseEspnMatchSummary(
     const clock = asString(st?.displayClock);
     if (stateStr === 'in' || typeName.includes('HALF')) {
       status = 'live';
-      minute = typeName === 'STATUS_HALFTIME' ? 'HT' : (clock ?? null);
+      minute = typeName === 'STATUS_HALFTIME' ? 'HT' : (minuteLabel(clock) ?? clock ?? null);
     } else if (stateStr === 'post' || typeName === 'STATUS_FULL_TIME') {
       status = 'finished';
       minute = null;

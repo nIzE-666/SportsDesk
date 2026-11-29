@@ -416,7 +416,7 @@ function PlayerList({
         {title}
         <span>{players.length}</span>
       </h3>
-      {!players.length && <p className="muted small">Источник пока не указал игроков.</p>}
+      {!players.length && <p className="muted small">Состав пока не опубликован.</p>}
       {players.map((p) => (
         <Button
           key={p.player.player_id}

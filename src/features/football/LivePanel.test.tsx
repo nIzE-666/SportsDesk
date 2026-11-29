@@ -168,7 +168,7 @@ describe('LivePanel', () => {
 
     await chooseLiveFilter(host, 'В игре (1)');
     expect(host.querySelectorAll('.ui-match-row')).toHaveLength(1);
-    expect(rowFor(host, 'Arsenal')?.textContent).toContain("67'");
+    expect(rowFor(host, 'Arsenal')?.textContent).toContain('67′');
     expect(rowFor(host, 'Everton')).toBeNull();
 
     await chooseLiveFilter(host, 'Завершённые (1)');
@@ -235,13 +235,13 @@ describe('LivePanel', () => {
     const live = rowFor(host, 'Arsenal');
     const finished = rowFor(host, 'Everton');
     const scheduled = rowFor(host, 'Aston Villa');
-    expect(live?.textContent).toContain("67'");
+    expect(live?.textContent).toContain('67′');
     expect(live?.textContent).toContain('1 : 0');
-    expect(finished?.textContent).not.toContain("67'");
+    expect(finished?.textContent).not.toContain('67′');
     expect(finished?.textContent).toContain('2 : 1');
     expect(scheduled?.textContent).toContain('—');
     expect(scheduled?.textContent).toContain('22:30');
-    expect(scheduled?.textContent).not.toContain("67'");
+    expect(scheduled?.textContent).not.toContain('67′');
   });
 
   it('shows half-time in words and hides unfamiliar live labels', async () => {
@@ -277,10 +277,10 @@ describe('LivePanel', () => {
     await render();
     expect(rowFor(host, 'Arsenal')?.textContent).toContain('Перерыв');
     expect(rowFor(host, 'Arsenal')?.textContent).not.toContain('HT');
-    expect(rowFor(host, 'Everton')?.textContent).toContain("90+3'");
+    expect(rowFor(host, 'Everton')?.textContent).toContain('90+3′');
     expect(minuteLabel('HT')).toBe('Перерыв');
-    expect(minuteLabel("45+2'")).toBe("45+2'");
-    expect(minuteLabel("90'+6'")).toBe("90'+6'");
+    expect(minuteLabel("45+2'")).toBe('45+2′');
+    expect(minuteLabel("90'+6'")).toBe('90+6′');
     expect(minuteLabel('PEN')).toBeNull();
   });
 
@@ -389,5 +389,31 @@ describe('LivePanel', () => {
     await render();
     expect(host.querySelectorAll('.ui-match-row')).toHaveLength(3);
     expect(host.querySelector('.source-foot')?.textContent).toContain('устаревшими');
+  });
+
+  it('masks a live row hidden by its PitchAPI id even without onOpenMatch', async () => {
+    const { hideResult, revealResult } = await import('../spoilers/spoilerStore');
+    localStorage.clear();
+    hideResult({ kind: 'football', id: 'pitch-live' });
+    vi.mocked(api).mockResolvedValue(reply(LIVE_DAY));
+    await render({
+      pitchMatches: [
+        {
+          leagueId: 'l_4WFCIZ',
+          match: {
+            id: 'pitch-live',
+            status: 'live',
+            home_team: { id: 'arsenal', name: 'Arsenal' },
+            away_team: { id: 'visitor', name: 'Visitor' },
+            time_utc: '2026-11-08T11:30:00Z',
+            score_home: 1,
+            score_away: 0,
+          },
+        },
+      ],
+    });
+    expect(rowFor(host, 'Arsenal')?.textContent).toContain('? : ?');
+    expect(rowFor(host, 'Arsenal')?.textContent).not.toContain('1 : 0');
+    await act(async () => revealResult('football', 'pitch-live'));
   });
 });

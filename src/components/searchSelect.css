@@ -27,6 +27,11 @@
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--color-accent) 28%, transparent);
 }
 
+.search-select-field:has(.search-select-input:focus-visible) {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
 .search-select-icon {
   flex-shrink: 0;
   color: var(--color-text-secondary);
@@ -50,7 +55,7 @@
   opacity: 0.85;
 }
 
-.search-select-input:focus-visible {
+.app-root .search-select-field .search-select-input:focus-visible {
   outline: none;
 }
 

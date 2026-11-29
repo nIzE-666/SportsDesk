@@ -16,6 +16,8 @@ export interface ShowcaseMatchCardProps {
   day?: string;
   home: ShowcaseMatchSide;
   away: ShowcaseMatchSide;
+  /** Hides the score behind an explicit «?» mask instead of unknown dashes. */
+  hideScore?: boolean;
   /** 1–5; `null` hides the meter. */
   interest: number | null;
   /** Why the match is worth a look: «камбэк с 0:2», «8 голов». */
@@ -27,7 +29,8 @@ export interface ShowcaseMatchCardProps {
   className?: string;
 }
 
-function scoreText(score: number | null): string {
+function scoreText(score: number | null, hidden: boolean): string {
+  if (hidden) return '?';
   return score == null || !Number.isFinite(score) ? '–' : String(score);
 }
 
@@ -41,6 +44,7 @@ export function ShowcaseMatchCard({
   day,
   home,
   away,
+  hideScore = false,
   interest,
   reasons = [],
   goals,
@@ -48,11 +52,13 @@ export function ShowcaseMatchCard({
   onOpen,
   className,
 }: ShowcaseMatchCardProps) {
-  const known = home.score != null && away.score != null;
+  const known = !hideScore && home.score != null && away.score != null;
   const homeLost = known && home.score! < away.score!;
   const awayLost = known && away.score! < home.score!;
   const tags = reasons.map((reason) => reason.trim()).filter((reason) => reason.length > 0);
-  const name = `${home.name} ${scoreText(home.score)}:${scoreText(away.score)} ${away.name}, ${competition}`;
+  const name = hideScore
+    ? `${home.name} — ${away.name}, результат скрыт, ${competition}`
+    : `${home.name} ${scoreText(home.score, false)}:${scoreText(away.score, false)} ${away.name}, ${competition}`;
 
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     if (!onOpen || (event.key !== 'Enter' && event.key !== ' ')) return;
@@ -89,16 +95,25 @@ export function ShowcaseMatchCard({
             <span className="ui-showcase-card__name">{away.name}</span>
           </span>
         </div>
-        <span className="ui-showcase-board">
+        <span
+          className={cx('ui-showcase-board', hideScore && 'ui-showcase-board--hidden')}
+          title={hideScore ? 'Результат скрыт' : undefined}
+        >
           <span
-            className={cx('ui-showcase-board__digit', homeLost && 'ui-showcase-board__digit--dim')}
+            className={cx(
+              'ui-showcase-board__digit',
+              (homeLost || hideScore) && 'ui-showcase-board__digit--dim',
+            )}
           >
-            {scoreText(home.score)}
+            {scoreText(home.score, hideScore)}
           </span>
           <span
-            className={cx('ui-showcase-board__digit', awayLost && 'ui-showcase-board__digit--dim')}
+            className={cx(
+              'ui-showcase-board__digit',
+              (awayLost || hideScore) && 'ui-showcase-board__digit--dim',
+            )}
           >
-            {scoreText(away.score)}
+            {scoreText(away.score, hideScore)}
           </span>
         </span>
       </div>

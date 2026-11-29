@@ -8,7 +8,7 @@ import { useNow } from '../../lib/useNow';
 import { useViewState } from '../../lib/useViewState';
 import { useFavorites } from '../football/FavoritesProvider';
 import { useLiveMatches } from '../football/liveData';
-import { formatShortDate, getString, getUserTimezone, STORAGE_KEYS } from '../football/storage';
+import { formatShortDate, getString, STORAGE_KEYS, useUserTimezone } from '../football/storage';
 import {
   readNotificationsEnabled,
   resolveFavoriteTeamNames,
@@ -68,7 +68,7 @@ export function HomeView({
   onOpenWeekend: OpenWeekend;
 }) {
   const now = useNow();
-  const timezone = getUserTimezone();
+  const timezone = useUserTimezone();
   const today = localDayKey(now, timezone);
   const [filter, setFilter] = useViewState<Filter>('home.sport', 'all', isFilter);
   const [offset, setOffset] = useState(0);
@@ -347,9 +347,15 @@ export function HomeView({
       </ShowcaseShelf>
       {live.length > 0 && (
         <section className="home-live" aria-labelledby="home-live-heading">
-          <h2 id="home-live-heading" className="ui-showcase-shelf__title">
-            Сейчас идут
-          </h2>
+          <header className="ui-showcase-shelf__head home-live-head">
+            <h2 id="home-live-heading" className="ui-showcase-shelf__title">
+              <span className="ui-showcase-shelf__mark" aria-hidden="true">
+                //
+              </span>
+              <span className="ui-showcase-shelf__title-text">Сейчас идут</span>
+            </h2>
+            <span className="ui-showcase-shelf__rule" aria-hidden="true" />
+          </header>
           <ul className="home-live-list">
             {live.map((entry) => (
               <li key={entry.live.id}>

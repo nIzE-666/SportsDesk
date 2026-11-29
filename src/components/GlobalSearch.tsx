@@ -94,35 +94,37 @@ export function GlobalSearch({ onNavigate }: { onNavigate: (target: SearchTarget
           className="command-dialog"
         >
           <div className="command-input" ref={panel}>
-            <Search size={20} aria-hidden="true" />
-            <input
-              ref={input}
-              aria-label="Поиск команд, игроков, матчей, разделов и настроек"
-              placeholder="Команда, игрок, матч, раздел или настройка"
-              value={query}
-              role="combobox"
-              aria-expanded="true"
-              aria-controls="global-search-results"
-              aria-autocomplete="list"
-              aria-activedescendant={results.length ? `search-result-${selected}` : undefined}
-              onChange={(e) => {
-                setQuery(e.target.value);
-                setActive(0);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-                  e.preventDefault();
-                  setActive(
-                    (selected + (e.key === 'ArrowDown' ? 1 : -1) + results.length) %
-                      Math.max(1, results.length),
-                  );
-                }
-                if (e.key === 'Enter' && results[selected]) {
-                  e.preventDefault();
-                  choose(results[selected]!);
-                }
-              }}
-            />
+            <div className="command-input-field">
+              <Search size={18} className="command-input-icon" aria-hidden="true" />
+              <input
+                ref={input}
+                aria-label="Поиск команд, игроков, матчей, разделов и настроек"
+                placeholder="Команда, игрок, матч, раздел или настройка"
+                value={query}
+                role="combobox"
+                aria-expanded="true"
+                aria-controls="global-search-results"
+                aria-autocomplete="list"
+                aria-activedescendant={results.length ? `search-result-${selected}` : undefined}
+                onChange={(e) => {
+                  setQuery(e.target.value);
+                  setActive(0);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    setActive(
+                      (selected + (e.key === 'ArrowDown' ? 1 : -1) + results.length) %
+                        Math.max(1, results.length),
+                    );
+                  }
+                  if (e.key === 'Enter' && results[selected]) {
+                    e.preventDefault();
+                    choose(results[selected]!);
+                  }
+                }}
+              />
+            </div>
           </div>
           <p className="command-hint">
             {query ? 'Результаты по загруженным данным' : 'Недавние переходы и разделы'}

@@ -133,17 +133,11 @@ export function MatchAnalysis({
   onSourceStatus?: (status: { fetchedAt: string | null; stale: boolean }) => void;
 }) {
   const { shots, pressure, reload } = useAnalysis(detail.id, liveTick, refreshToken);
-  const timestamps = [shots.fetchedAt, pressure.fetchedAt];
-  const oldest = timestamps.every((value) => value && Number.isFinite(Date.parse(value)))
-    ? (timestamps
-        .filter((value): value is string => !!value)
-        .sort((a, b) => Date.parse(a) - Date.parse(b))[0] ?? null)
-    : null;
-  const stale =
-    !!shots.stale ||
-    !!pressure.stale ||
-    (!!shots.error && !!shots.data) ||
-    (!!pressure.error && !!pressure.data);
+  const validTimestamps = [shots.fetchedAt, pressure.fetchedAt]
+    .filter((value): value is string => !!value && Number.isFinite(Date.parse(value)))
+    .sort((a, b) => Date.parse(a) - Date.parse(b));
+  const oldest = validTimestamps[0] ?? null;
+  const stale = !!shots.stale || !!pressure.stale || !!shots.error || !!pressure.error;
   useEffect(() => {
     onSourceStatus?.({ fetchedAt: oldest, stale });
   }, [onSourceStatus, oldest, stale]);
@@ -193,7 +187,7 @@ export function MatchAnalysis({
         )}
       </header>
       <Panel className="analysis-pressure">
-        <h3 title="Показатель источника, а не вероятность гола">Давление по ходу матча</h3>
+        <h3 title="Индекс давления по ходу матча, а не вероятность гола">Давление по ходу матча</h3>
         <p className="muted small">
           Выше нуля — давление {detail.home_team.name}, ниже — {detail.away_team.name}.
         </p>
@@ -203,7 +197,7 @@ export function MatchAnalysis({
         ) : pressure.data?.points.length ? (
           <PressureChart data={pressure.data} detail={detail} />
         ) : pressure.data ? (
-          <p className="muted">Источник не опубликовал давление для этого матча.</p>
+          <p className="muted">Данных о давлении для этого матча нет.</p>
         ) : null}
         {!!pressure.data?.rejected && (
           <p className="analysis-notice">
@@ -219,7 +213,7 @@ export function MatchAnalysis({
         ) : !shots.data ? (
           <p className="muted">Данные об ударах недоступны.</p>
         ) : !knownShots.length ? (
-          <p className="muted">Источник не опубликовал удары для этого матча.</p>
+          <p className="muted">Данных об ударах для этого матча нет.</p>
         ) : (
           <>
             <div className="analysis-filters">
@@ -501,6 +495,10 @@ function PressureChart({ data, detail }: { data: PressureData; detail: MatchDeta
   const scale = Math.max(1, ...data.points.map((p) => Math.abs(p.value)));
   const left = 56;
   const plotWidth = 872;
+  const midY = 76;
+  const maxH = 58;
+  const topY = midY - maxH;
+  const bottomY = midY + maxH;
   const xAt = (minute: number) => left + (minute / end) * plotWidth;
   return (
     <>
@@ -510,14 +508,16 @@ function PressureChart({ data, detail }: { data: PressureData; detail: MatchDeta
         role="img"
         aria-label={`Давление: ${detail.home_team.name} выше нуля, ${detail.away_team.name} ниже нуля; численные значения в раскрываемой таблице`}
       >
-        <path className="analysis-grid" d={`M${left} 76H${left + plotWidth}`} />
-        <text x={left - 8} y="26" textAnchor="end">
+        <path className="analysis-grid" d={`M${left} ${topY}H${left + plotWidth}`} />
+        <path className="analysis-grid" d={`M${left} ${midY}H${left + plotWidth}`} />
+        <path className="analysis-grid" d={`M${left} ${bottomY}H${left + plotWidth}`} />
+        <text x={left - 8} y={topY} dominantBaseline="central" textAnchor="end">
           {formatAxisScale(scale)}
         </text>
-        <text x={left - 8} y="80" textAnchor="end">
+        <text x={left - 8} y={midY} dominantBaseline="central" textAnchor="end">
           0
         </text>
-        <text x={left - 8} y="138" textAnchor="end">
+        <text x={left - 8} y={bottomY} dominantBaseline="central" textAnchor="end">
           {formatAxisScale(-scale)}
         </text>
         {data.points.map((p) => (
@@ -526,8 +526,8 @@ function PressureChart({ data, detail }: { data: PressureData; detail: MatchDeta
             className={`analysis-pressure-bar ${p.value >= 0 ? 'home' : 'away'}`}
             x1={xAt(p.minute)}
             x2={xAt(p.minute)}
-            y1="76"
-            y2={76 - (p.value / scale) * 58}
+            y1={midY}
+            y2={midY - (p.value / scale) * maxH}
           >
             <title>{`${formatPressureMinute(p.minute)} · ${p.value}`}</title>
           </line>
@@ -553,7 +553,7 @@ function PressureChart({ data, detail }: { data: PressureData; detail: MatchDeta
             <thead>
               <tr>
                 <th scope="col" className="ui-table__num">
-                  Минута источника
+                  Минута
                 </th>
                 <th scope="col" className="ui-table__num">
                   Индекс давления

@@ -1,10 +1,10 @@
-import { ArrowUpRight } from 'lucide-react';
+import { ChevronRight } from 'lucide-react';
 import { EventCover } from '../../components/EventCover';
 import TeamBadge from '../../components/TeamBadge';
 import { Badge, Button } from '../../kit';
 import { classifyMatchStatus, matchStateLabel } from '../../lib/sportsIdentity';
 import { formatHumanDateTime } from '../../lib/humanDate';
-import { getUserTimezone } from './storage';
+import { useUserTimezone } from './storage';
 import type { MatchSummary } from './types';
 import { SPOILER_MASK, useResultHidden } from '../spoilers/spoilerStore';
 
@@ -50,6 +50,7 @@ export function FeaturedMatchCover({
   onOpenMatch: (id: string) => void;
   onSeeAllMatches: () => void;
 }) {
+  const timezone = useUserTimezone();
   const state = match ? classifyMatchStatus(match.status, match.status_text) : 'unknown';
   const scored = state === 'live' || state === 'finished';
   const spoilerHidden = useResultHidden('football', match?.id);
@@ -93,12 +94,12 @@ export function FeaturedMatchCover({
             {score}
           </div>
           <p>
-            {formatHumanDateTime(match.time_utc ?? match.date, getUserTimezone())}
+            {formatHumanDateTime(match.time_utc ?? match.date, timezone)}
             {match.round_name ? ` · ${match.round_name}` : ''}
           </p>
           <div className="event-cover-actions">
             <Button variant="primary" onClick={() => onOpenMatch(match.id)}>
-              {state === 'finished' ? 'Разбор матча' : 'Открыть матч'} <ArrowUpRight size={16} />
+              {state === 'finished' ? 'Разбор матча' : 'Открыть матч'} <ChevronRight size={16} />
             </Button>
             <Badge
               variant={state === 'live' ? 'live' : 'neutral'}
@@ -115,7 +116,7 @@ export function FeaturedMatchCover({
             {loading ? 'Загружаем расписание и результаты.' : 'Доступные встречи показаны ниже.'}
           </p>
           <Button variant="primary" onClick={onSeeAllMatches}>
-            Все матчи <ArrowUpRight size={16} />
+            Все матчи <ChevronRight size={16} />
           </Button>
         </>
       )}

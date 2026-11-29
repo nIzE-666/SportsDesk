@@ -38,6 +38,7 @@ export interface MatchDetail {
   date?: string;
   time_utc?: string;
   status: string;
+  status_text?: string;
   score_home: number | null;
   score_away: number | null;
   round_name?: string;

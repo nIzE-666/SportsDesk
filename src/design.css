@@ -797,9 +797,6 @@ img {
   gap: var(--space-12);
   flex-wrap: wrap;
 }
-.comparison-picker > svg {
-  color: var(--color-accent);
-}
 .comparison-picker select {
   flex: 1 1 200px;
   min-width: 160px;
@@ -1288,7 +1285,7 @@ img {
 }
 
 @media (max-width: 1260px) {
-  .app-root[data-theme] .content {
+  .app-root[data-theme] .content:not(.shell-content) {
     padding: var(--space-24) var(--space-16);
   }
   .event-cover-content {
@@ -1301,7 +1298,7 @@ img {
   }
 }
 @media (max-width: 720px) {
-  .app-root[data-theme] .content {
+  .app-root[data-theme] .content:not(.shell-content) {
     padding: var(--space-16) var(--space-12);
   }
   .event-cover {

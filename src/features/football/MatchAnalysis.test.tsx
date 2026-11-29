@@ -230,8 +230,8 @@ it('keeps empty analytics usable and marks stale cache data', async () => {
     stale: true,
   }));
   await render();
-  expect(host.textContent).toContain('Источник не опубликовал удары');
-  expect(host.textContent).toContain('Источник не опубликовал давление');
+  expect(host.textContent).toContain('Данных об ударах для этого матча нет.');
+  expect(host.textContent).toContain('Данных о давлении для этого матча нет.');
   expect(host.textContent).toContain('сохранённые данные могут быть устаревшими');
   expect(host.querySelectorAll('.source-foot')).toHaveLength(1);
   expect(host.querySelector('button')?.disabled).toBe(false);

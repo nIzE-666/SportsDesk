@@ -102,6 +102,7 @@ describe('helpers', () => {
     expect(opponentName(fixture, 'b')).toBe('A');
     expect(opponentName(fixture, 'z')).toBe('');
     expect(f1TeamName('mercedes')).toBe('Mercedes');
-    expect(f1TeamName('unknown-team')).toBe('unknown-team');
+    expect(f1TeamName('rb')).toBe('Racing Bulls');
+    expect(f1TeamName('unknown-team')).toBe('Unknown Team');
   });
 });

@@ -1,12 +1,14 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { EyeOff, RefreshCw } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import TeamBadge from '../../components/TeamBadge';
 import { api } from '../../lib/bridge';
 import { LEAGUES } from '../../lib/navigationMetadata';
 import { retainResource } from '../../lib/resourceHealth';
 import { LoadingBlock, ErrorBlock, EmptyBlock } from '../../components/StateViews';
 import { SourceLine } from '../../components/SourceLine';
-import { Button, Panel } from '../../kit';
-import { teamMatchesFavorite } from '../../lib/sportsIdentity';
+import { Button, EmptyState, Panel } from '../../kit';
+import { classifyMatchStatus, teamMatchesFavorite } from '../../lib/sportsIdentity';
+import { spoilerKey, useSpoilerSet } from '../spoilers/spoilerStore';
 import { clubKey } from './clubNames';
 import { useFavorites } from './FavoritesProvider';
 import type { SportScoreStandings, SportScoreStandingRow } from './types';
@@ -73,7 +75,7 @@ export function StandingsTable({
 }) {
   const { favoriteTeamNames } = useFavorites();
   return (
-    <div className="ui-table-scroll">
+    <div className="ui-table-scroll standings-table-scroll">
       <table className="ui-table standings-table" aria-label={ariaLabel}>
         <thead>
           <tr>
@@ -169,14 +171,33 @@ export function StandingsView({
   onOpenTeam: (id: string) => void;
 }) {
   const slug = SLUG_BY_LEAGUE[data.selectedLeagueId];
+  const spoilers = useSpoilerSet();
   const [stored, setStored] = useState<{ slug: string; data: SportScoreStandings } | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [fetchedAt, setFetchedAt] = useState<string | null>(null);
   const [stale, setStale] = useState(false);
+  const [revealedScope, setRevealedScope] = useState<string | null>(null);
   const reqIdRef = useRef(0);
 
   const standings = stored && stored.slug === slug ? stored.data : null;
+  const hiddenLeagueMatchIds = useMemo(
+    () =>
+      (data.matches ?? [])
+        .filter(
+          (match) =>
+            classifyMatchStatus(match.status, match.status_text) === 'finished' &&
+            spoilers.has(spoilerKey('football', match.id)),
+        )
+        .map((match) => match.id)
+        .sort(),
+    [data.matches, spoilers],
+  );
+  const spoilerScope =
+    hiddenLeagueMatchIds.length > 0
+      ? `${data.selectedLeagueId}:${data.season}:${hiddenLeagueMatchIds.join(',')}`
+      : null;
+  const tableGated = spoilerScope !== null && revealedScope !== spoilerScope;
 
   useEffect(
     () =>
@@ -246,8 +267,14 @@ export function StandingsView({
           </p>
         </div>
         <div className="dashboard-head-actions">
-          <Button onClick={load} disabled={loading || !slug}>
-            {loading ? 'Обновление…' : 'Обновить'}
+          <Button
+            variant="quiet"
+            onClick={load}
+            disabled={!slug}
+            busy={loading}
+            icon={<RefreshCw size={14} aria-hidden="true" />}
+          >
+            Обновить
           </Button>
         </div>
       </div>
@@ -262,16 +289,31 @@ export function StandingsView({
       {slug && loading && !standings && <LoadingBlock label="Загрузка таблицы…" rows={6} />}
       {slug && error && <ErrorBlock title="Таблица недоступна" message={error} onRetry={load} />}
 
-      {tables.map((table, i) => (
-        <Panel key={i} className="standings-panel">
-          {table.group && <h2 className="ui-panel__title">{table.group}</h2>}
-          <StandingsTable
-            ariaLabel={table.group ?? 'Турнирная таблица'}
-            rows={table.rows.map((row) => leagueRow(row, data))}
-            onTeam={(row) => row.teamId && onOpenTeam(row.teamId)}
-          />
-        </Panel>
-      ))}
+      {tableGated && tables.length > 0 && (
+        <EmptyState
+          className="spoiler-gate"
+          icon={<EyeOff size={20} />}
+          title="Таблица скрыта"
+          message="В этой лиге есть матчи со скрытым счётом — таблица может раскрыть их результат."
+          action={
+            <Button small onClick={() => setRevealedScope(spoilerScope)}>
+              Показать таблицу
+            </Button>
+          }
+        />
+      )}
+
+      {!tableGated &&
+        tables.map((table, i) => (
+          <Panel key={i} className="standings-panel">
+            {table.group && <h2 className="ui-panel__title">{table.group}</h2>}
+            <StandingsTable
+              ariaLabel={table.group ?? 'Турнирная таблица'}
+              rows={table.rows.map((row) => leagueRow(row, data))}
+              onTeam={(row) => row.teamId && onOpenTeam(row.teamId)}
+            />
+          </Panel>
+        ))}
 
       {standings && tables.length === 0 && (
         <EmptyBlock title="Пустая таблица" message="Источник вернул таблицу без строк." />

@@ -71,7 +71,7 @@ describe('LiveScore detail parsers', () => {
       Tr1: '3',
       Tr2: '1',
     });
-    expect(sb).toEqual({ status: 'live', minute: "71'", scoreHome: 3, scoreAway: 1 });
+    expect(sb).toEqual({ status: 'live', minute: '71′', scoreHome: 3, scoreAway: 1 });
 
     const incidents = parseLiveScoreIncidents(
       {
@@ -273,7 +273,7 @@ describe('ESPN summary parser & snapshot fetcher', () => {
     expect(snap).toMatchObject({
       source: 'espn',
       status: 'live',
-      minute: "62'",
+      minute: '62′',
       scoreHome: 2,
       scoreAway: 1,
     });
@@ -339,7 +339,7 @@ describe('ESPN summary parser & snapshot fetcher', () => {
     expect(snap).toMatchObject({
       source: 'livescore',
       status: 'live',
-      minute: "55'",
+      minute: '55′',
       scoreHome: 1,
       scoreAway: 0,
     });

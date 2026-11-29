@@ -59,6 +59,10 @@ it('renders captions in the right form, or nothing', async () => {
     await act(async () => root.render(<CompetitionInsights teams={0} played={0} goals={0} />));
     expect(host.querySelector('.insights-row')).toBeNull();
     expect(host.textContent).toBe('');
+    await act(async () =>
+      root.render(<CompetitionInsights teams={36} played={1} goals={2} hiddenCount={3} />),
+    );
+    expect(host.textContent).toContain('Сводка без скрытых матчей (3).');
   } finally {
     await act(async () => root.unmount());
     host.remove();

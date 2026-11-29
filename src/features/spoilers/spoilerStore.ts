@@ -201,6 +201,8 @@ export function scoreText(
 }
 
 export const HIDDEN_EVENT_BODY = 'Результат скрыт — откройте матч и нажмите «Показать результат».';
+export const HIDDEN_F1_EVENT_BODY =
+  'Результат скрыт — откройте уикенд и нажмите «Показать результат».';
 export const HIDDEN_EVENT_TITLE = 'Событие матча';
 export const HIDDEN_F1_EVENT_TITLE = 'Событие Формулы 1';
 
@@ -252,5 +254,6 @@ export function spoilerSafeBody(
     round?: string;
   },
 ): string {
-  return isEventHidden(hidden, event) ? HIDDEN_EVENT_BODY : event.body;
+  if (!isEventHidden(hidden, event)) return event.body;
+  return event.sport === 'f1' ? HIDDEN_F1_EVENT_BODY : HIDDEN_EVENT_BODY;
 }

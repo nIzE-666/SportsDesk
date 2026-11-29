@@ -121,6 +121,7 @@ export function FinishedTile({
           ...toShowcaseTeam(match.summary.away_team),
           score: hidden ? null : scoreValue(match.summary.score_away),
         }}
+        hideScore={hidden}
         interest={hidden && opening.hideInterest ? null : homeInterest(match)}
         reasons={rating?.reasons.slice(0, 3).map((reason) => reason.text)}
         goals={goals.length ? goals : undefined}
@@ -206,7 +207,7 @@ export function FixtureHero({
   timezone: string;
 }) {
   const [revealed, setRevealed] = useState(false);
-  const hidden = opening.isHidden(match) && !revealed;
+  const hidden = !match.upcoming && opening.isHidden(match) && !revealed;
   const rating = match.finished && hidden ? spoilerSafe(match.finished) : match.finished;
   const reasons = (rating?.reasons ?? match.upcoming?.reasons)
     ?.slice(0, 3)

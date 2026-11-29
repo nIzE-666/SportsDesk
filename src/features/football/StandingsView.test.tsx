@@ -10,6 +10,7 @@ vi.mock('../../lib/bridge', () => ({
 
 import { StandingsView } from './StandingsView';
 import type { UseFootballResult } from './useFootballData';
+import { hideResult, revealResult } from '../spoilers/spoilerStore';
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -104,4 +105,45 @@ it('drops stale responses when switching leagues before an earlier request settl
   });
   expect(host.textContent).toContain('Real Madrid');
   expect(host.textContent).not.toContain('Arsenal');
+});
+
+it('gates standings when a finished match in the league is hidden and reveals on request', async () => {
+  localStorage.clear();
+  hideResult({ kind: 'football', id: 'hidden-epl-match' });
+  apiMock.mockResolvedValue({
+    payload: {
+      tables: [{ rows: [{ position: 1, team: 'Arsenal', played: 10, points: 27 }] }],
+    },
+    fetchedAt: '2026-11-22T12:00:00Z',
+    stale: false,
+  });
+
+  const data = {
+    ...footballData('l_4WFCIZ'),
+    matches: [
+      {
+        id: 'hidden-epl-match',
+        status: 'finished',
+        home_team: { id: 'arsenal', name: 'Arsenal' },
+        away_team: { id: 'chelsea', name: 'Chelsea' },
+        score_home: 2,
+        score_away: 1,
+      },
+    ],
+  } as unknown as UseFootballResult;
+
+  await act(async () => {
+    root.render(<StandingsView data={data} onOpenTeam={() => {}} />);
+  });
+
+  expect(host.textContent).toContain('Таблица скрыта');
+  expect(host.textContent).not.toContain('Arsenal');
+
+  const reveal = [...host.querySelectorAll('button')].find((b) =>
+    b.textContent?.includes('Показать таблицу'),
+  );
+  expect(reveal).toBeDefined();
+  await act(async () => reveal!.click());
+  expect(host.textContent).toContain('Arsenal');
+  await act(async () => revealResult('football', 'hidden-epl-match'));
 });

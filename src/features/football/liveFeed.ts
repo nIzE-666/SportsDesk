@@ -90,11 +90,15 @@ export async function loadLiveFeed(automatic = false): Promise<LiveFeed> {
 export const isLiveFixture = (m: LiveMatch) =>
   classifyMatchStatus(m.status, m.status_text) === 'live';
 
-const NUMERIC_MINUTE = /^\d{1,3}(?:'\+\d{1,2}|\+\d{1,2}|)'$/;
+const NUMERIC_MINUTE = /^(\d{1,3})(?:\s*['′]?\s*\+\s*(\d{1,2}))?\s*['′]?$/;
 
-/** `HT` reads as a word; an unfamiliar live label is left out instead of shown raw. */
-export function minuteLabel(minute: string | null): string | null {
+/** `HT` reads as a word; numeric minutes normalize to `′` (`45'+2'` → `45+2′`). */
+export function minuteLabel(minute: string | null | undefined): string | null {
   if (!minute) return null;
-  if (minute === 'HT') return 'Перерыв';
-  return NUMERIC_MINUTE.test(minute) ? minute : null;
+  const clean = minute.trim();
+  if (!clean) return null;
+  if (clean.toUpperCase() === 'HT') return 'Перерыв';
+  const match = NUMERIC_MINUTE.exec(clean);
+  if (!match) return null;
+  return match[2] ? `${match[1]}+${match[2]}′` : `${match[1]}′`;
 }

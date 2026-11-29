@@ -13,7 +13,7 @@ import {
 import { isCompetitionVisible, useModules } from '../../lib/modules';
 import { LEAGUES } from '../../lib/navigationMetadata';
 import { useViewState } from '../../lib/useViewState';
-import { useResultHidden } from '../spoilers/spoilerStore';
+import { spoilerKey, useSpoilerSet } from '../spoilers/spoilerStore';
 import { CUP_COMPETITIONS } from '../ucl/cups';
 import { clubKey } from './clubNames';
 import { useFavorites } from './FavoritesProvider';
@@ -229,9 +229,12 @@ function LiveRow({
   pitchMatches: readonly PitchMatchReference[];
   onOpenMatch?: (matchId: string) => void;
 }) {
-  const clickableId =
-    onOpenMatch && pitchMatches.length > 0 ? findPitchMatchId(match, pitchMatches) : null;
-  const hidden = useResultHidden('football', clickableId ?? match.id);
+  const spoilers = useSpoilerSet();
+  const pitchMatchId = pitchMatches.length > 0 ? findPitchMatchId(match, pitchMatches) : null;
+  const clickableId = onOpenMatch ? pitchMatchId : null;
+  const hidden =
+    (pitchMatchId !== null && spoilers.has(spoilerKey('football', pitchMatchId))) ||
+    spoilers.has(spoilerKey('football', match.id));
   const kickoff = match.state === 'scheduled' ? kickoffTime(match.kickoffUtc, timezone) : null;
   const minute = minuteLabel(match.minute);
   return (
