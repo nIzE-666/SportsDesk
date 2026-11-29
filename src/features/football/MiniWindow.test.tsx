@@ -64,7 +64,7 @@ it('keeps showing the matches of favourite clubs with a compact stale bar and dr
     'false',
   );
   expect(host.querySelector('.ui-match-row')?.textContent).toContain('Arsenal2 : 1Chelsea');
-  expect(host.querySelector('.ui-match-row__time')?.textContent).toBe("67'");
+  expect(host.querySelector('.ui-match-row__time')?.textContent).toBe('67′');
   expect(host.querySelector('.ui-match-row__state')?.textContent).toBe('Идёт');
   expect(host.querySelector('.mini-stale-bar')?.textContent).toContain(
     'Показаны сохранённые данные',

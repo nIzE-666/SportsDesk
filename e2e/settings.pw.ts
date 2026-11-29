@@ -248,8 +248,8 @@ test('dependent notification switches look off while the master is off and keep 
 
   await visitNotifications();
   await expect(switchInput('Уведомления')).not.toBeChecked();
-  await expect(switchInput('Напоминать о сессиях Формулы-1')).toBeChecked();
-  await expect(switchInput('Напоминать о сессиях Формулы-1')).toBeDisabled();
+  await expect(switchInput('Напоминать о сессиях Формулы 1')).toBeChecked();
+  await expect(switchInput('Напоминать о сессиях Формулы 1')).toBeDisabled();
   for (const event of ['Голы и изменения счёта', 'Начало матча', 'Итог матча', 'Напоминания'])
     await expect(switchInput(event)).toBeDisabled();
 
@@ -258,8 +258,8 @@ test('dependent notification switches look off while the master is off and keep 
   await page.reload();
   await visitNotifications();
   await expect(switchInput('Уведомления')).toBeChecked();
-  await expect(switchInput('Напоминать о сессиях Формулы-1')).toBeChecked();
-  await expect(switchInput('Напоминать о сессиях Формулы-1')).toBeEnabled();
+  await expect(switchInput('Напоминать о сессиях Формулы 1')).toBeChecked();
+  await expect(switchInput('Напоминать о сессиях Формулы 1')).toBeEnabled();
   for (const event of ['Голы и изменения счёта', 'Начало матча', 'Итог матча', 'Напоминания']) {
     await expect(switchInput(event)).toBeChecked();
     await expect(switchInput(event)).toBeEnabled();
