@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
  */
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const shots = join(root, 'docs', 'readme');
-const FRAMES = ['today', 'match', 'tournament', 'club', 'f1', 'my'];
+const FRAMES = ['home', 'today', 'match', 'tournament', 'club', 'f1', 'my'];
 const THEMES = ['light', 'dark'];
 const FRAME_SECONDS = 2.5;
 const MAX_BYTES = 4 * 1024 * 1024;

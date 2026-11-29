@@ -207,8 +207,12 @@ for (const theme of ['light', 'dark'] as const) {
 
     await page.goto('/');
     await expect(page.locator('.today-view')).toBeVisible();
-    await expect(page.locator('[data-block="live"]')).toContainText("67'");
+    await expect(page.locator('[data-block="live"]')).toContainText('67′');
     await shot('today');
+
+    await rail('Главное').click();
+    await expect(page.locator('.home-screen')).toBeVisible();
+    await shot('home');
 
     await rail('Футбол').click();
     await tab('Матчи').click();
