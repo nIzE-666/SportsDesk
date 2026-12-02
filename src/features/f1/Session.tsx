@@ -1,11 +1,10 @@
 import { PersonAvatar } from '../../components/PersonAvatar';
 import { CircleDot, Radio, Timer } from 'lucide-react';
-import { useEffect, useMemo } from 'react';
+import { Suspense, lazy, useEffect, useMemo } from 'react';
 import { useViewState } from '../../lib/useViewState';
 import { useNow } from '../../lib/useNow';
 import { useUserTimezone } from '../football/storage';
 import { useSeason } from './SeasonContext';
-import { RacePacePanel } from './RacePacePanel';
 import { isCompleted, isMeetingCompleted, pickDefaultSession } from './analysisChoice';
 import { meetingTitle, sessionNameLabel, sessionShortDate } from './analysisLabels';
 import { useApiResource } from './api';
@@ -19,6 +18,10 @@ import type { AnalysisSelection } from './useAnalysisSelection';
 import type { OpenF1Driver } from './types';
 import { SpoilerGate } from '../spoilers/SpoilerGate';
 import { f1SpoilerId } from '../spoilers/spoilerStore';
+
+const RacePacePanel = lazy(() =>
+  import('./RacePacePanel').then((m) => ({ default: m.RacePacePanel })),
+);
 
 function compoundLabel(compound: string | null | undefined): string {
   const c = (compound ?? '').toLowerCase();
@@ -295,12 +298,14 @@ export function Session({
 
       {mode === 'pace' && selectedSession && (
         <SpoilerGate kind="f1" id={displayedSpoilerId} bypass={sessionIsFuture}>
-          <RacePacePanel
-            key={selectedSession.session_key}
-            session={selectedSession}
-            drivers={driverList}
-            initialDriver={effectiveDriverNumber}
-          />
+          <Suspense fallback={<State kind="loading" title="Загрузка темпа…" />}>
+            <RacePacePanel
+              key={selectedSession.session_key}
+              session={selectedSession}
+              drivers={driverList}
+              initialDriver={effectiveDriverNumber}
+            />
+          </Suspense>
         </SpoilerGate>
       )}
       <div className="session-details" hidden={mode === 'pace'}>

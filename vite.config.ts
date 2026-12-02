@@ -7,6 +7,8 @@ import { fileURLToPath } from 'node:url';
 import { devBridgePlugin } from './dev/bridge';
 
 const rootDir = path.dirname(fileURLToPath(import.meta.url));
+const RECHARTS_MODULES =
+  /[\\/]node_modules[\\/](?:recharts|recharts-scale|victory-vendor|d3-[^\\/]+|internmap|decimal\.js-light|lodash|react-smooth|eventemitter3|tiny-invariant|clsx|react-is)(?:[\\/]|$)/;
 
 export default defineConfig({
   plugins: [react(), devBridgePlugin()],
@@ -31,8 +33,16 @@ export default defineConfig({
     minify: 'esbuild',
     sourcemap: false,
     chunkSizeWarningLimit: 1400,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (RECHARTS_MODULES.test(id)) return 'recharts';
+        },
+      },
+    },
   },
   test: {
+    pool: 'vmThreads',
     exclude: [...configDefaults.exclude, '.claude/**', '.scratch/**'],
   },
 });

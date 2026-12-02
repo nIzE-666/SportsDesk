@@ -9,6 +9,8 @@
  * диагностика.
  */
 
+import { tryGetDateTimeFormatter } from './intlCache';
+
 const WEEKDAYS = ['вс', 'пн', 'вт', 'ср', 'чт', 'пт', 'сб'] as const;
 const MONTHS = [
   'янв.',
@@ -59,29 +61,27 @@ function calendarParts(value: string): Parts | null {
 /** Год, месяц, день, часы и минуты момента времени в часовом поясе; неизвестный пояс даёт null. */
 function zonedParts(date: Date, timeZone: string): Parts | null {
   if (Number.isNaN(date.getTime())) return null;
-  try {
-    const parts = new Intl.DateTimeFormat('en-US', {
-      timeZone,
-      hourCycle: 'h23',
-      year: 'numeric',
-      month: 'numeric',
-      day: 'numeric',
-      hour: 'numeric',
-      minute: 'numeric',
-    }).formatToParts(date);
-    const get = (type: Intl.DateTimeFormatPartTypes) =>
-      Number(parts.find((part) => part.type === type)?.value);
-    const result: Parts = {
-      year: get('year'),
-      month: get('month'),
-      day: get('day'),
-      hour: get('hour') % 24,
-      minute: get('minute'),
-    };
-    return Object.values(result).every((part) => Number.isFinite(part)) ? result : null;
-  } catch {
-    return null;
-  }
+  const formatter = tryGetDateTimeFormatter('en-US', {
+    timeZone,
+    hourCycle: 'h23',
+    year: 'numeric',
+    month: 'numeric',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: 'numeric',
+  });
+  if (!formatter) return null;
+  const parts = formatter.formatToParts(date);
+  const get = (type: Intl.DateTimeFormatPartTypes) =>
+    Number(parts.find((part) => part.type === type)?.value);
+  const result: Parts = {
+    year: get('year'),
+    month: get('month'),
+    day: get('day'),
+    hour: get('hour') % 24,
+    minute: get('minute'),
+  };
+  return Object.values(result).every((part) => Number.isFinite(part)) ? result : null;
 }
 
 function describe(value: HumanDateInput, timeZone: string, now: number, withTime: boolean): string {

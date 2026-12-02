@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowLeft, Star } from 'lucide-react';
 import { api } from '../../lib/bridge';
 import { PersonAvatar } from '../../components/PersonAvatar';
@@ -6,9 +6,12 @@ import { Button, Panel, Skeleton } from '../../kit';
 import { useFavorites } from './FavoritesProvider';
 import { PlayerProfile } from './MatchPlayers';
 import { SeasonPlayerPanel } from './SeasonPlayerPanel';
-import { PlayerFormPanel } from './PlayerFormPanel';
 import { loadSquad } from './squad';
 import type { FavoritePlayer, MatchDetail, MatchSummary, PlayerMatchEntry } from './types';
+
+const PlayerFormPanel = lazy(() =>
+  import('./PlayerFormPanel').then((m) => ({ default: m.PlayerFormPanel })),
+);
 
 export function SavedPlayerProfile({
   player,
@@ -105,13 +108,21 @@ export function SavedPlayerProfile({
         </Panel>
       )}
       <div className="players-profile__panels">
-        <PlayerFormPanel
-          playerId={player.id}
-          teamId={player.teamId ?? ''}
-          teamName={player.teamName ?? ''}
-          matches={matches}
-          onOpenMatch={onOpenMatch}
-        />
+        <Suspense
+          fallback={
+            <Panel className="player-form" aria-label="Форма игрока">
+              <Skeleton />
+            </Panel>
+          }
+        >
+          <PlayerFormPanel
+            playerId={player.id}
+            teamId={player.teamId ?? ''}
+            teamName={player.teamName ?? ''}
+            matches={matches}
+            onOpenMatch={onOpenMatch}
+          />
+        </Suspense>
         <SeasonPlayerPanel
           playerId={player.id}
           teamId={player.teamId ?? ''}

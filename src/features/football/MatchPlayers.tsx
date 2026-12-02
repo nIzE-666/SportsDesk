@@ -1,13 +1,12 @@
 import { PersonAvatar } from '../../components/PersonAvatar';
 import { SearchSelect } from '../../components/SearchSelect';
 import { ArrowLeft, Star } from 'lucide-react';
-import { useMemo } from 'react';
+import { Suspense, lazy, useMemo } from 'react';
 import { EmptyBlock, LoadingBlock } from '../../components/StateViews';
 import { Badge, Button, Panel, PanelHeader, StatTile } from '../../kit';
 import { useViewState } from '../../lib/useViewState';
 import { useFavorites } from './FavoritesProvider';
 import { SeasonPlayerPanel } from './SeasonPlayerPanel';
-import { PlayerFormPanel } from './PlayerFormPanel';
 import { formatHumanDate } from '../../lib/humanDate';
 import { useUserTimezone } from './storage';
 import { formatDistanceStat, formatTeamStat, statGroupLabel, statLabel } from './statLabels';
@@ -19,6 +18,10 @@ import type {
   PlayerStatGroup,
   StatValue,
 } from './types';
+
+const PlayerFormPanel = lazy(() =>
+  import('./PlayerFormPanel').then((m) => ({ default: m.PlayerFormPanel })),
+);
 
 const PER90_ALLOWED_KEYS = new Set<string>([
   'goals',
@@ -141,13 +144,15 @@ export function PlayersTab({
     return (
       <>
         <PlayerProfile entry={selected} detail={detail} onBack={() => setSelectedId(null)} />
-        <PlayerFormPanel
-          playerId={selected.player.id}
-          teamId={selected.team_id}
-          teamName={playerTeamName(selected, detail)}
-          matches={seasonMatches}
-          onOpenMatch={onOpenMatch}
-        />
+        <Suspense fallback={<LoadingBlock label="Загружаем форму игрока…" rows={2} />}>
+          <PlayerFormPanel
+            playerId={selected.player.id}
+            teamId={selected.team_id}
+            teamName={playerTeamName(selected, detail)}
+            matches={seasonMatches}
+            onOpenMatch={onOpenMatch}
+          />
+        </Suspense>
         <SeasonPlayerPanel
           playerId={selected.player.id}
           teamId={selected.team_id}

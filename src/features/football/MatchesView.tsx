@@ -15,6 +15,7 @@ import {
   type MatchRowStatus,
 } from '../../kit';
 import { isTauriRuntime, rpc } from '../../lib/bridge';
+import { tryGetDateTimeFormatter } from '../../lib/intlCache';
 import { isMatchesFilter, MATCHES_FILTER_VIEW_KEY, type MatchesFilter } from '../../lib/navigation';
 import { classifyMatchStatus } from '../../lib/sportsIdentity';
 import { useViewState } from '../../lib/useViewState';
@@ -54,23 +55,14 @@ function roundLabel(value: string): string {
   return /^\d+$/u.test(value) ? `Тур ${value}` : value;
 }
 
-const timeFormatterCache = new Map<string, Intl.DateTimeFormat>();
-
 function clockTime(value: string | null, timezone: string): string | null {
   if (!value || value.length === 10) return null;
-  let formatter = timeFormatterCache.get(timezone);
-  if (!formatter) {
-    try {
-      formatter = new Intl.DateTimeFormat('ru-RU', {
-        timeZone: timezone,
-        hour: '2-digit',
-        minute: '2-digit',
-      });
-    } catch {
-      return null;
-    }
-    timeFormatterCache.set(timezone, formatter);
-  }
+  const formatter = tryGetDateTimeFormatter('ru-RU', {
+    timeZone: timezone,
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+  if (!formatter) return null;
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return null;
   return formatter.format(date);

@@ -1,4 +1,5 @@
 import { classifyMatchStatus, type MatchState } from '../../lib/sportsIdentity';
+import { tryGetDateTimeFormatter } from '../../lib/intlCache';
 import { LEAGUES } from '../../lib/navigationMetadata';
 import type { MatchStripGoal } from '../../kit';
 import { CUP_COMPETITIONS } from '../ucl/cupMetadata';
@@ -82,16 +83,13 @@ function validDate(ms: number): Date | null {
 export function localDayKey(ms: number, timeZone: string): string {
   const date = validDate(ms);
   if (!date) return '';
-  try {
-    return new Intl.DateTimeFormat('en-CA', {
-      timeZone,
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    }).format(date);
-  } catch {
-    return date.toISOString().slice(0, 10);
-  }
+  const fmt = tryGetDateTimeFormatter('en-CA', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  });
+  return fmt ? fmt.format(date) : date.toISOString().slice(0, 10);
 }
 
 /** Adds whole calendar days to a `YYYY-MM-DD` key without touching time zones. */
@@ -107,31 +105,29 @@ export function shiftDayKey(day: string, days: number): string {
 function zoneOffsetMs(ms: number, timeZone: string): number {
   const date = validDate(ms);
   if (!date) return 0;
-  try {
-    const parts = new Intl.DateTimeFormat('en-US', {
-      timeZone,
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-      hourCycle: 'h23',
-    }).formatToParts(date);
-    const part = (type: Intl.DateTimeFormatPartTypes) =>
-      Number(parts.find((item) => item.type === type)?.value ?? 0);
-    const wallClock = Date.UTC(
-      part('year'),
-      part('month') - 1,
-      part('day'),
-      part('hour'),
-      part('minute'),
-      part('second'),
-    );
-    return wallClock - Math.floor(ms / 1000) * 1000;
-  } catch {
-    return 0;
-  }
+  const fmt = tryGetDateTimeFormatter('en-US', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+  });
+  if (!fmt) return 0;
+  const parts = fmt.formatToParts(date);
+  const part = (type: Intl.DateTimeFormatPartTypes) =>
+    Number(parts.find((item) => item.type === type)?.value ?? 0);
+  const wallClock = Date.UTC(
+    part('year'),
+    part('month') - 1,
+    part('day'),
+    part('hour'),
+    part('minute'),
+    part('second'),
+  );
+  return wallClock - Math.floor(ms / 1000) * 1000;
 }
 
 /** First instant of a local calendar day, in UTC milliseconds. */

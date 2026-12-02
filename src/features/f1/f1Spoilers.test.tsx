@@ -191,6 +191,7 @@ let root: Root;
 async function settle() {
   for (let i = 0; i < 6; i += 1) {
     await act(async () => {
+      await vi.dynamicImportSettled();
       await Promise.resolve();
     });
   }

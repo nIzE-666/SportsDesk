@@ -3,6 +3,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api, type ApiReply } from '../../lib/bridge';
+import { setString, STORAGE_KEYS } from '../football/storage';
 import { LEAGUES } from '../../lib/navigationMetadata';
 import { getHealthSnapshot, recordFailure } from '../../lib/resourceHealth';
 import { CUP_COMPETITIONS } from '../ucl/cupMetadata';
@@ -485,5 +486,21 @@ describe('useHomeWeek', () => {
     expect(after[0]).toBe('date/2026-11-09?status=all');
     expect(after.at(-1)).toBe('date/2026-11-24?status=all');
     expect(after).toHaveLength(16);
+  });
+
+  it('reacts to timezone changes through useUserTimezone', async () => {
+    vi.mocked(api).mockImplementation((_source, path) => {
+      if (path.startsWith('date/')) return Promise.resolve(reply({ data: { matches: [] } }));
+      if (path.startsWith('leagues/')) return Promise.resolve(reply({ data: { matches: [] } }));
+      return Promise.resolve(reply({ data: { events: [] } }));
+    });
+
+    await act(async () => root.render(<Probe now={NOW} />));
+    await flush();
+    expect(current.timezone).toBe('UTC');
+
+    await act(async () => setString(STORAGE_KEYS.timezone, 'Asia/Tokyo'));
+    await flush();
+    expect(current.timezone).toBe('Asia/Tokyo');
   });
 });

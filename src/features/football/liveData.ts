@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../../lib/bridge';
+import { tryGetDateTimeFormatter } from '../../lib/intlCache';
 import type { MatchSummary } from './types';
 import { getString, getUserTimezone } from './storage';
 import { clubKey } from './clubNames';
@@ -102,20 +103,16 @@ function addDays(value: string, days: number): string {
 }
 
 function zoneFormatter(timeZone: string): Intl.DateTimeFormat | null {
-  try {
-    return new Intl.DateTimeFormat('en-US', {
-      timeZone,
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-      hourCycle: 'h23',
-    });
-  } catch {
-    return null;
-  }
+  return tryGetDateTimeFormatter('en-US', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+  });
 }
 
 function zonedParts(date: Date, formatter: Intl.DateTimeFormat): ZonedParts | null {

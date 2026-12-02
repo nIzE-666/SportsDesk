@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import { formatHumanDateTime } from '../../lib/humanDate';
+import { tryGetDateTimeFormatter } from '../../lib/intlCache';
 
 const PREFIX = 'sportsdesk.';
 
@@ -69,12 +70,7 @@ const DEFAULT_TZ = 'Asia/Yakutsk';
 
 export function isValidTimezone(timezone: string): boolean {
   if (!timezone || timezone !== timezone.trim()) return false;
-  try {
-    new Intl.DateTimeFormat('en-US', { timeZone: timezone });
-    return true;
-  } catch {
-    return false;
-  }
+  return tryGetDateTimeFormatter('en-US', { timeZone: timezone }) !== null;
 }
 
 export function getUserTimezone(): string {
@@ -140,32 +136,25 @@ export function formatDateTime(iso: string | null | undefined, timezone: string)
   if (/^\d{4}-\d{2}-\d{2}$/.test(iso)) return formatShortDate(iso, timezone);
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return '—';
-  try {
-    const fmt = new Intl.DateTimeFormat('ru-RU', {
-      timeZone: timezone,
-      day: 'numeric',
-      month: 'short',
-      hour: '2-digit',
-      minute: '2-digit',
-    });
-    return fmt.format(date);
-  } catch {
-    return date.toISOString();
-  }
+  const fmt = tryGetDateTimeFormatter('ru-RU', {
+    timeZone: timezone,
+    day: 'numeric',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+  return fmt ? fmt.format(date) : date.toISOString();
 }
 
 /** День по календарю часового пояса в виде «2026-11-10» — для сравнения «сегодня / вчера». */
 function dayKey(date: Date, timezone: string): string | null {
-  try {
-    return new Intl.DateTimeFormat('en-CA', {
-      timeZone: timezone,
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    }).format(date);
-  } catch {
-    return null;
-  }
+  const fmt = tryGetDateTimeFormatter('en-CA', {
+    timeZone: timezone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  });
+  return fmt ? fmt.format(date) : null;
 }
 
 /**
@@ -181,17 +170,12 @@ export function formatUpdatedAt(
   const date = new Date(iso);
   if (Number.isNaN(date.getTime()) || /^\d{4}-\d{2}-\d{2}$/.test(iso))
     return formatHumanDateTime(iso, timezone, now);
-  const time = (() => {
-    try {
-      return new Intl.DateTimeFormat('ru-RU', {
-        timeZone: timezone,
-        hour: '2-digit',
-        minute: '2-digit',
-      }).format(date);
-    } catch {
-      return null;
-    }
-  })();
+  const time =
+    tryGetDateTimeFormatter('ru-RU', {
+      timeZone: timezone,
+      hour: '2-digit',
+      minute: '2-digit',
+    })?.format(date) ?? null;
   const day = dayKey(date, timezone);
   if (!time || !day) return formatHumanDateTime(iso, timezone, now);
   if (day === dayKey(new Date(now), timezone)) return time;
@@ -206,21 +190,18 @@ export function formatDate(iso: string | null | undefined, timezone: string): st
   if (/^\d{4}-\d{2}-\d{2}$/.test(iso)) return iso;
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
-  try {
-    const parts = new Intl.DateTimeFormat('ru-RU', {
-      timeZone: timezone,
-      day: 'numeric',
-      month: 'long',
-      year: 'numeric',
-    }).formatToParts(d);
-    const get = (t: string) => parts.find((p) => p.type === t)?.value ?? '';
-    const monthNum = Number(
-      new Intl.DateTimeFormat('en-US', { timeZone: timezone, month: 'numeric' }).format(d),
-    );
-    return `${get('day')} ${RU_MONTHS[monthNum - 1] ?? ''} ${get('year')}`.trim();
-  } catch {
-    return iso;
-  }
+  const fullFmt = tryGetDateTimeFormatter('ru-RU', {
+    timeZone: timezone,
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+  });
+  const monthFmt = tryGetDateTimeFormatter('en-US', { timeZone: timezone, month: 'numeric' });
+  if (!fullFmt || !monthFmt) return iso;
+  const parts = fullFmt.formatToParts(d);
+  const get = (t: string) => parts.find((p) => p.type === t)?.value ?? '';
+  const monthNum = Number(monthFmt.format(d));
+  return `${get('day')} ${RU_MONTHS[monthNum - 1] ?? ''} ${get('year')}`.trim();
 }
 
 export function formatShortDate(iso: string | null | undefined, timezone: string): string {
@@ -230,15 +211,12 @@ export function formatShortDate(iso: string | null | undefined, timezone: string
   if (/^\d{4}-\d{2}-\d{2}$/.test(iso)) return iso;
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
-  try {
-    const day = new Intl.DateTimeFormat('ru-RU', { timeZone: timezone, day: 'numeric' }).format(d);
-    const monthNum = Number(
-      new Intl.DateTimeFormat('en-US', { timeZone: timezone, month: 'numeric' }).format(d),
-    );
-    return `${day} ${RU_MONTHS_SHORT[monthNum - 1] ?? ''}`;
-  } catch {
-    return iso;
-  }
+  const dayFmt = tryGetDateTimeFormatter('ru-RU', { timeZone: timezone, day: 'numeric' });
+  const monthFmt = tryGetDateTimeFormatter('en-US', { timeZone: timezone, month: 'numeric' });
+  if (!dayFmt || !monthFmt) return iso;
+  const day = dayFmt.format(d);
+  const monthNum = Number(monthFmt.format(d));
+  return `${day} ${RU_MONTHS_SHORT[monthNum - 1] ?? ''}`;
 }
 
 /** Calendar-only values have no timezone and must never be shifted to another day. */

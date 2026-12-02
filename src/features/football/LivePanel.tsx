@@ -10,6 +10,7 @@ import {
   Skeleton,
   type MatchRowStatus,
 } from '../../kit';
+import { tryGetDateTimeFormatter } from '../../lib/intlCache';
 import { isCompetitionVisible, useModules } from '../../lib/modules';
 import { LEAGUES } from '../../lib/navigationMetadata';
 import { useViewState } from '../../lib/useViewState';
@@ -45,23 +46,14 @@ const STATE_LABELS: Record<LiveState, string> = {
   unknown: 'Статус уточняется',
 };
 
-const timeFormatterCache = new Map<string, Intl.DateTimeFormat>();
-
 function kickoffTime(iso: string | null, timezone: string): string | null {
   if (!iso) return null;
-  let formatter = timeFormatterCache.get(timezone);
-  if (!formatter) {
-    try {
-      formatter = new Intl.DateTimeFormat('ru-RU', {
-        timeZone: timezone,
-        hour: '2-digit',
-        minute: '2-digit',
-      });
-    } catch {
-      return null;
-    }
-    timeFormatterCache.set(timezone, formatter);
-  }
+  const formatter = tryGetDateTimeFormatter('ru-RU', {
+    timeZone: timezone,
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+  if (!formatter) return null;
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return null;
   return formatter.format(date);

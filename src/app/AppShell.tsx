@@ -1,10 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { LEAGUES } from '../lib/navigationMetadata';
 import { competitionKind, type ShellRoute } from '../lib/navigation';
 import { useModules } from '../lib/modules';
 import type { SportsEvent } from '../features/events/EventCenter';
 import { useUnreadEvents } from '../features/events/unreadEvents';
-import { EventsDrawer } from './EventsDrawer';
 import { useHiddenCompetitionRedirect } from './competitionRouting';
 import { NavRail } from './NavRail';
 import { PageHeader } from './PageHeader';
@@ -13,6 +12,10 @@ import { headerTabs } from './shellModel';
 import type { FrameProps } from './frame';
 import './shell.css';
 import './focus.css';
+
+const EventsDrawer = lazy(() =>
+  import('./EventsDrawer').then((m) => ({ default: m.EventsDrawer })),
+);
 
 const TODAY: ShellRoute = { kind: 'today', mode: 'today' };
 
@@ -59,6 +62,11 @@ export function AppShell(props: FrameProps) {
       ? TODAY
       : rememberedPage;
   const drawerOpen = eventsOpen || route.kind === 'events';
+  const wasDrawerOpen = useRef(false);
+  useEffect(() => {
+    if (wasDrawerOpen.current && !drawerOpen) bellRef.current?.focus();
+    wasDrawerOpen.current = drawerOpen;
+  }, [drawerOpen]);
   const closeEvents = () => {
     setEventsOpen(false);
     if (route.kind === 'events') navigate(pageRoute);
@@ -157,12 +165,16 @@ export function AppShell(props: FrameProps) {
               />
             </div>
           </main>
-          <EventsDrawer
-            open={drawerOpen}
-            onClose={closeEvents}
-            onOpenEvent={openEvent}
-            returnFocusRef={bellRef}
-          />
+          {drawerOpen && (
+            <Suspense fallback={null}>
+              <EventsDrawer
+                open
+                onClose={closeEvents}
+                onOpenEvent={openEvent}
+                returnFocusRef={bellRef}
+              />
+            </Suspense>
+          )}
         </div>
       </div>
     </div>

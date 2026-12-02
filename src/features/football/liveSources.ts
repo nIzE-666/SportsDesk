@@ -1,3 +1,4 @@
+import { tryGetDateTimeFormatter } from '../../lib/intlCache';
 import { clubKey } from './clubNames';
 
 /**
@@ -368,17 +369,13 @@ function zonedDay(formatter: Intl.DateTimeFormat, date: Date): string | null {
  */
 export function onLocalDay(matches: LiveMatch[], isoDate: string, timeZone: string): LiveMatch[] {
   if (!Array.isArray(matches) || !isIsoDate(isoDate)) return [];
-  let formatter: Intl.DateTimeFormat;
-  try {
-    formatter = new Intl.DateTimeFormat('en-US', {
-      timeZone,
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    });
-  } catch {
-    return [];
-  }
+  const formatter = tryGetDateTimeFormatter('en-US', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  });
+  if (!formatter) return [];
   return matches.filter((match) => {
     if (!match || typeof match.kickoffUtc !== 'string') return false;
     const date = new Date(match.kickoffUtc);

@@ -12,6 +12,7 @@ import {
 import { useNow } from '../../lib/useNow';
 import { pluralRu } from '../../lib/plural';
 import { formatHumanDate } from '../../lib/humanDate';
+import { getDateTimeFormatter, tryGetDateTimeFormatter } from '../../lib/intlCache';
 import { WatchEventButton } from '../../lib/watchIntent';
 import { useViewState } from '../../lib/useViewState';
 import { EmptyBlock, ErrorBlock, LoadingBlock } from '../../components/StateViews';
@@ -46,19 +47,10 @@ import {
 import './planner.css';
 
 function time(timestamp: number, tz: string) {
-  try {
-    return new Intl.DateTimeFormat('ru-RU', {
-      hour: '2-digit',
-      minute: '2-digit',
-      timeZone: tz,
-    }).format(timestamp);
-  } catch {
-    return new Intl.DateTimeFormat('ru-RU', {
-      hour: '2-digit',
-      minute: '2-digit',
-      timeZone: 'UTC',
-    }).format(timestamp);
-  }
+  const fmt =
+    tryGetDateTimeFormatter('ru-RU', { hour: '2-digit', minute: '2-digit', timeZone: tz }) ??
+    getDateTimeFormatter('ru-RU', { hour: '2-digit', minute: '2-digit', timeZone: 'UTC' });
+  return fmt.format(timestamp);
 }
 /** «сегодня», «завтра», «сб, 14 нояб.». */
 function dayLabel(date: string, tz: string, now: number) {

@@ -119,9 +119,6 @@ img {
   letter-spacing: -1px;
   font-weight: 750;
 }
-.heading-dot {
-  color: var(--color-accent);
-}
 .eyebrow {
   display: inline-flex;
   align-items: center;
@@ -229,12 +226,6 @@ img {
   font-weight: 700;
   flex-shrink: 0;
 }
-.editorial-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr);
-  gap: var(--space-16);
-  align-items: start;
-}
 
 .small {
   font-size: var(--text-12);
@@ -317,8 +308,7 @@ img {
 .matches-view,
 .standings-view,
 .team-view,
-.match-detail,
-.live-view {
+.match-detail {
   display: flex;
   flex-direction: column;
   gap: var(--space-16);
@@ -345,15 +335,6 @@ img {
   flex-wrap: wrap;
   padding: var(--space-16) var(--space-16);
 }
-.filter-group {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-8);
-}
-.filter-group label,
-.filter-group > span {
-  font-size: var(--text-12);
-}
 .filters-bar select {
   font-size: var(--text-13);
   max-width: 255px;
@@ -375,23 +356,6 @@ img {
   width: 100%;
   padding: var(--space-8) 0;
   font-size: var(--text-13);
-}
-
-.mt-teams {
-  display: flex;
-  align-items: center;
-  gap: var(--space-8);
-  min-width: 0;
-  background: none;
-  border: 0;
-  text-align: left;
-  color: var(--color-text);
-  font-size: var(--text-13);
-}
-.mt-score {
-  text-align: center;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
 }
 
 .md-topbar {
@@ -429,17 +393,6 @@ img {
       transparent 70%
     ),
     var(--color-surface-1);
-}
-.md-team {
-  display: flex;
-  align-items: center;
-  gap: var(--space-16);
-  font-weight: 650;
-  font-size: var(--text-16);
-}
-.md-team.right {
-  justify-content: flex-end;
-  text-align: right;
 }
 .md-center {
   display: flex;
@@ -597,15 +550,6 @@ img {
 .compare-b {
   font-weight: 700;
 }
-.team-header {
-  display: flex;
-  gap: 20px;
-  align-items: center;
-}
-.team-header h1 {
-  margin: 0;
-  font-size: var(--text-24);
-}
 .team-picker {
   display: flex;
   flex-wrap: wrap;
@@ -621,9 +565,6 @@ img {
 .f1-overview-grid {
   gap: var(--space-16);
 }
-.f1-title {
-  letter-spacing: -0.4px;
-}
 .f1-sourcebar {
   opacity: 0.7;
   font-size: var(--text-12);
@@ -633,9 +574,6 @@ img {
   border-bottom: 1px solid var(--color-border);
 }
 
-.f1-root .f1-eyebrow {
-  font-size: var(--text-12);
-}
 .f1-root .f1-muted {
   line-height: 1.7;
 }
@@ -656,19 +594,11 @@ img {
   background: color-mix(in srgb, var(--color-text-tertiary) 44%, transparent);
 }
 @media (max-width: 1260px) {
-  .editorial-grid {
-    grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
-    gap: var(--space-12);
-  }
   .panel {
     padding: var(--space-16);
   }
 }
 @media (max-width: 1050px) {
-  .editorial-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
   .players-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -695,93 +625,9 @@ img {
     grid-template-columns: 1fr 1fr 1fr;
     padding: var(--space-16);
   }
-  .md-team {
-    flex-direction: column;
-    font-size: var(--text-13);
-  }
-  .md-team.right {
-    flex-direction: column-reverse;
-  }
   .md-score {
     font-size: var(--text-24);
   }
-
-  .mt-teams {
-    font-size: var(--text-12);
-  }
-}
-.season-player-panel {
-  margin-top: var(--space-16);
-}
-
-.season-progress {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-12);
-  margin: 20px 0;
-  color: var(--color-accent);
-  font-size: var(--text-12);
-}
-.season-progress progress {
-  width: 100%;
-  height: 6px;
-  accent-color: var(--color-accent);
-}
-.season-coverage {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-12);
-  flex-wrap: wrap;
-  margin: 20px 0;
-  padding: var(--space-12);
-  background: color-mix(in srgb, var(--color-accent) 7%, transparent);
-  border-radius: var(--radius-md);
-}
-.season-coverage strong {
-  font-size: var(--text-13);
-}
-.season-coverage > span {
-  font-size: var(--text-12);
-  color: var(--color-text-secondary);
-}
-.season-metrics {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: var(--space-12);
-}
-
-.season-recent-title {
-  font-size: var(--text-13);
-  margin: var(--space-24) 0 var(--space-16);
-}
-.season-match-list > button {
-  display: flex;
-  align-items: center;
-  gap: var(--space-24);
-  text-align: left;
-  width: 100%;
-  background: none;
-  border: 0;
-  border-top: 1px solid var(--color-border);
-  padding: var(--space-12) 0;
-  font-size: var(--text-12);
-}
-.season-match-list > button > span:first-child {
-  flex: 1;
-  font-size: var(--text-12);
-  color: var(--color-text-secondary);
-}
-.season-match-list strong {
-  display: block;
-  font-size: var(--text-13);
-  color: var(--color-text);
-  margin-top: var(--space-4);
-  font-weight: 500;
-}
-.season-match-list b {
-  color: var(--color-accent);
-  font-size: var(--text-14);
 }
 .season-error {
   color: var(--color-error);
@@ -896,17 +742,10 @@ img {
   .versus-driver h2 {
     font-size: var(--text-16);
   }
-
-  .season-metrics {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
 }
 @media (max-width: 760px) {
   .versus-grid {
     grid-template-columns: minmax(0, 1fr);
-  }
-  .season-metrics {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   }
   .comparison-picker {
     gap: var(--space-8);
@@ -928,11 +767,6 @@ img {
   }
 }
 
-.filters-bar .filter-group.grow {
-  flex: 1 1 220px;
-  min-width: min(100%, 220px);
-}
-
 /* Shared reading scale and controls across football, racing and the viewing plan. */
 .app-root .section-title h2 {
   font-size: var(--text-16);
@@ -947,21 +781,12 @@ img {
 .app-root[data-scheme='light'] input {
   color-scheme: light;
 }
-.app-root .f1-eyebrow {
-  letter-spacing: 0.07em;
-  line-height: 1.6;
-}
-.app-root .f1-title {
-  line-height: 1.35;
-}
 .calendar-page,
 .session-details {
   display: grid;
   gap: 20px;
 }
-.player-form-panel > .section-title,
-.race-pace-panel > .section-title,
-.pc-picker > .section-title {
+.race-pace-panel > .section-title {
   margin-bottom: 0;
 }
 .analysis-subtitle {
@@ -969,18 +794,6 @@ img {
   font-size: var(--text-12);
   line-height: 1.6;
   margin: var(--space-8) 0 0;
-}
-.analysis-description {
-  margin: 0;
-  color: var(--color-text-secondary);
-  font-size: var(--text-13);
-  line-height: 1.7;
-  max-width: 900px;
-}
-.analysis-control-group {
-  display: flex;
-  gap: var(--space-4);
-  flex-wrap: wrap;
 }
 .analysis-footer {
   display: flex;
@@ -1059,9 +872,6 @@ img {
 .app-root[data-theme] .section-heading h1 {
   margin: 0;
 }
-.app-root[data-theme] .section-heading .heading-dot {
-  display: none;
-}
 .app-root[data-theme] .eyebrow {
   font-size: var(--text-12);
   line-height: 16px;
@@ -1085,13 +895,6 @@ img {
   font-size: var(--text-16);
   line-height: 24px;
   font-weight: 600;
-}
-
-.app-root[data-theme] .editorial-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
-  gap: var(--space-16);
-  align-items: start;
 }
 
 .app-root[data-theme] .insights-row {
@@ -1202,16 +1005,6 @@ img {
   padding: 0;
   margin: 0;
 }
-.app-root[data-theme] .f1-title {
-  font-weight: 600;
-}
-.app-root[data-theme] .f1-eyebrow {
-  font-size: var(--text-12);
-  line-height: 20px;
-  text-transform: none;
-  letter-spacing: 0.02em;
-  font-weight: 500;
-}
 .app-root[data-theme] .f1-card {
   padding: var(--space-16);
 }
@@ -1220,9 +1013,6 @@ img {
   grid-template-columns: minmax(110px, 0.8fr) minmax(0, 1fr);
   padding-block: var(--space-8);
   border-color: var(--color-border);
-}
-.app-root[data-theme] .f1-grid {
-  gap: var(--space-16);
 }
 .app-root[data-theme] .f1-muted {
   color: var(--color-text-secondary);
@@ -1235,18 +1025,6 @@ img {
 }
 .app-root[data-theme] .md-center {
   gap: var(--space-4);
-}
-.app-root[data-theme] .md-meta-strip {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: var(--space-8) var(--space-24);
-  padding-inline: var(--space-16);
-}
-.app-root[data-theme] .md-team {
-  font-size: var(--text-20);
-  line-height: 28px;
-  font-weight: 600;
 }
 .app-root[data-theme] .md-score {
   font-size: var(--text-32);
@@ -1290,11 +1068,6 @@ img {
   }
   .event-cover-content {
     padding: var(--space-16);
-  }
-}
-@media (max-width: 1050px) {
-  .app-root[data-theme] .editorial-grid {
-    grid-template-columns: minmax(0, 1fr);
   }
 }
 @media (max-width: 720px) {

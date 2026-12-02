@@ -13,8 +13,109 @@ export interface ApiReply {
   failure?: ApiFailure;
 }
 
+const RESPONSE_CACHE_MAX_ENTRIES = 64;
+const RESPONSE_CACHE_TTL_MS = 5_000;
+const INDEXED_CACHE_MAX_ENTRIES = 256;
+
+type TransportToken = 'tauri' | typeof fetch;
+
+interface CachedReply {
+  reply: ApiReply;
+  storedAt: number;
+  expiresAt: number;
+  transport: TransportToken;
+}
+
+const responseCache = new Map<string, CachedReply>();
+const lastIndexedFetchedAt = new Map<string, string>();
+
 function isTauri(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+}
+
+function currentTransport(): TransportToken {
+  return isTauri() ? 'tauri' : fetch;
+}
+
+function cacheKey(source: Source, path: string): string {
+  return `${source}:${path}`;
+}
+
+function isCacheableRequest(source: Source, path: string): boolean {
+  if (
+    source === 'livescore' &&
+    (path.startsWith('live/') ||
+      path.startsWith('scoreboard/') ||
+      path.startsWith('incidents/') ||
+      path.startsWith('statistics/') ||
+      path.startsWith('lineups/'))
+  ) {
+    return false;
+  }
+  if (source === 'espn' && (path.includes('scoreboard') || path.includes('/summary'))) {
+    return false;
+  }
+  if (source === 'pitch' && path.startsWith('date/')) {
+    return false;
+  }
+  return true;
+}
+
+function readCachedReply(source: Source, path: string): ApiReply | null {
+  const key = cacheKey(source, path);
+  const entry = responseCache.get(key);
+  if (!entry) return null;
+  const now = Date.now();
+  if (entry.transport !== currentTransport() || now < entry.storedAt || now >= entry.expiresAt) {
+    responseCache.delete(key);
+    return null;
+  }
+  responseCache.delete(key);
+  responseCache.set(key, entry);
+  return entry.reply;
+}
+
+function writeCachedReply(source: Source, path: string, reply: ApiReply): void {
+  if (reply.stale || !isCacheableRequest(source, path)) return;
+  const key = cacheKey(source, path);
+  const now = Date.now();
+  responseCache.delete(key);
+  while (responseCache.size >= RESPONSE_CACHE_MAX_ENTRIES) {
+    const oldest = responseCache.keys().next().value;
+    if (oldest === undefined) break;
+    responseCache.delete(oldest);
+  }
+  responseCache.set(key, {
+    reply,
+    storedAt: now,
+    expiresAt: now + RESPONSE_CACHE_TTL_MS,
+    transport: currentTransport(),
+  });
+}
+
+function maybeIndexSportsPayload(source: Source, path: string, reply: ApiReply): void {
+  const key = cacheKey(source, path);
+  if (reply.fetchedAt && lastIndexedFetchedAt.get(key) === reply.fetchedAt) return;
+  try {
+    indexSportsPayload(source, path, reply.payload);
+    if (reply.fetchedAt) {
+      lastIndexedFetchedAt.delete(key);
+      while (lastIndexedFetchedAt.size >= INDEXED_CACHE_MAX_ENTRIES) {
+        const oldest = lastIndexedFetchedAt.keys().next().value;
+        if (oldest === undefined) break;
+        lastIndexedFetchedAt.delete(oldest);
+      }
+      lastIndexedFetchedAt.set(key, reply.fetchedAt);
+    }
+  } catch {
+    /* Search cannot block sports data. */
+  }
+}
+
+/** Test-only helper to clear the in-memory response memo and search-index dedupe state. */
+export function __resetBridgeCacheForTest(): void {
+  responseCache.clear();
+  lastIndexedFetchedAt.clear();
 }
 
 /** Public helper for feature code that needs the runtime check. */
@@ -37,14 +138,15 @@ function browserFetch(input: string, init?: RequestInit): Promise<Response> {
 
 /** Raw transport for data requests. Never used for rpc. */
 async function rawApi(source: Source, path: string): Promise<ApiReply> {
+  if (isCacheableRequest(source, path)) {
+    const cached = readCachedReply(source, path);
+    if (cached) return cached;
+  }
   if (isTauri()) {
     try {
       const reply = await invokeTauri<ApiReply>('api_request', { source, path });
-      try {
-        indexSportsPayload(source, path, reply.payload);
-      } catch {
-        /* Search cannot block sports data. */
-      }
+      maybeIndexSportsPayload(source, path, reply);
+      writeCachedReply(source, path, reply);
       return reply;
     } catch (err) {
       throw asApiError(err);
@@ -77,12 +179,10 @@ async function rawApi(source: Source, path: string): Promise<ApiReply> {
     typeof body.fetchedAt !== 'string'
   )
     throw new ApiError('BadPayload');
-  try {
-    indexSportsPayload(source, path, body.payload);
-  } catch {
-    /* Search cannot block sports data. */
-  }
-  return body as ApiReply;
+  const reply = body as ApiReply;
+  maybeIndexSportsPayload(source, path, reply);
+  writeCachedReply(source, path, reply);
+  return reply;
 }
 
 /**

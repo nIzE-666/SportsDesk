@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 import { subscribePlaybackContext } from '../atmosphere/playbackContext';
 import { usePollerSync } from './usePoller';
-import { useProfileMirror } from '../settings/profileBackup';
+import { useProfileMirror } from '../settings/profileMirror';
 
 /**
  * SportsNotifications is now a thin client of the Rust background poller.

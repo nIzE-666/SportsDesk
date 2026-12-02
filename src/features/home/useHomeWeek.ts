@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import '../../kit/showcaseFonts';
 import { api } from '../../lib/bridge';
 import { isCompetitionVisibleWith, useModules } from '../../lib/modules';
 import { retainResource } from '../../lib/resourceHealth';
-import { getUserTimezone } from '../football/storage';
+import { useUserTimezone } from '../football/storage';
 import type { MatchSummary } from '../football/types';
 import {
   archiveDay,
@@ -118,7 +119,7 @@ function weekRequests(queue: ReturnType<typeof createTaskQueue>) {
  * the whole week.
  */
 export function useHomeWeek(now: number, weekStart?: string, enabled = true): HomeWeekData {
-  const timeZone = getUserTimezone();
+  const timeZone = useUserTimezone();
   const modules = useModules();
   const followedIds = useMemo(
     () =>

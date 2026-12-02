@@ -8,6 +8,7 @@ import {
   ShowcaseMatchCard,
   ShowcaseUpcomingCard,
 } from '../../kit';
+import { getDateTimeFormatter, tryGetDateTimeFormatter } from '../../lib/intlCache';
 import { WatchEventButton } from '../../lib/watchIntent';
 import { viewState } from '../../lib/viewState';
 import { scoreText } from '../spoilers/spoilerStore';
@@ -34,35 +35,19 @@ export interface MatchOpening {
   hideInterest: boolean;
 }
 
-const weekdayFmtCache = new Map<string, Intl.DateTimeFormat>();
-const dateFmtCache = new Map<string, Intl.DateTimeFormat>();
-const clockFmtCache = new Map<string, Intl.DateTimeFormat>();
-
-function getFormatter(
-  cache: Map<string, Intl.DateTimeFormat>,
-  timezone: string,
-  options: Intl.DateTimeFormatOptions,
-): Intl.DateTimeFormat {
-  let fmt = cache.get(timezone);
-  if (!fmt) {
-    try {
-      fmt = new Intl.DateTimeFormat('ru-RU', { ...options, timeZone: timezone });
-    } catch {
-      fmt = new Intl.DateTimeFormat('ru-RU', { ...options, timeZone: 'UTC' });
-    }
-    cache.set(timezone, fmt);
-  }
-  return fmt;
+function getFormatter(timezone: string, options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
+  return (
+    tryGetDateTimeFormatter('ru-RU', { ...options, timeZone: timezone }) ??
+    getDateTimeFormatter('ru-RU', { ...options, timeZone: 'UTC' })
+  );
 }
 
 export const shortWeekday = (start: number, timezone: string) =>
-  getFormatter(weekdayFmtCache, timezone, { weekday: 'short' }).format(start);
+  getFormatter(timezone, { weekday: 'short' }).format(start);
 export const shortDate = (start: number, timezone: string) =>
-  getFormatter(dateFmtCache, timezone, { weekday: 'short', day: 'numeric', month: 'short' }).format(
-    start,
-  );
+  getFormatter(timezone, { weekday: 'short', day: 'numeric', month: 'short' }).format(start);
 const localClock = (start: number, timezone: string) =>
-  getFormatter(clockFmtCache, timezone, { hour: '2-digit', minute: '2-digit' }).format(start);
+  getFormatter(timezone, { hour: '2-digit', minute: '2-digit' }).format(start);
 
 function titleOf(match: HomeMatch): string {
   return matchTitle(match.summary.home_team.name, match.summary.away_team.name);

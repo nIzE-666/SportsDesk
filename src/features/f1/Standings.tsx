@@ -1,5 +1,6 @@
 import { ChevronDown, Star } from 'lucide-react';
 import { useMemo, useState } from 'react';
+import { getDateTimeFormatter } from '../../lib/intlCache';
 import { useViewState } from '../../lib/useViewState';
 import { Badge, Button, IconButton, Panel, PanelHeader, Tabs } from '../../kit';
 import { useApiResource } from './api';
@@ -74,7 +75,7 @@ function formatBirthDate(iso: string | null | undefined): string {
   ) {
     return '—';
   }
-  return new Intl.DateTimeFormat('ru-RU', {
+  return getDateTimeFormatter('ru-RU', {
     day: 'numeric',
     month: 'long',
     year: 'numeric',

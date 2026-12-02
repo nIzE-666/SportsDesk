@@ -4,6 +4,7 @@
  */
 
 import { formatHumanDate, formatHumanDateTime } from '../../lib/humanDate';
+import { tryGetDateTimeFormatter } from '../../lib/intlCache';
 import { isValidTimezone } from '../football/storage';
 
 export const DEFAULT_TZ = 'Asia/Yakutsk';
@@ -62,16 +63,13 @@ export function formatFetchedAt(iso?: string | null): string {
   if (!iso) return '—';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '—';
-  try {
-    return new Intl.DateTimeFormat('ru-RU', {
-      day: '2-digit',
-      month: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-      timeZone: getTimeZone(),
-    }).format(d);
-  } catch {
-    return iso;
-  }
+  const fmt = tryGetDateTimeFormatter('ru-RU', {
+    day: '2-digit',
+    month: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    timeZone: getTimeZone(),
+  });
+  return fmt ? fmt.format(d) : iso;
 }

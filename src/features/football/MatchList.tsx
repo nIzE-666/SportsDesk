@@ -1,5 +1,6 @@
 import { useId, type ReactNode } from 'react';
 import { formatHumanDate } from '../../lib/humanDate';
+import { tryGetDateTimeFormatter } from '../../lib/intlCache';
 import { cx } from '../../kit/classes';
 import './MatchList.css';
 
@@ -35,40 +36,22 @@ export interface MatchDayGroup<T> {
 }
 
 const DAY_MS = 86_400_000;
-const formatterCache = new Map<string, Intl.DateTimeFormat>();
-const monthFormatterCache = new Map<string, Intl.DateTimeFormat>();
 
 function dayFormatter(timezone: string): Intl.DateTimeFormat | null {
-  const cached = formatterCache.get(timezone);
-  if (cached) return cached;
-  try {
-    const formatter = new Intl.DateTimeFormat('en-CA', {
-      timeZone: timezone,
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    });
-    formatterCache.set(timezone, formatter);
-    return formatter;
-  } catch {
-    return null;
-  }
+  return tryGetDateTimeFormatter('en-CA', {
+    timeZone: timezone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  });
 }
 
 function monthFormatter(timezone: string): Intl.DateTimeFormat | null {
-  const cached = monthFormatterCache.get(timezone);
-  if (cached) return cached;
-  try {
-    const formatter = new Intl.DateTimeFormat('ru-RU', {
-      timeZone: timezone,
-      month: 'long',
-      year: 'numeric',
-    });
-    monthFormatterCache.set(timezone, formatter);
-    return formatter;
-  } catch {
-    return null;
-  }
+  return tryGetDateTimeFormatter('ru-RU', {
+    timeZone: timezone,
+    month: 'long',
+    year: 'numeric',
+  });
 }
 
 /** Local calendar day of a value: the date itself or the day of a timestamp in the timezone. */

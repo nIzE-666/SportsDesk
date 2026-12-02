@@ -1,3 +1,4 @@
+import { tryGetDateTimeFormatter } from '../../lib/intlCache';
 import { getUserTimezone } from '../football/storage';
 import { readPolicy } from '../settings/notificationPolicy';
 
@@ -18,19 +19,17 @@ export function clockMinutes(clock: string): number | null {
 
 /** Минуты от начала суток в выбранном часовом поясе. */
 export function localMinutes(now: number, timezone: string): number | null {
-  try {
-    const parts = new Intl.DateTimeFormat('en-GB', {
-      timeZone: timezone,
-      hour: '2-digit',
-      minute: '2-digit',
-      hourCycle: 'h23',
-    }).formatToParts(new Date(now));
-    const hours = Number(parts.find((part) => part.type === 'hour')?.value);
-    const minutes = Number(parts.find((part) => part.type === 'minute')?.value);
-    return Number.isFinite(hours) && Number.isFinite(minutes) ? hours * 60 + minutes : null;
-  } catch {
-    return null;
-  }
+  const fmt = tryGetDateTimeFormatter('en-GB', {
+    timeZone: timezone,
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  });
+  if (!fmt) return null;
+  const parts = fmt.formatToParts(new Date(now));
+  const hours = Number(parts.find((part) => part.type === 'hour')?.value);
+  const minutes = Number(parts.find((part) => part.type === 'minute')?.value);
+  return Number.isFinite(hours) && Number.isFinite(minutes) ? hours * 60 + minutes : null;
 }
 
 export function isQuietNow(now: number = Date.now()): boolean {

@@ -1,11 +1,10 @@
 import { DriverPortrait } from './DriverPortraits';
 import { ArrowLeftRight, Trophy } from 'lucide-react';
-import { useEffect, useMemo } from 'react';
+import { Suspense, lazy, useEffect, useMemo } from 'react';
 import { useViewState } from '../../lib/useViewState';
 import { Badge, IconButton, Panel, PanelHeader, StatTile, Tooltip } from '../../kit';
 import { useApiResource } from './api';
 import { grandPrixTitle } from './calendarModel';
-import { ComparisonChart } from './ComparisonChart';
 import { parseDriverStandings } from './parsing';
 import { useSeason } from './SeasonContext';
 import { RetryButton, SourceBar, State, TeamDot } from './shared';
@@ -15,6 +14,10 @@ import type { WeekendSeason } from './weekendData';
 import { buildWeekendComparison } from './weekendData';
 import { F1SeasonSpoilerGate, hiddenRoundsInSeason, parseRoundNumber } from './f1Spoilers';
 import { useSpoilerSet } from '../spoilers/spoilerStore';
+
+const ComparisonChart = lazy(() =>
+  import('./ComparisonChart').then((m) => ({ default: m.ComparisonChart })),
+);
 
 const EMPTY: WeekendSeason = {
   races: [],
@@ -272,11 +275,19 @@ export function Compare({ round = 'season' }: { round?: 'season' | number }) {
             Гонки и спринты.
           </p>
         </Panel>
-        <ComparisonChart
-          series={comparison.series}
-          a={driverA?.name ?? 'Пилот 1'}
-          b={driverB?.name ?? 'Пилот 2'}
-        />
+        <Suspense
+          fallback={
+            <Panel aria-label="Каждый этап сезона">
+              <div className="season-chart" />
+            </Panel>
+          }
+        >
+          <ComparisonChart
+            series={comparison.series}
+            a={driverA?.name ?? 'Пилот 1'}
+            b={driverB?.name ?? 'Пилот 2'}
+          />
+        </Suspense>
         <Panel className="comparison-races" aria-label="Каждый этап">
           <PanelHeader title="Каждый этап крупным планом" />
           <div className="ui-table-scroll">

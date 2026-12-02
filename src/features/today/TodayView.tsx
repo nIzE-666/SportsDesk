@@ -5,6 +5,7 @@ import { EmptyBlock, ErrorBlock, LoadingBlock } from '../../components/StateView
 import { SourceLine } from '../../components/SourceLine';
 import { Button, MatchRow } from '../../kit';
 import { formatHumanDate, formatHumanDateTime } from '../../lib/humanDate';
+import { getDateTimeFormatter, tryGetDateTimeFormatter } from '../../lib/intlCache';
 import { isCompetitionVisible, useModules } from '../../lib/modules';
 import { classifyMatchStatus, teamMatchesFavorite } from '../../lib/sportsIdentity';
 import type { TodayMode } from '../../lib/navigation';
@@ -55,19 +56,10 @@ function eventTitle(event: ViewingEvent): string {
 }
 
 function clock(timestamp: number, tz: string): string {
-  try {
-    return new Intl.DateTimeFormat('ru-RU', {
-      hour: '2-digit',
-      minute: '2-digit',
-      timeZone: tz,
-    }).format(timestamp);
-  } catch {
-    return new Intl.DateTimeFormat('ru-RU', {
-      hour: '2-digit',
-      minute: '2-digit',
-      timeZone: 'UTC',
-    }).format(timestamp);
-  }
+  const fmt =
+    tryGetDateTimeFormatter('ru-RU', { hour: '2-digit', minute: '2-digit', timeZone: tz }) ??
+    getDateTimeFormatter('ru-RU', { hour: '2-digit', minute: '2-digit', timeZone: 'UTC' });
+  return fmt.format(timestamp);
 }
 
 function EventRow({

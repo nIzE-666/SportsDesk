@@ -1,4 +1,5 @@
 import { classifyMatchStatus, canonicalTeamName } from '../../lib/sportsIdentity';
+import { getDateTimeFormatter } from '../../lib/intlCache';
 import { pluralRu } from '../../lib/plural';
 import type { MatchSummary } from '../football/types';
 import type { JolpicaRace } from '../f1/types';
@@ -277,7 +278,7 @@ export function findViewingConflicts(events: readonly ViewingEvent[]): ViewingCo
 
 /** Gregorian date in an explicit IANA zone, independent of the host timezone. */
 export function viewingDayKey(timestamp: number, timeZone = DEFAULT_VIEWING_TIMEZONE): string {
-  const parts = new Intl.DateTimeFormat('en-US', {
+  const parts = getDateTimeFormatter('en-US', {
     timeZone,
     calendar: 'gregory',
     numberingSystem: 'latn',

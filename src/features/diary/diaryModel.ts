@@ -1,3 +1,4 @@
+import { getDateTimeFormatter } from '../../lib/intlCache';
 import type { MatchDetail } from '../football/types';
 import type { JolpicaRace } from '../f1/types';
 
@@ -157,7 +158,7 @@ export function parseTags(value: string): string[] {
   return tags;
 }
 export function todayInTimezone(timezone: string, now = new Date()): string {
-  const parts = new Intl.DateTimeFormat('en-US', {
+  const parts = getDateTimeFormatter('en-US', {
     timeZone: timezone,
     year: 'numeric',
     month: '2-digit',

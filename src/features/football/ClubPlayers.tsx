@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, ChevronRight, Star } from 'lucide-react';
 import { PersonAvatar } from '../../components/PersonAvatar';
 import { useViewState } from '../../lib/useViewState';
@@ -16,13 +16,16 @@ import {
 import { useFavorites } from './FavoritesProvider';
 import { PlayerProfile } from './MatchPlayers';
 import { SeasonPlayerPanel } from './SeasonPlayerPanel';
-import { PlayerFormPanel } from './PlayerFormPanel';
 import { loadSquad, mergeSquad, squadPositionGroups, type SquadMember } from './squad';
 import { formatHumanDate } from '../../lib/humanDate';
 import { countRu, PLAYERS } from '../../lib/plural';
 import { useUserTimezone } from './storage';
 import type { FavoritePlayer, MatchSummary, TeamRef } from './types';
 import './players.css';
+
+const PlayerFormPanel = lazy(() =>
+  import('./PlayerFormPanel').then((m) => ({ default: m.PlayerFormPanel })),
+);
 
 export function savedPlayer(p: SquadMember, team: TeamRef, match: MatchSummary): FavoritePlayer {
   return {
@@ -178,13 +181,21 @@ export function ClubPlayers({
           </Panel>
         )}
         <div className="players-profile__panels">
-          <PlayerFormPanel
-            playerId={selected.id}
-            teamId={team.id}
-            teamName={team.name}
-            matches={matches}
-            onOpenMatch={onOpenMatch}
-          />
+          <Suspense
+            fallback={
+              <Panel className="player-form" aria-label="Форма игрока">
+                <Skeleton />
+              </Panel>
+            }
+          >
+            <PlayerFormPanel
+              playerId={selected.id}
+              teamId={team.id}
+              teamName={team.name}
+              matches={matches}
+              onOpenMatch={onOpenMatch}
+            />
+          </Suspense>
           <SeasonPlayerPanel
             key={`season.${selected.id}`}
             playerId={selected.id}

@@ -37,26 +37,148 @@ function resultKey(match: MatchSummary): string | null {
   return home === null || away === null ? null : `${home}:${away}`;
 }
 
-function trimWeekArchive(now: number, limit: number, replacing?: string): void {
+interface ArchiveIndexEntry {
+  date: number;
+  size: number;
+}
+
+interface ArchiveIndex {
+  storage: Storage;
+  storageLength: number;
+  entries: Map<string, ArchiveIndexEntry>;
+  totalBytes: number;
+  minDate: number;
+  hasInvalidDate: boolean;
+  lastKey: string | null;
+}
+
+let archiveIndex: ArchiveIndex | null = null;
+
+function keyDate(key: string): number {
+  return Date.parse(key.slice(PREFIX.length).split('.')[1] ?? '');
+}
+
+function entryBytes(key: string, value: string | null): number {
+  return 2 * (key.length + (value?.length ?? 0));
+}
+
+function recomputeMeta(idx: ArchiveIndex): void {
+  let minDate = Infinity;
+  let hasInvalidDate = false;
+  let lastKey: string | null = null;
+  for (const [key, entry] of idx.entries) {
+    lastKey = key;
+    if (!Number.isFinite(entry.date)) hasInvalidDate = true;
+    else if (entry.date < minDate) minDate = entry.date;
+  }
+  idx.minDate = minDate;
+  idx.hasInvalidDate = hasInvalidDate;
+  idx.lastKey = lastKey;
+}
+
+function rebuildArchiveIndex(): ArchiveIndex {
+  const entries = new Map<string, ArchiveIndexEntry>();
+  let totalBytes = 0;
+  let minDate = Infinity;
+  let hasInvalidDate = false;
+  let lastKey: string | null = null;
+  for (let i = 0; i < localStorage.length; i += 1) {
+    const key = localStorage.key(i);
+    if (!key || !key.startsWith(PREFIX)) continue;
+    const date = keyDate(key);
+    const size = entryBytes(key, localStorage.getItem(key));
+    entries.set(key, { date, size });
+    totalBytes += size;
+    lastKey = key;
+    if (!Number.isFinite(date)) hasInvalidDate = true;
+    else if (date < minDate) minDate = date;
+  }
+  archiveIndex = {
+    storage: localStorage,
+    storageLength: localStorage.length,
+    entries,
+    totalBytes,
+    minDate,
+    hasInvalidDate,
+    lastKey,
+  };
+  return archiveIndex;
+}
+
+function sampleMatches(key: string, entry: ArchiveIndexEntry): boolean {
+  const raw = localStorage.getItem(key);
+  return raw !== null && entryBytes(key, raw) === entry.size;
+}
+
+function ensureArchiveIndex(): ArchiveIndex {
+  if (
+    archiveIndex &&
+    archiveIndex.storage === localStorage &&
+    archiveIndex.storageLength === localStorage.length
+  ) {
+    if (archiveIndex.entries.size === 0) {
+      if (localStorage.length === 0) return archiveIndex;
+      return rebuildArchiveIndex();
+    }
+    const first = archiveIndex.entries.entries().next().value;
+    const lastKey = archiveIndex.lastKey;
+    const lastEntry = lastKey ? archiveIndex.entries.get(lastKey) : undefined;
+    if (
+      first &&
+      sampleMatches(first[0], first[1]) &&
+      (!lastKey || !lastEntry || lastKey === first[0] || sampleMatches(lastKey, lastEntry))
+    ) {
+      return archiveIndex;
+    }
+  }
+  return rebuildArchiveIndex();
+}
+
+function trimWeekArchive(
+  now: number,
+  limit: number,
+  replacing?: string,
+  forceRebuild = false,
+): void {
+  const idx = forceRebuild ? rebuildArchiveIndex() : ensureArchiveIndex();
   const cutoff = now - RETENTION_MS;
-  const retained: Array<{ key: string; date: number; size: number }> = [];
-  let used = 0;
-  Object.keys(localStorage)
-    .filter((key) => key.startsWith(PREFIX) && key !== replacing)
-    .forEach((key) => {
-      const date = Date.parse(key.slice(PREFIX.length).split('.')[1] ?? '');
-      if (!Number.isFinite(date) || date < cutoff) {
+  let removed = false;
+
+  if (idx.hasInvalidDate || idx.minDate < cutoff) {
+    for (const [key, entry] of idx.entries) {
+      if (key === replacing) continue;
+      if (!Number.isFinite(entry.date) || entry.date < cutoff) {
         localStorage.removeItem(key);
-        return;
+        idx.entries.delete(key);
+        idx.totalBytes -= entry.size;
+        removed = true;
       }
-      const size = 2 * (key.length + (localStorage.getItem(key)?.length ?? 0));
-      retained.push({ key, date, size });
-      used += size;
-    });
-  for (const item of retained.sort((a, b) => a.date - b.date)) {
-    if (used <= limit) break;
-    localStorage.removeItem(item.key);
-    used -= item.size;
+    }
+  }
+
+  const replacingSize = replacing ? (idx.entries.get(replacing)?.size ?? 0) : 0;
+  let used = idx.totalBytes - replacingSize;
+
+  if (used > limit) {
+    const candidates: Array<{ key: string; date: number; size: number }> = [];
+    for (const [key, entry] of idx.entries) {
+      if (key === replacing) continue;
+      candidates.push({ key, date: entry.date, size: entry.size });
+    }
+    candidates.sort((a, b) => a.date - b.date);
+    for (const item of candidates) {
+      if (used <= limit) break;
+      localStorage.removeItem(item.key);
+      idx.entries.delete(item.key);
+      idx.totalBytes -= item.size;
+      used -= item.size;
+      removed = true;
+    }
+  }
+
+  if (removed) {
+    recomputeMeta(idx);
+    idx.storageLength = localStorage.length;
   }
 }
 
@@ -67,7 +189,19 @@ function saveArchive(key: string, data: ArchivedDay | ArchivedEvents): void {
     if (size > MAX_ARCHIVE_BYTES || localStorage.getItem(key) === value) return;
     trimWeekArchive(Date.now(), MAX_ARCHIVE_BYTES - size, key);
     localStorage.setItem(key, value);
+    if (archiveIndex && archiveIndex.storage === localStorage) {
+      const previous = archiveIndex.entries.get(key);
+      const date = keyDate(key);
+      if (previous) archiveIndex.totalBytes -= previous.size;
+      archiveIndex.entries.set(key, { date, size });
+      archiveIndex.totalBytes += size;
+      archiveIndex.lastKey = key;
+      if (!Number.isFinite(date)) archiveIndex.hasInvalidDate = true;
+      else if (date < archiveIndex.minDate) archiveIndex.minDate = date;
+      archiveIndex.storageLength = localStorage.length;
+    }
   } catch {
+    archiveIndex = null;
     // The archive is optional when storage is unavailable.
   }
 }
@@ -114,8 +248,9 @@ export function archiveEvents(match: MatchSummary, events: MatchEvent[]): void {
 
 export function pruneWeekArchive(now: number): void {
   try {
-    trimWeekArchive(now, MAX_ARCHIVE_BYTES);
+    trimWeekArchive(now, MAX_ARCHIVE_BYTES, undefined, true);
   } catch {
+    archiveIndex = null;
     // Browsing still works if storage is unavailable.
   }
 }

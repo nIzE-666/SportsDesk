@@ -1,0 +1,174 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { __resetBridgeCacheForTest, api, rpc } from './bridge';
+import { __resetForTest } from './resourceHealth';
+import * as searchIndex from './searchIndex';
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  });
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-11-16T12:00:00Z'));
+  localStorage.clear();
+  __resetForTest();
+  __resetBridgeCacheForTest();
+});
+
+afterEach(() => {
+  __resetBridgeCacheForTest();
+  __resetForTest();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+describe('bridge response memo and search-index deduplication', () => {
+  it('memoizes fresh non-live replies for 5 seconds and refetches after TTL expiry', async () => {
+    const fetchMock = vi.fn().mockImplementation(() =>
+      Promise.resolve(
+        jsonResponse({
+          payload: { data: { leagues: [] } },
+          source: 'pitch',
+          fetchedAt: '2026-11-16T12:00:00Z',
+          stale: false,
+        }),
+      ),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const first = await api('pitch', 'leagues');
+    const second = await api('pitch', 'leagues');
+    expect(second).toBe(first);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(4_999);
+    await api('pitch', 'leagues');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(1);
+    await api('pitch', 'leagues');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('never caches stale replies, live endpoints, date endpoints or rpc commands', async () => {
+    const fetchMock = vi.fn().mockImplementation((input: string) => {
+      if (input === '/bridge/command') return Promise.resolve(jsonResponse({ ok: true }));
+      const stale = input.includes('stale-test');
+      return Promise.resolve(
+        jsonResponse({
+          payload: [],
+          source: 'test',
+          fetchedAt: '2026-11-16T12:00:00Z',
+          stale,
+        }),
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await api('pitch', 'stale-test');
+    await api('pitch', 'stale-test');
+    await api('livescore', 'live/soccer/0?MD=1');
+    await api('livescore', 'live/soccer/0?MD=1');
+    await api('espn', 'eng.1/scoreboard?dates=20261116');
+    await api('espn', 'eng.1/scoreboard?dates=20261116');
+    await api('espn', 'eng.1/summary?event=123');
+    await api('espn', 'eng.1/summary?event=123');
+    await api('pitch', 'date/2026-11-16?status=all');
+    await api('pitch', 'date/2026-11-16?status=all');
+    await rpc('ping');
+    await rpc('ping');
+
+    expect(fetchMock).toHaveBeenCalledTimes(12);
+  });
+
+  it('bounds the response cache to 64 entries using LRU eviction', async () => {
+    const fetchMock = vi.fn().mockImplementation(() =>
+      Promise.resolve(
+        jsonResponse({
+          payload: { ok: true },
+          source: 'jolpica',
+          fetchedAt: '2026-11-16T12:00:00Z',
+          stale: false,
+        }),
+      ),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    for (let i = 0; i < 64; i += 1) {
+      await api('jolpica', `resource-${i}.json`);
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(64);
+
+    // Touch resource-0 so resource-1 becomes the oldest.
+    await api('jolpica', 'resource-0.json');
+    expect(fetchMock).toHaveBeenCalledTimes(64);
+
+    // Adding entry 65 evicts resource-1, not resource-0.
+    await api('jolpica', 'resource-64.json');
+    expect(fetchMock).toHaveBeenCalledTimes(65);
+
+    await api('jolpica', 'resource-0.json');
+    expect(fetchMock).toHaveBeenCalledTimes(65);
+
+    await api('jolpica', 'resource-1.json');
+    expect(fetchMock).toHaveBeenCalledTimes(66);
+  });
+
+  it('deduplicates indexSportsPayload for identical (source, path, fetchedAt) and re-indexes on change', async () => {
+    const indexSpy = vi.spyOn(searchIndex, 'indexSportsPayload');
+    let fetchedAt = '2026-11-16T12:00:00Z';
+    const fetchMock = vi.fn().mockImplementation(() =>
+      Promise.resolve(
+        jsonResponse({
+          payload: { data: { matches: [] } },
+          source: 'pitch',
+          fetchedAt,
+          stale: false,
+        }),
+      ),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    // pitch:date/* bypasses response memo so both calls hit fetch, but same fetchedAt skips re-indexing.
+    await api('pitch', 'date/2026-11-16?status=all');
+    await api('pitch', 'date/2026-11-16?status=all');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(indexSpy).toHaveBeenCalledTimes(1);
+
+    // New fetchedAt triggers indexing again.
+    fetchedAt = '2026-11-16T12:05:00Z';
+    await api('pitch', 'date/2026-11-16?status=all');
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(indexSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('invalidates cached entries when the global fetch mock is replaced between tests', async () => {
+    const firstFetch = vi.fn().mockResolvedValue(
+      jsonResponse({
+        payload: { v: 1 },
+        source: 'pitch',
+        fetchedAt: '2026-11-16T12:00:00Z',
+        stale: false,
+      }),
+    );
+    vi.stubGlobal('fetch', firstFetch);
+    expect((await api('pitch', 'leagues')).payload).toEqual({ v: 1 });
+
+    const secondFetch = vi.fn().mockResolvedValue(
+      jsonResponse({
+        payload: { v: 2 },
+        source: 'pitch',
+        fetchedAt: '2026-11-16T12:00:01Z',
+        stale: false,
+      }),
+    );
+    vi.stubGlobal('fetch', secondFetch);
+    expect((await api('pitch', 'leagues')).payload).toEqual({ v: 2 });
+    expect(secondFetch).toHaveBeenCalledTimes(1);
+  });
+});

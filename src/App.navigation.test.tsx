@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import App from './App';
 import { api } from './lib/bridge';
 import { viewState } from './lib/viewState';
@@ -93,8 +93,10 @@ async function click(element: HTMLElement) {
     await vi.dynamicImportSettled();
   });
 }
-async function renderApp() {
+async function preloadViews() {
   await Promise.all([
+    import('./app/MainApp'),
+    import('./app/EventsDrawer'),
     import('./features/football/FootballView'),
     import('./features/f1/F1View'),
     import('./features/settings/SettingsView'),
@@ -107,7 +109,13 @@ async function renderApp() {
     import('./features/today/TodayView'),
     import('./features/home/HomeView'),
   ]);
+}
+async function renderApp() {
+  await preloadViews();
   await act(async () => root.render(<App />));
+  await act(async () => {
+    await vi.dynamicImportSettled();
+  });
   await act(async () => {
     await vi.dynamicImportSettled();
   });
@@ -135,6 +143,9 @@ async function choose(label: string, optionText: string) {
   if (!option) throw new Error(`Option missing: ${optionText}`);
   await click(option);
 }
+beforeAll(async () => {
+  await preloadViews();
+}, 20_000);
 beforeEach(() => {
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
   localStorage.clear();

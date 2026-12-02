@@ -1,5 +1,6 @@
 import { useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { getDateTimeFormatter, tryGetDateTimeFormatter } from '../lib/intlCache';
 import { IconButton } from './Button';
 import { cx } from './classes';
 import { PitchTrackLine } from './PitchTrackLine';
@@ -234,9 +235,8 @@ export function WeekTrack({
   const plotRef = useRef<HTMLDivElement>(null);
   const tipBase = `ui-week-tip-${useId().replace(/:/g, '')}`;
 
-  let format: Intl.DateTimeFormat;
-  try {
-    format = new Intl.DateTimeFormat('en-CA', {
+  const format =
+    tryGetDateTimeFormatter('en-CA', {
       timeZone: timezone,
       year: 'numeric',
       month: '2-digit',
@@ -245,9 +245,8 @@ export function WeekTrack({
       minute: '2-digit',
       second: '2-digit',
       hourCycle: 'h23',
-    });
-  } catch {
-    format = new Intl.DateTimeFormat('en-CA', {
+    }) ??
+    getDateTimeFormatter('en-CA', {
       timeZone: 'UTC',
       year: 'numeric',
       month: '2-digit',
@@ -257,7 +256,6 @@ export function WeekTrack({
       second: '2-digit',
       hourCycle: 'h23',
     });
-  }
   const firstDay = startOfDay(wallTime(weekStart, format));
   const nowDate = wallTime(now, format);
   const nowMs = nowDate.getTime();

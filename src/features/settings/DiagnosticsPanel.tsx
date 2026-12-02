@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Button, Disclosure, Panel, PanelHeader } from '../../kit';
+import { tryGetDateTimeFormatter } from '../../lib/intlCache';
 import { pluralRu } from '../../lib/plural';
 import { sourceLabel } from '../../lib/sourceLabels';
 import { getResourceDiagnostics, subscribeHealth } from '../../lib/resourceHealth';
@@ -11,16 +12,13 @@ import {
   type BackendDiagnostics,
 } from '../../lib/diagnostics';
 function formatDiagnosticTime(ms: number, timezone: string): string {
-  try {
-    return new Intl.DateTimeFormat('ru-RU', {
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-      timeZone: timezone,
-    }).format(ms);
-  } catch {
-    return new Date(ms).toLocaleTimeString('ru-RU');
-  }
+  const fmt = tryGetDateTimeFormatter('ru-RU', {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    timeZone: timezone,
+  });
+  return fmt ? fmt.format(ms) : new Date(ms).toLocaleTimeString('ru-RU');
 }
 
 export function DiagnosticsPanel() {
