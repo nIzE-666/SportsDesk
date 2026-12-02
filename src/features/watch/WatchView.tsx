@@ -214,6 +214,44 @@ export function WatchView({
     }
   }, []);
 
+  // Silent stream-URL refresh during playback without flickering the channel list.
+  const refreshChannelStream = useCallback(async (channelId: number): Promise<string | null> => {
+    const generation = channelsGeneration.current;
+    try {
+      const list = await rpc<KinoChannel[]>('kino_channels');
+      if (channelsGeneration.current !== generation || !Array.isArray(list)) return null;
+      const valid = list.filter(
+        (c) => c && typeof c.id === 'number' && typeof c.title === 'string',
+      );
+      if (valid.length === 0) return null;
+      setChannels((prev) => {
+        const next =
+          prev.length > 0 && !valid.some((c) => c.id === channelId)
+            ? (() => {
+                const current = prev.find((c) => c.id === channelId);
+                return current ? [...valid, current] : valid;
+              })()
+            : valid;
+        if (
+          prev.length === next.length &&
+          prev.every(
+            (item, i) =>
+              item.id === next[i]!.id &&
+              item.title === next[i]!.title &&
+              item.logo === next[i]!.logo &&
+              item.url === next[i]!.url,
+          )
+        ) {
+          return prev;
+        }
+        return next;
+      });
+      return valid.find((c) => c.id === channelId)?.url ?? null;
+    } catch {
+      return null;
+    }
+  }, []);
+
   useEffect(() => {
     if (account.kind === 'signed-in') {
       void loadChannels();
@@ -729,6 +767,7 @@ export function WatchView({
               channel={selected}
               onOpenSite={() => undefined}
               onOpenSitePage={() => openSite(siteUrlForChannel(selected))}
+              onRefreshStream={() => refreshChannelStream(selected.id)}
             />
           ) : channelsState === 'ready' ? (
             <ChannelInfoPanel

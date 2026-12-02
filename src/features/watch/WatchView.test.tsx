@@ -6,10 +6,24 @@ import { WatchView } from './WatchView';
 import { rpc } from '../../lib/bridge';
 import { readSearchIndex } from '../../lib/searchIndex';
 vi.mock('../../lib/bridge', () => ({ rpc: vi.fn(), openExternal: vi.fn() }));
+const playerMock = vi.hoisted(() => ({
+  onRefreshStream: undefined as (() => Promise<string | null>) | undefined,
+}));
 vi.mock('./WatchPlayer', () => ({
-  PlayerPane: ({ channel }: { channel: { title: string } }) => (
-    <div data-testid="player">{channel.title}</div>
-  ),
+  PlayerPane: ({
+    channel,
+    onRefreshStream,
+  }: {
+    channel: { title: string; url?: string };
+    onRefreshStream?: () => Promise<string | null>;
+  }) => {
+    playerMock.onRefreshStream = onRefreshStream;
+    return (
+      <div data-testid="player" data-url={channel.url ?? ''}>
+        {channel.title}
+      </div>
+    );
+  },
 }));
 it('keeps the event context, remembers a preferred channel, and indexes only public channel labels', async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -302,6 +316,51 @@ it('groups the catalog and keeps the favourite filter honest', async () => {
     expect(radios().map((radio) => radio.textContent?.trim())).toEqual(['Все', 'Спорт']);
     expect(groupTitles()).toEqual(['Недавние', 'Все каналы']);
     expect(channelTitles()).toEqual(['Sky Sports F1', 'OKKO Football', 'Матч ТВ', 'Дом кино']);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    localStorage.clear();
+  }
+});
+
+it('refreshes the selected channel stream silently without switching the catalog to loading', async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  localStorage.clear();
+  playerMock.onRefreshStream = undefined;
+  let calls = 0;
+  vi.mocked(rpc).mockClear();
+  vi.mocked(rpc).mockImplementation(async (command) => {
+    if (command === 'secret_status') return { kino: true };
+    if (command === 'kino_channels') {
+      calls += 1;
+      if (calls === 1) {
+        return [{ id: 7, title: 'Sky Sports F1', url: 'https://example.test/v1.m3u8' }];
+      }
+      return [{ id: 7, title: 'Sky Sports F1', url: 'https://example.test/v2.m3u8' }];
+    }
+    return {};
+  });
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(<WatchView requestedChannelId={7} />));
+    await act(async () => {});
+    expect(host.querySelector('[data-testid="player"]')?.getAttribute('data-url')).toBe(
+      'https://example.test/v1.m3u8',
+    );
+    expect(playerMock.onRefreshStream).toBeTypeOf('function');
+
+    let refreshed: string | null = null;
+    await act(async () => {
+      refreshed = await playerMock.onRefreshStream!();
+    });
+    expect(refreshed).toBe('https://example.test/v2.m3u8');
+    expect(host.textContent).not.toContain('Загружаем каналы…');
+    expect(host.querySelector('[data-testid="player"]')?.textContent).toBe('Sky Sports F1');
+    expect(host.querySelector('[data-testid="player"]')?.getAttribute('data-url')).toBe(
+      'https://example.test/v2.m3u8',
+    );
   } finally {
     await act(async () => root.unmount());
     host.remove();

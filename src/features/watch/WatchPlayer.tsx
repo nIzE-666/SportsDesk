@@ -18,9 +18,43 @@ import { openExternal } from '../../lib/bridge';
 import { Badge, Button, EmptyState, IconButton } from '../../kit';
 import { reportVideoAudible } from '../atmosphere/playbackContext';
 
-import type { KinoChannel } from './watchShared';
-import { siteUrlForChannel } from './watchShared';
+import type { BufferPresetId, KinoChannel } from './watchShared';
+import {
+  BUFFER_PRESETS,
+  BUFFER_PRESET_ORDER,
+  readBufferPreset,
+  readVolume,
+  siteUrlForChannel,
+  writeBufferPreset,
+  writeVolume,
+} from './watchShared';
+import {
+  buildHlsConfig,
+  findNextBufferedRangeStart,
+  getForwardBufferSeconds,
+  getLiveLagSeconds,
+  isAuthOrExpiredHttpStatus,
+  seekIntoBuffered,
+} from './watchHls';
+
 type PlayerStatus = 'idle' | 'loading' | 'ready' | 'error';
+type LoadPhase = 'connecting' | 'prebuffering' | 'ready';
+
+const RETRY_BACKOFFS_MS = [900, 1800, 3000, 4500, 6000] as const;
+const MAX_FATAL_RETRIES = RETRY_BACKOFFS_MS.length;
+const STABLE_PLAYBACK_RESET_MS = 15_000;
+const MEDIA_ERROR_ESCALATION_WINDOW_MS = 20_000;
+const REBUFFER_DELAY_MS = 400;
+const PREBUFFER_POLL_MS = 250;
+const TELEMETRY_INTERVAL_MS = 1000;
+const WATCHDOG_INTERVAL_MS = 1000;
+const WATCHDOG_NUDGE_MS = 5000;
+const WATCHDOG_NUDGE_COOLDOWN_MS = 3000;
+const WATCHDOG_MEDIA_RECOVERY_MS = 12_000;
+const WATCHDOG_RELOAD_MS = 20_000;
+
+const BUFFER_SELECT_HINT =
+  'Больший запас буфера сглаживает скачки сети за счёт небольшой задержки эфира';
 
 interface PlayerLevel {
   index: number;
@@ -39,12 +73,18 @@ interface PlayerControlsProps {
   levels: PlayerLevel[];
   currentLevel: number; // -1 = auto
   levelsUseful: boolean;
+  usingHlsJs: boolean;
+  bufferedSeconds: number;
+  behindLive: boolean;
+  bufferPreset: BufferPresetId;
   onTogglePlay: () => void;
   onToggleMute: () => void;
   onVolume: (v: number) => void;
   onToggleFullscreen: () => void;
   onTogglePip: () => void;
   onLevel: (index: number) => void;
+  onBufferPreset: (preset: BufferPresetId) => void;
+  onJumpToLive: () => void;
 }
 
 function PlayerControls({
@@ -58,13 +98,26 @@ function PlayerControls({
   levels,
   currentLevel,
   levelsUseful,
+  usingHlsJs,
+  bufferedSeconds,
+  behindLive,
+  bufferPreset,
   onTogglePlay,
   onToggleMute,
   onVolume,
   onToggleFullscreen,
   onTogglePip,
   onLevel,
+  onBufferPreset,
+  onJumpToLive,
 }: PlayerControlsProps) {
+  const bufferPillClass =
+    bufferedSeconds < 4
+      ? 'watch-buffer-pill is-low'
+      : bufferedSeconds >= 6
+        ? 'watch-buffer-pill is-healthy'
+        : 'watch-buffer-pill';
+
   return (
     <div className="watch-player-controls" onClick={(e) => e.stopPropagation()}>
       <IconButton
@@ -106,7 +159,37 @@ function PlayerControls({
         </Badge>
       )}
 
+      {status === 'ready' && (behindLive || !playing) && (
+        <Button small variant="quiet" className="watch-live-jump" onClick={onJumpToLive}>
+          К эфиру
+        </Button>
+      )}
+
+      {status === 'ready' && usingHlsJs && (
+        <span className={bufferPillClass} title="Запас видео впереди от текущего момента">
+          Буфер {Math.round(bufferedSeconds)} с
+        </span>
+      )}
+
       <div className="watch-player-spacer" />
+
+      {usingHlsJs && (
+        <label className="watch-level-select watch-buffer-select" title={BUFFER_SELECT_HINT}>
+          <span className="watch-muted">Буфер</span>
+          <select
+            value={bufferPreset}
+            onChange={(e) => onBufferPreset(e.target.value as BufferPresetId)}
+            aria-label="Режим буфера"
+            title={BUFFER_SELECT_HINT}
+          >
+            {BUFFER_PRESET_ORDER.map((id) => (
+              <option key={id} value={id}>
+                {BUFFER_PRESETS[id].label}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
 
       {levelsUseful && levels.length > 0 && (
         <label className="watch-level-select">
@@ -149,21 +232,38 @@ interface PlayerPaneProps {
   channel: KinoChannel;
   onOpenSite: () => void;
   onOpenSitePage: () => void;
+  onRefreshStream?: () => Promise<string | null>;
 }
 
-export function PlayerPane({ channel, onOpenSite, onOpenSitePage }: PlayerPaneProps) {
+export function PlayerPane({
+  channel,
+  onOpenSite,
+  onOpenSitePage,
+  onRefreshStream,
+}: PlayerPaneProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const shellRef = useRef<HTMLDivElement | null>(null);
   const hlsRef = useRef<import('hls.js').default | null>(null);
   const retryTimer = useRef<number | null>(null);
   const retryCount = useRef(0);
+  const mediaErrorStateRef = useRef({ count: 0, lastAt: 0 });
   const hideTimer = useRef<number | null>(null);
+  const skipPrebufferRef = useRef<(() => void) | null>(null);
+  const watchdogRecoverRef = useRef<(() => void) | null>(null);
+  const onRefreshStreamRef = useRef(onRefreshStream);
+  onRefreshStreamRef.current = onRefreshStream;
 
   const [status, setStatus] = useState<PlayerStatus>('idle');
+  const [loadPhase, setLoadPhase] = useState<LoadPhase>('connecting');
   const [error, setError] = useState<string | null>(null);
   const [playing, setPlaying] = useState(false);
   const [muted, setMuted] = useState(true); // no autoplay sound
-  const [volume, setVolume] = useState(0.8);
+  const [volume, setVolume] = useState(() => readVolume());
+  const [bufferPreset, setBufferPreset] = useState<BufferPresetId>(() => readBufferPreset());
+  const [usingHlsJs, setUsingHlsJs] = useState(false);
+  const [bufferedSeconds, setBufferedSeconds] = useState(0);
+  const [rebuffering, setRebuffering] = useState(false);
+  const [behindLive, setBehindLive] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
   const [levels, setLevels] = useState<PlayerLevel[]>([]);
@@ -171,7 +271,14 @@ export function PlayerPane({ channel, onOpenSite, onOpenSitePage }: PlayerPanePr
   const [levelsUseful, setLevelsUseful] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
 
+  const volumeRef = useRef(volume);
+  volumeRef.current = volume;
+  const mutedRef = useRef(muted);
+  mutedRef.current = muted;
+  const prevStreamKeyRef = useRef<{ url: string; reloadNonce: number } | null>(null);
+
   const url = channel.url ?? '';
+  const activePreset = BUFFER_PRESETS[bufferPreset];
 
   const clearRetry = useCallback(() => {
     if (retryTimer.current !== null) {
@@ -191,21 +298,28 @@ export function PlayerPane({ channel, onOpenSite, onOpenSitePage }: PlayerPanePr
     }
   }, []);
 
-  // Full teardown whenever channel/url/retry changes or unmount.
+  // Full teardown whenever channel/url/retry/bufferPreset changes or unmount.
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
 
     destroyHls();
     clearRetry();
+    skipPrebufferRef.current = null;
+    watchdogRecoverRef.current = null;
     retryCount.current = 0;
+    mediaErrorStateRef.current = { count: 0, lastAt: 0 };
     setLevels([]);
     setCurrentLevel(-1);
     setLevelsUseful(false);
     setError(null);
     setPlaying(false);
+    setBufferedSeconds(0);
+    setRebuffering(false);
+    setBehindLive(false);
+    setLoadPhase('connecting');
 
-    // Reset element cleanly so old MSE buffers are released.
+    // Reset element cleanly so old buffers are released.
     try {
       video.pause();
       video.removeAttribute('src');
@@ -214,88 +328,231 @@ export function PlayerPane({ channel, onOpenSite, onOpenSitePage }: PlayerPanePr
       // ignore
     }
 
+    const prevKey = prevStreamKeyRef.current;
+    const shouldResetMute =
+      prevKey === null || prevKey.url !== url || prevKey.reloadNonce !== reloadNonce;
+    prevStreamKeyRef.current = { url, reloadNonce };
+
     if (!url) {
+      setUsingHlsJs(false);
       setStatus('idle');
       return;
     }
 
+    const preset = BUFFER_PRESETS[bufferPreset];
+    const nativeHls = video.canPlayType('application/vnd.apple.mpegurl') !== '';
+    setUsingHlsJs(!nativeHls);
     setStatus('loading');
-    video.muted = true;
-    setMuted(true);
-    video.volume = volume;
+    if (shouldResetMute) {
+      video.muted = true;
+      setMuted(true);
+    } else {
+      video.muted = mutedRef.current;
+    }
+    video.volume = volumeRef.current;
 
     let disposed = false;
     let failed = false;
-    const nativeHls = video.canPlayType('application/vnd.apple.mpegurl') !== '';
+    let manifestParsed = false;
+    let prebuffering = false;
+    let prebufferDone = false;
+    let awaitingRecoveryPlay = false;
+    let recoveryInFlight = false;
+    let activeUrl = url;
+    let prebufferCheckTimer: number | null = null;
+    let prebufferTimeoutTimer: number | null = null;
 
-    const onPlayable = () => {
-      if (disposed || failed || retryTimer.current !== null) return;
-      retryCount.current = 0;
-      setStatus('ready');
+    const clearPrebufferTimers = () => {
+      if (prebufferCheckTimer !== null) {
+        window.clearInterval(prebufferCheckTimer);
+        prebufferCheckTimer = null;
+      }
+      if (prebufferTimeoutTimer !== null) {
+        window.clearTimeout(prebufferTimeoutTimer);
+        prebufferTimeoutTimer = null;
+      }
     };
+
     const startPlayback = () => {
-      if (!disposed && !failed)
+      if (!disposed && !failed) {
         video.play().catch(() => {
           if (!disposed && !failed) setPlaying(false);
         });
+      }
     };
+
     const fail = (message: string) => {
       if (disposed || failed) return;
       failed = true;
+      prebuffering = false;
+      awaitingRecoveryPlay = false;
+      clearPrebufferTimers();
       clearRetry();
+      skipPrebufferRef.current = null;
+      watchdogRecoverRef.current = null;
+      setRebuffering(false);
       setStatus('error');
       setError(message);
       destroyHls();
     };
-    const recover = (operation: () => void, backoff: number, message: string) => {
-      if (disposed || failed || retryTimer.current !== null) return;
-      if (retryCount.current >= 2) {
+
+    const finishPrebuffer = (shouldPlay: boolean) => {
+      if (disposed || failed || prebufferDone) return;
+      prebuffering = false;
+      prebufferDone = true;
+      awaitingRecoveryPlay = false;
+      clearPrebufferTimers();
+      skipPrebufferRef.current = null;
+      seekIntoBuffered(video);
+      setBufferedSeconds(getForwardBufferSeconds(video));
+      setLoadPhase('ready');
+      setStatus('ready');
+      if (shouldPlay) startPlayback();
+    };
+
+    const checkPrebuffer = () => {
+      if (disposed || failed || !prebuffering || prebufferDone) return;
+      seekIntoBuffered(video);
+      const ahead = getForwardBufferSeconds(video);
+      setBufferedSeconds(ahead);
+      if (ahead >= preset.prebufferSeconds) {
+        finishPrebuffer(true);
+      }
+    };
+
+    const beginPrebuffer = () => {
+      if (disposed || failed) return;
+      clearPrebufferTimers();
+      if (preset.prebufferSeconds <= 0) {
+        finishPrebuffer(true);
+        return;
+      }
+      prebuffering = true;
+      prebufferDone = false;
+      skipPrebufferRef.current = () => finishPrebuffer(true);
+      setLoadPhase('prebuffering');
+      setStatus('loading');
+      checkPrebuffer();
+      if (prebufferDone || disposed || failed) return;
+      prebufferCheckTimer = window.setInterval(checkPrebuffer, PREBUFFER_POLL_MS);
+      prebufferTimeoutTimer = window.setTimeout(
+        () => finishPrebuffer(true),
+        preset.prebufferMaxWaitMs,
+      );
+    };
+
+    const recover = (operation: () => void | Promise<void>, message: string) => {
+      if (disposed || failed || retryTimer.current !== null || recoveryInFlight) return;
+      if (retryCount.current >= MAX_FATAL_RETRIES) {
         fail(message);
         return;
       }
+      const delay =
+        RETRY_BACKOFFS_MS[retryCount.current] ?? RETRY_BACKOFFS_MS[RETRY_BACKOFFS_MS.length - 1]!;
       retryCount.current += 1;
+      awaitingRecoveryPlay = prebufferDone;
+      prebuffering = false;
+      clearPrebufferTimers();
+      skipPrebufferRef.current = null;
+      setRebuffering(false);
+      setLoadPhase('connecting');
       setStatus('loading');
       setError(null);
       retryTimer.current = window.setTimeout(() => {
         retryTimer.current = null;
         if (disposed || failed) return;
         try {
-          operation();
+          const result = operation();
+          if (result && typeof (result as Promise<void>).then === 'function') {
+            recoveryInFlight = true;
+            (result as Promise<void>)
+              .catch(() => {
+                if (!disposed && !failed) fail(message);
+              })
+              .finally(() => {
+                recoveryInFlight = false;
+              });
+          }
         } catch {
           fail(message);
         }
-      }, backoff * retryCount.current);
+      }, delay);
     };
-    const onNativeError = () =>
-      recover(
-        () => video.load(),
-        900,
-        'Поток недоступен. Попробуйте ещё раз или откройте на сайте.',
-      );
 
-    video.addEventListener('canplay', onPlayable);
-    video.addEventListener('playing', onPlayable);
+    const onNativePlayable = () => {
+      if (disposed || failed || retryTimer.current !== null) return;
+      setLoadPhase('ready');
+      setStatus('ready');
+    };
+
+    const onHlsPlaying = () => {
+      if (disposed || failed || retryTimer.current !== null) return;
+      if (prebuffering && !prebufferDone) {
+        finishPrebuffer(false);
+        return;
+      }
+      prebuffering = false;
+      prebufferDone = true;
+      awaitingRecoveryPlay = false;
+      clearPrebufferTimers();
+      skipPrebufferRef.current = null;
+      setLoadPhase('ready');
+      setStatus('ready');
+    };
+
+    const onHlsCanPlay = () => {
+      if (disposed || failed || retryTimer.current !== null) return;
+      // Do not cut prebuffering short on canplay; only help resume after post-start recovery.
+      if (awaitingRecoveryPlay && prebufferDone && !prebuffering) {
+        awaitingRecoveryPlay = false;
+        startPlayback();
+      }
+    };
+
+    const onNativeError = () =>
+      recover(() => video.load(), 'Поток недоступен. Попробуйте ещё раз или откройте на сайте.');
 
     const attachHlsJs = () => {
       // Dynamic import keeps hls.js out of the initial auth screens.
       import('hls.js')
         .then((mod) => {
-          if (disposed) return;
+          if (disposed || failed) return;
           const Hls = mod.default;
           if (!Hls.isSupported()) {
-            fail('Этот браузер/движок не поддерживает HLS-воспроизведение.');
+            fail('Встроенный плеер не поддерживает воспроизведение этого потока.');
             return;
           }
-          const hls = new Hls({
-            enableWorker: true,
-            lowLatencyMode: true,
-            backBufferLength: 90,
-          });
+          const hls = new Hls(buildHlsConfig(bufferPreset));
           hlsRef.current = hls;
-          let manifestParsed = false;
+
+          const reloadCurrentStream = () => {
+            if (disposed || failed) return;
+            destroyHls();
+            clearPrebufferTimers();
+            skipPrebufferRef.current = null;
+            manifestParsed = false;
+            prebuffering = false;
+            prebufferDone = false;
+            mediaErrorStateRef.current = { count: 0, lastAt: 0 };
+            try {
+              video.pause();
+              video.removeAttribute('src');
+              video.load();
+            } catch {
+              // ignore
+            }
+            attachHlsJs();
+          };
+
+          watchdogRecoverRef.current = () => {
+            recover(
+              () => reloadCurrentStream(),
+              'Поток остановился. Попробуйте ещё раз или откройте на сайте.',
+            );
+          };
 
           hls.on(Hls.Events.MANIFEST_PARSED, (_evt, data) => {
-            if (disposed || failed) return;
+            if (disposed || failed || hlsRef.current !== hls) return;
             manifestParsed = true;
             const parsed = data.levels.map((l, i) => ({
               index: i,
@@ -304,62 +561,125 @@ export function PlayerPane({ channel, onOpenSite, onOpenSitePage }: PlayerPanePr
             }));
             setLevels(parsed);
             setLevelsUseful(parsed.length > 1);
-            startPlayback();
+            beginPrebuffer();
           });
 
           hls.on(Hls.Events.FRAG_BUFFERED, (_evt, { frag }) => {
-            if (
-              frag.type === 'main' &&
-              frag.sn !== 'initSegment' &&
-              video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA
-            ) {
-              onPlayable();
+            if (disposed || failed || hlsRef.current !== hls) return;
+            if (frag.type !== 'main' || frag.sn === 'initSegment') return;
+            if (prebuffering && !prebufferDone) {
+              checkPrebuffer();
+            } else if (prebufferDone && retryTimer.current === null) {
+              setBufferedSeconds(getForwardBufferSeconds(video));
+              if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
+                setLoadPhase('ready');
+                setStatus('ready');
+              }
             }
           });
 
           hls.on(Hls.Events.LEVEL_SWITCHED, (_evt, data) => {
-            if (disposed || failed) return;
+            if (disposed || failed || hlsRef.current !== hls) return;
             if (hls.autoLevelEnabled) setCurrentLevel(-1);
             else setCurrentLevel(data.level);
           });
 
           hls.on(Hls.Events.ERROR, (_evt, data) => {
-            if (!data.fatal) return;
+            if (
+              disposed ||
+              failed ||
+              hlsRef.current !== hls ||
+              !data.fatal ||
+              retryTimer.current !== null ||
+              recoveryInFlight
+            ) {
+              return;
+            }
             if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
-              recover(
-                () => (manifestParsed ? hls.startLoad() : hls.loadSource(url)),
-                800,
-                'Поток недоступен (сеть или регион).',
-              );
+              const code = data.response?.code;
+              const nextRetry = retryCount.current + 1;
+              const shouldRefresh =
+                Boolean(onRefreshStreamRef.current) &&
+                (isAuthOrExpiredHttpStatus(code) || nextRetry >= 2);
+              recover(async () => {
+                if (disposed || failed || hlsRef.current !== hls) return;
+                if (shouldRefresh && onRefreshStreamRef.current) {
+                  const refreshed = await onRefreshStreamRef.current().catch(() => null);
+                  if (disposed || failed || hlsRef.current !== hls) return;
+                  const freshUrl = typeof refreshed === 'string' ? refreshed.trim() : '';
+                  if (freshUrl) {
+                    activeUrl = freshUrl;
+                    manifestParsed = false;
+                    prebuffering = false;
+                    prebufferDone = false;
+                    hls.loadSource(freshUrl);
+                    return;
+                  }
+                }
+                if (manifestParsed) hls.startLoad();
+                else hls.loadSource(activeUrl);
+              }, 'Поток недоступен (сеть или регион).');
             } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
-              recover(() => hls.recoverMediaError(), 800, 'Не удалось восстановить поток.');
+              const now = Date.now();
+              const state = mediaErrorStateRef.current;
+              if (now - state.lastAt > MEDIA_ERROR_ESCALATION_WINDOW_MS) {
+                state.count = 0;
+              }
+              state.count += 1;
+              state.lastAt = now;
+              const attempt = state.count;
+              if (attempt === 1) {
+                recover(() => {
+                  if (hlsRef.current === hls) hls.recoverMediaError();
+                }, 'Не удалось восстановить поток.');
+              } else if (attempt === 2) {
+                recover(() => {
+                  if (hlsRef.current === hls) {
+                    hls.swapAudioCodec();
+                    hls.recoverMediaError();
+                  }
+                }, 'Не удалось восстановить поток.');
+              } else {
+                recover(() => reloadCurrentStream(), 'Не удалось восстановить поток.');
+              }
             } else {
               fail('Ошибка воспроизведения потока.');
             }
           });
 
-          hls.loadSource(url);
+          hls.loadSource(activeUrl);
           hls.attachMedia(video);
         })
-        .catch(() => fail('Не удалось загрузить видеодвижок HLS.'));
+        .catch(() => fail('Не удалось запустить видеоплеер.'));
     };
 
     if (nativeHls) {
-      // Native HLS path (Safari/WebKit-style engines in Tauri on some OSes).
+      // Native stream path (Safari/WebKit-style engines on some OSes).
+      video.addEventListener('canplay', onNativePlayable);
+      video.addEventListener('playing', onNativePlayable);
       video.addEventListener('loadedmetadata', startPlayback);
       video.addEventListener('error', onNativeError);
       video.src = url;
     } else {
+      video.addEventListener('canplay', onHlsCanPlay);
+      video.addEventListener('playing', onHlsPlaying);
+      video.addEventListener('progress', checkPrebuffer);
       attachHlsJs();
     }
 
     return () => {
       disposed = true;
-      video.removeEventListener('canplay', onPlayable);
-      video.removeEventListener('playing', onPlayable);
+      clearPrebufferTimers();
+      clearRetry();
+      skipPrebufferRef.current = null;
+      watchdogRecoverRef.current = null;
+      video.removeEventListener('canplay', onNativePlayable);
+      video.removeEventListener('playing', onNativePlayable);
+      video.removeEventListener('canplay', onHlsCanPlay);
+      video.removeEventListener('playing', onHlsPlaying);
+      video.removeEventListener('progress', checkPrebuffer);
       video.removeEventListener('loadedmetadata', startPlayback);
       video.removeEventListener('error', onNativeError);
-      clearRetry();
       destroyHls();
       try {
         video.pause();
@@ -369,7 +689,162 @@ export function PlayerPane({ channel, onOpenSite, onOpenSitePage }: PlayerPanePr
         // ignore
       }
     };
-  }, [url, reloadNonce]);
+  }, [url, reloadNonce, bufferPreset, clearRetry, destroyHls]);
+
+  // Reset fatal retry budget after 15 seconds of continuous stable playback.
+  useEffect(() => {
+    if (status !== 'ready' || !playing || rebuffering) return;
+    const timer = window.setTimeout(() => {
+      retryCount.current = 0;
+      mediaErrorStateRef.current.count = 0;
+    }, STABLE_PLAYBACK_RESET_MS);
+    return () => window.clearTimeout(timer);
+  }, [status, playing, rebuffering]);
+
+  // Non-blocking rebuffering pill while playing.
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || status !== 'ready' || !playing) {
+      setRebuffering(false);
+      return;
+    }
+
+    let waitTimer: number | null = null;
+    const clearWait = () => {
+      if (waitTimer !== null) {
+        window.clearTimeout(waitTimer);
+        waitTimer = null;
+      }
+    };
+    const onStall = () => {
+      if (waitTimer !== null) return;
+      waitTimer = window.setTimeout(() => {
+        waitTimer = null;
+        setRebuffering(true);
+      }, REBUFFER_DELAY_MS);
+    };
+    const onResume = () => {
+      clearWait();
+      setRebuffering(false);
+    };
+
+    video.addEventListener('waiting', onStall);
+    video.addEventListener('stalled', onStall);
+    video.addEventListener('playing', onResume);
+    video.addEventListener('timeupdate', onResume);
+    video.addEventListener('canplay', onResume);
+    video.addEventListener('pause', onResume);
+
+    return () => {
+      clearWait();
+      video.removeEventListener('waiting', onStall);
+      video.removeEventListener('stalled', onStall);
+      video.removeEventListener('playing', onResume);
+      video.removeEventListener('timeupdate', onResume);
+      video.removeEventListener('canplay', onResume);
+      video.removeEventListener('pause', onResume);
+    };
+  }, [status, playing]);
+
+  // Buffer & live-edge telemetry while ready.
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || status !== 'ready') return;
+
+    const preset = BUFFER_PRESETS[bufferPreset];
+    const sample = () => {
+      setBufferedSeconds(getForwardBufferSeconds(video));
+      const lag = getLiveLagSeconds(hlsRef.current, video);
+      setBehindLive(!playing || (lag !== null && lag > preset.liveSyncDuration + 20));
+    };
+
+    sample();
+    const timer = window.setInterval(sample, TELEMETRY_INTERVAL_MS);
+    return () => window.clearInterval(timer);
+  }, [status, playing, bufferPreset]);
+
+  // Self-healing stall watchdog while playing.
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || status !== 'ready' || !playing) return;
+
+    let lastVideoTime = video.currentTime;
+    let stalledMs = 0;
+    let lastNudgeMs = 0;
+    let escalatedMedia = false;
+    let escalatedReload = false;
+
+    const resetStall = (time: number) => {
+      lastVideoTime = time;
+      stalledMs = 0;
+      lastNudgeMs = 0;
+      escalatedMedia = false;
+      escalatedReload = false;
+    };
+
+    const onTimeUpdate = () => {
+      if (Math.abs(video.currentTime - lastVideoTime) > 0.01) {
+        resetStall(video.currentTime);
+      }
+    };
+
+    const timer = window.setInterval(() => {
+      if (video.ended) return;
+      const current = video.currentTime;
+      if (Math.abs(current - lastVideoTime) > 0.01) {
+        resetStall(current);
+        return;
+      }
+
+      stalledMs += WATCHDOG_INTERVAL_MS;
+      const hls = hlsRef.current;
+      if (!hls) return;
+
+      if (stalledMs >= WATCHDOG_RELOAD_MS && !escalatedReload) {
+        escalatedReload = true;
+        watchdogRecoverRef.current?.();
+      } else if (stalledMs >= WATCHDOG_MEDIA_RECOVERY_MS && !escalatedMedia) {
+        escalatedMedia = true;
+        try {
+          hls.recoverMediaError();
+        } catch {
+          // ignore
+        }
+      } else if (
+        stalledMs >= WATCHDOG_NUDGE_MS &&
+        stalledMs - lastNudgeMs >= WATCHDOG_NUDGE_COOLDOWN_MS
+      ) {
+        lastNudgeMs = stalledMs;
+        const nextStart = findNextBufferedRangeStart(video);
+        if (nextStart !== null) {
+          try {
+            let target = nextStart + 0.05;
+            for (let i = 0; i < video.buffered.length; i += 1) {
+              if (Math.abs(video.buffered.start(i) - nextStart) < 0.001) {
+                if (video.buffered.end(i) - nextStart <= 0.05) target = nextStart;
+                break;
+              }
+            }
+            video.currentTime = target;
+          } catch {
+            // ignore
+          }
+        } else if (getForwardBufferSeconds(video) < 0.75) {
+          try {
+            hls.startLoad();
+          } catch {
+            // ignore
+          }
+        }
+      }
+    }, WATCHDOG_INTERVAL_MS);
+
+    video.addEventListener('timeupdate', onTimeUpdate);
+    return () => {
+      window.clearInterval(timer);
+      video.removeEventListener('timeupdate', onTimeUpdate);
+    };
+  }, [status, playing]);
 
   // Sync media state → UI
   useEffect(() => {
@@ -378,10 +853,14 @@ export function PlayerPane({ channel, onOpenSite, onOpenSitePage }: PlayerPanePr
     const onPlay = () => setPlaying(true);
     const onPause = () => setPlaying(false);
     video.addEventListener('play', onPlay);
+    video.addEventListener('playing', onPlay);
     video.addEventListener('pause', onPause);
+    video.addEventListener('ended', onPause);
     return () => {
       video.removeEventListener('play', onPlay);
+      video.removeEventListener('playing', onPlay);
       video.removeEventListener('pause', onPause);
+      video.removeEventListener('ended', onPause);
     };
   }, []);
 
@@ -464,17 +943,50 @@ export function PlayerPane({ channel, onOpenSite, onOpenSitePage }: PlayerPanePr
     setMuted((m) => !m);
   }, []);
 
-  const setVolumeValue = useCallback(
-    (v: number) => {
-      setVolume(v);
-      if (v > 0 && muted) setMuted(false);
-      if (v === 0) setMuted(true);
-    },
-    [muted],
-  );
+  const setVolumeValue = useCallback((v: number) => {
+    const clamped = Math.round(Math.min(1, Math.max(0, v)) * 100) / 100;
+    setVolume(clamped);
+    writeVolume(clamped);
+    if (clamped > 0) setMuted(false);
+    if (clamped === 0) setMuted(true);
+  }, []);
+
+  const changeBufferPreset = useCallback((next: BufferPresetId) => {
+    writeBufferPreset(next);
+    retryCount.current = 0;
+    mediaErrorStateRef.current = { count: 0, lastAt: 0 };
+    setBufferPreset(next);
+  }, []);
+
+  const jumpToLive = useCallback(() => {
+    const video = videoRef.current;
+    if (!video || status !== 'ready') return;
+    const syncPos = hlsRef.current?.liveSyncPosition;
+    if (typeof syncPos === 'number' && Number.isFinite(syncPos)) {
+      try {
+        video.currentTime = syncPos;
+      } catch {
+        // ignore
+      }
+    } else if (video.buffered && video.buffered.length > 0) {
+      try {
+        const end = video.buffered.end(video.buffered.length - 1);
+        const start = video.buffered.start(0);
+        if (Number.isFinite(end) && Number.isFinite(start)) {
+          const cushion = Math.min(activePreset.liveSyncDuration, Math.max(0, end - start));
+          video.currentTime = Math.max(start, end - cushion);
+        }
+      } catch {
+        // ignore
+      }
+    }
+    setBehindLive(false);
+    video.play().catch(() => setPlaying(false));
+  }, [status, activePreset.liveSyncDuration]);
 
   const retry = useCallback(() => {
     retryCount.current = 0;
+    mediaErrorStateRef.current = { count: 0, lastAt: 0 };
     setReloadNonce((n) => n + 1);
   }, []);
 
@@ -514,7 +1026,7 @@ export function PlayerPane({ channel, onOpenSite, onOpenSitePage }: PlayerPanePr
   const playable = status === 'ready';
   const showControls = status === 'loading' || status === 'ready';
 
-  // Letter shortcuts work only while a stream is ready. Space still activates focused controls.
+  // Keyboard shortcuts work only while a stream is ready. Space still activates focused controls.
   useEffect(() => {
     if (!playable) return;
     const onKey = (e: KeyboardEvent) => {
@@ -540,16 +1052,34 @@ export function PlayerPane({ channel, onOpenSite, onOpenSitePage }: PlayerPanePr
         bumpControls();
       } else if (e.key === 'f' || e.key === 'F' || e.key === 'а' || e.key === 'А') {
         toggleFullscreen();
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setVolumeValue(volumeRef.current + 0.1);
+        bumpControls();
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setVolumeValue(volumeRef.current - 0.1);
+        bumpControls();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [playable, togglePlay, toggleMute, toggleFullscreen, bumpControls]);
+  }, [playable, togglePlay, toggleMute, toggleFullscreen, setVolumeValue, bumpControls]);
 
   const openSite = () => {
     openExternal(siteUrlForChannel(channel)).catch(() => undefined);
     onOpenSite();
   };
+
+  const prebufferPercent = Math.min(
+    100,
+    Math.max(
+      0,
+      activePreset.prebufferSeconds > 0
+        ? (bufferedSeconds / activePreset.prebufferSeconds) * 100
+        : 100,
+    ),
+  );
 
   return (
     <div
@@ -574,12 +1104,53 @@ export function PlayerPane({ channel, onOpenSite, onOpenSitePage }: PlayerPanePr
           onContextMenu={(e) => e.preventDefault()}
         />
 
+        {status === 'ready' && rebuffering && (
+          <div className="watch-rebuffering-pill" role="status" aria-live="polite">
+            <Loader2 size={15} className="spin" aria-hidden />
+            <span>Буферизация…</span>
+          </div>
+        )}
+
         {status !== 'ready' && (
           <div className="watch-player-overlay">
-            {status === 'loading' && (
+            {status === 'loading' && loadPhase === 'connecting' && (
               <div className="watch-row-center">
                 <Loader2 size={26} className="spin" aria-hidden />
                 <span>Подключаем поток…</span>
+              </div>
+            )}
+            {status === 'loading' && loadPhase === 'prebuffering' && (
+              <div className="watch-prebuffer" onClick={(e) => e.stopPropagation()}>
+                <div className="watch-row-center">
+                  <Loader2 size={22} className="spin" aria-hidden />
+                  <span>
+                    Набираем буфер… {Math.floor(bufferedSeconds)} / {activePreset.prebufferSeconds}{' '}
+                    с
+                  </span>
+                </div>
+                <div
+                  className="watch-prebuffer-track"
+                  role="progressbar"
+                  aria-label="Набор буфера"
+                  aria-valuemin={0}
+                  aria-valuemax={activePreset.prebufferSeconds}
+                  aria-valuenow={Math.min(
+                    activePreset.prebufferSeconds,
+                    Math.floor(bufferedSeconds),
+                  )}
+                >
+                  <div className="watch-prebuffer-fill" style={{ width: `${prebufferPercent}%` }} />
+                </div>
+                <Button
+                  small
+                  variant="quiet"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    skipPrebufferRef.current?.();
+                  }}
+                >
+                  Смотреть сейчас
+                </Button>
               </div>
             )}
             {status === 'idle' && (
@@ -632,12 +1203,18 @@ export function PlayerPane({ channel, onOpenSite, onOpenSitePage }: PlayerPanePr
             levels={levels}
             currentLevel={currentLevel}
             levelsUseful={levelsUseful}
+            usingHlsJs={usingHlsJs}
+            bufferedSeconds={bufferedSeconds}
+            behindLive={behindLive}
+            bufferPreset={bufferPreset}
             onTogglePlay={togglePlay}
             onToggleMute={toggleMute}
             onVolume={setVolumeValue}
             onToggleFullscreen={toggleFullscreen}
             onTogglePip={togglePip}
             onLevel={changeLevel}
+            onBufferPreset={changeBufferPreset}
+            onJumpToLive={jumpToLive}
           />
         )}
       </div>
@@ -657,7 +1234,3 @@ export function PlayerPane({ channel, onOpenSite, onOpenSitePage }: PlayerPanePr
     </div>
   );
 }
-
-// ---------------------------------------------------------------------------
-// Logout confirm
-// ---------------------------------------------------------------------------

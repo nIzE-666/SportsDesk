@@ -81,6 +81,102 @@ export function looksLikeSport(title: string): boolean {
 
 export const FAV_KEY = 'sportsdesk.watch.favorites';
 export const RECENT_KEY = 'sportsdesk.watch.recent';
+export const BUFFER_PRESET_KEY = 'sportsdesk.watch.bufferPreset';
+export const VOLUME_KEY = 'sportsdesk.watch.volume';
+
+export type BufferPresetId = 'fast' | 'smooth' | 'max';
+
+export interface BufferPresetConfig {
+  label: string;
+  shortLabel: string;
+  prebufferSeconds: number;
+  prebufferMaxWaitMs: number;
+  liveSyncDuration: number;
+  liveMaxLatencyDuration: number;
+  maxBufferLength: number;
+  maxMaxBufferLength: number;
+  backBufferLength: number;
+}
+
+export const DEFAULT_BUFFER_PRESET: BufferPresetId = 'smooth';
+
+export const BUFFER_PRESET_ORDER: readonly BufferPresetId[] = ['fast', 'smooth', 'max'];
+
+export const BUFFER_PRESETS: Record<BufferPresetId, BufferPresetConfig> = {
+  fast: {
+    label: 'Быстрый (~5 с)',
+    shortLabel: 'Быстрый',
+    prebufferSeconds: 4,
+    prebufferMaxWaitMs: 8000,
+    liveSyncDuration: 8,
+    liveMaxLatencyDuration: 30,
+    maxBufferLength: 30,
+    maxMaxBufferLength: 60,
+    backBufferLength: 45,
+  },
+  smooth: {
+    label: 'Плавный (~15 с)',
+    shortLabel: 'Плавный',
+    prebufferSeconds: 12,
+    prebufferMaxWaitMs: 20000,
+    liveSyncDuration: 18,
+    liveMaxLatencyDuration: 90,
+    maxBufferLength: 60,
+    maxMaxBufferLength: 120,
+    backBufferLength: 60,
+  },
+  max: {
+    label: 'Макс. (~30 с)',
+    shortLabel: 'Макс.',
+    prebufferSeconds: 24,
+    prebufferMaxWaitMs: 35000,
+    liveSyncDuration: 32,
+    liveMaxLatencyDuration: 180,
+    maxBufferLength: 120,
+    maxMaxBufferLength: 240,
+    backBufferLength: 60,
+  },
+};
+
+export function readBufferPreset(): BufferPresetId {
+  try {
+    const raw = localStorage.getItem(BUFFER_PRESET_KEY);
+    if (raw === 'fast' || raw === 'smooth' || raw === 'max') return raw;
+    return DEFAULT_BUFFER_PRESET;
+  } catch {
+    return DEFAULT_BUFFER_PRESET;
+  }
+}
+
+export function writeBufferPreset(preset: BufferPresetId): void {
+  try {
+    setString(BUFFER_PRESET_KEY, preset);
+  } catch {
+    // non-critical
+  }
+}
+
+export function readVolume(): number {
+  try {
+    const raw = localStorage.getItem(VOLUME_KEY);
+    if (raw === null || raw.trim() === '') return 0.8;
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed)) return 0.8;
+    return Math.min(1, Math.max(0, parsed));
+  } catch {
+    return 0.8;
+  }
+}
+
+export function writeVolume(volume: number): void {
+  if (!Number.isFinite(volume)) return;
+  const clamped = Math.min(1, Math.max(0, volume));
+  try {
+    setString(VOLUME_KEY, String(clamped));
+  } catch {
+    // non-critical
+  }
+}
 
 export function readRecent(): number[] {
   try {
