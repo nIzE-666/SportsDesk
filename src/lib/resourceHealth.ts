@@ -27,6 +27,7 @@ interface ResourceState {
   nextAt: number;
   managed: boolean;
   consumers: number;
+  latestSeq: number;
 }
 const states = new Map<string, ResourceState>(),
   requests = new Map<string, Promise<Reply>>(),
@@ -150,6 +151,7 @@ function ensure(source: string, path: string) {
     nextAt: 0,
     managed: false,
     consumers: 0,
+    latestSeq: 0,
   };
   states.set(key, s);
   return s;
@@ -231,23 +233,28 @@ export function requestResource<T extends Reply>(
     bucket = force ? forcedRequests : requests,
     pending = bucket.get(key);
   if (pending) return pending as Promise<T>;
+  const s = ensure(source, path);
   if (!automatic) {
-    const s = ensure(source, path);
     s.attempt = 0;
   }
+  const reqSeq = ++s.latestSeq;
   const promise = Promise.resolve()
     .then(call)
     .then((reply) => {
-      if (reply.stale) recordStale(source, path, reply.fetchedAt, reply.failure);
-      else recordFreshSuccess(source, path, reply.fetchedAt);
+      if (states.get(key) === s && s.latestSeq === reqSeq) {
+        if (reply.stale) recordStale(source, path, reply.fetchedAt, reply.failure);
+        else recordFreshSuccess(source, path, reply.fetchedAt);
+      }
       return reply;
     })
     .catch((error) => {
-      recordFailure(source, path, error);
+      if (states.get(key) === s && s.latestSeq === reqSeq) {
+        recordFailure(source, path, error);
+      }
       throw error;
     })
     .finally(() => {
-      bucket.delete(key);
+      if (bucket.get(key) === promise) bucket.delete(key);
       emit();
       scheduleRetry();
     });

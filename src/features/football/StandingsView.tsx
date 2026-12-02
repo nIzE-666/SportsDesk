@@ -7,13 +7,15 @@ import { useDataRecovery } from '../../lib/useDataRecovery';
 import { LoadingBlock, ErrorBlock, EmptyBlock } from '../../components/StateViews';
 import { SourceLine } from '../../components/SourceLine';
 import { Badge, Button, EmptyState, Panel } from '../../kit';
-import { classifyMatchStatus, teamMatchesFavorite } from '../../lib/sportsIdentity';
+import { teamMatchesFavorite } from '../../lib/sportsIdentity';
 import { spoilerKey, useSpoilerSet } from '../spoilers/spoilerStore';
 import { clubKey } from './clubNames';
 import { useFavorites } from './FavoritesProvider';
 import {
   fetchCompetitionStandings,
   hasStandingsFor,
+  matchCanAffectStandings,
+  nextHiddenKickoffDelayMs,
   shouldAutoRefreshStandings,
   standingsPrimaryResource,
   standingsResourcesFor,
@@ -188,12 +190,14 @@ export function StandingsView({
   const leagueId = data.selectedLeagueId;
   const supported = hasStandingsFor(leagueId);
   const primaryResource = useMemo(() => standingsPrimaryResource(leagueId), [leagueId]);
+  const candidateResources = useMemo(() => standingsResourcesFor(leagueId), [leagueId]);
   const spoilers = useSpoilerSet();
   const [stored, setStored] = useState<{ leagueId: string; result: StandingsResult } | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [stale, setStale] = useState(false);
   const [revealedScope, setRevealedScope] = useState<string | null>(null);
+  const [, setClockMs] = useState(() => Date.now());
   const reqIdRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
 
@@ -205,35 +209,70 @@ export function StandingsView({
   const fetchedAt = standings?.fetchedAt ?? null;
   const hasLive = standings?.hasLive ?? false;
 
-  const hiddenLeagueMatchIds = useMemo(
-    () =>
-      (data.matches ?? [])
-        .filter((match) => {
-          const state = classifyMatchStatus(match.status, match.status_text);
-          return (
-            (state === 'finished' || state === 'live') &&
-            spoilers.has(spoilerKey('football', match.id))
-          );
-        })
-        .map((match) => match.id)
-        .sort(),
-    [data.matches, spoilers],
-  );
+  const currentSeason = useMemo(() => {
+    const option = data.leagues.find((league) => league.id === leagueId);
+    return option?.season ?? option?.seasons?.[0] ?? data.season;
+  }, [data.leagues, data.season, leagueId]);
+
+  const currentSeasonMatches = useMemo(() => {
+    if (typeof data.currentSeasonMatchesForLeague === 'function') {
+      const fromCurrent = data.currentSeasonMatchesForLeague(leagueId);
+      if (fromCurrent.length > 0) return fromCurrent;
+      if (currentSeason && data.season && data.season !== currentSeason) return [];
+    } else if (data.allMatches && data.allMatches.length > 0) {
+      const leagueTeamIds = new Set(
+        (data.teams ?? []).filter((team) => team.leagueId === leagueId).map((team) => team.id),
+      );
+      if (leagueTeamIds.size > 0) {
+        const scoped = data.allMatches.filter(
+          (match) => leagueTeamIds.has(match.home_team.id) || leagueTeamIds.has(match.away_team.id),
+        );
+        if (scoped.length > 0) return scoped;
+      }
+      if (currentSeason && data.season && data.season !== currentSeason) return data.allMatches;
+    }
+    return data.matches ?? [];
+  }, [data, leagueId, currentSeason]);
+
+  const nowMs = Date.now();
+  const hiddenLeagueMatchIds = currentSeasonMatches
+    .filter(
+      (match) =>
+        spoilers.has(spoilerKey('football', match.id)) && matchCanAffectStandings(match, nowMs),
+    )
+    .map((match) => match.id)
+    .sort();
   const spoilerScope =
     hiddenLeagueMatchIds.length > 0
-      ? `${leagueId}:${data.season}:${hiddenLeagueMatchIds.join(',')}`
+      ? `${leagueId}:${currentSeason ?? 'current'}:${hiddenLeagueMatchIds.join(',')}`
       : null;
   const tableGated = spoilerScope !== null && revealedScope !== spoilerScope;
 
-  useEffect(
-    () => (activeResource ? retainResource(activeResource.source, activeResource.path) : undefined),
-    [activeResource?.source, activeResource?.path],
+  const nextKickoffDelay = nextHiddenKickoffDelayMs(
+    currentSeasonMatches,
+    (id) => spoilers.has(spoilerKey('football', id)),
+    nowMs,
   );
+  useEffect(() => {
+    if (nextKickoffDelay === null) return undefined;
+    const timer = setTimeout(() => setClockMs(Date.now()), nextKickoffDelay);
+    return () => clearTimeout(timer);
+  }, [nextKickoffDelay]);
+
+  useEffect(() => {
+    const releases = candidateResources.map((resource) =>
+      retainResource(resource.source, resource.path),
+    );
+    return () => {
+      for (const release of releases) release();
+    };
+  }, [candidateResources]);
 
   const load = useCallback(
     async (force = false) => {
       const reqId = ++reqIdRef.current;
       abortRef.current?.abort();
+      setClockMs(Date.now());
       if (!supported) {
         abortRef.current = null;
         setStored(null);
@@ -252,10 +291,12 @@ export function StandingsView({
           signal: controller.signal,
         });
         if (reqId !== reqIdRef.current) return;
+        setClockMs(Date.now());
         setStored({ leagueId, result });
         setStale(result.stale);
       } catch (e) {
         if (reqId !== reqIdRef.current) return;
+        setClockMs(Date.now());
         setStored((prev) => (prev && prev.leagueId === leagueId ? prev : null));
         setError(e instanceof Error ? e.message : 'Ошибка загрузки таблицы');
         setStale(true);
@@ -275,20 +316,14 @@ export function StandingsView({
   }, [load]);
 
   useDataRecovery(
-    (key) => {
-      if (activeResource && key === resourceKey(activeResource.source, activeResource.path)) {
-        return true;
-      }
-      return standingsResourcesFor(leagueId).some(
-        (resource) => key === resourceKey(resource.source, resource.path),
-      );
-    },
+    (key) =>
+      candidateResources.some((resource) => key === resourceKey(resource.source, resource.path)),
     () => {
       void load(false);
     },
   );
 
-  const shouldPoll = supported && shouldAutoRefreshStandings(hasLive, data.matches ?? []);
+  const shouldPoll = supported && shouldAutoRefreshStandings(hasLive, currentSeasonMatches, nowMs);
 
   useEffect(() => {
     if (!shouldPoll) return;

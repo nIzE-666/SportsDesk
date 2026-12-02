@@ -11,6 +11,7 @@ vi.mock('../../lib/bridge', () => ({
 import { StandingsView } from './StandingsView';
 import type { UseFootballResult } from './useFootballData';
 import { hideResult, revealResult } from '../spoilers/spoilerStore';
+import { __resetForTest, getHealthSnapshot, recordFailure } from '../../lib/resourceHealth';
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -408,4 +409,167 @@ it('gates live standings behind spoiler protection when an in-progress match is 
   expect(host.textContent).toContain('Arsenal');
   expect(host.textContent).toContain('Включая идущие матчи');
   await act(async () => revealResult('football', 'hidden-live-match'));
+});
+
+it('gates live standings for a pre-hidden scheduled match once kickoff passes even while PitchAPI still says scheduled', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-11-22T14:55:00Z'));
+  localStorage.clear();
+  hideResult({ kind: 'football', id: 'prehidden-kickoff-match' });
+  apiMock.mockResolvedValue({
+    source: 'livescore',
+    fetchedAt: '2026-11-22T15:01:00Z',
+    stale: false,
+    payload: {
+      Stages: [
+        {
+          CompN: 'Premier League',
+          LeagueTable: {
+            L: [
+              {
+                Tables: [
+                  {
+                    LTT: 1,
+                    team: [{ rnk: 1, Tnm: 'Arsenal', pld: 12, pts: 30, Ipr: 1 }],
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      ],
+    },
+  });
+
+  const data = {
+    ...footballData('l_4WFCIZ'),
+    matches: [
+      {
+        id: 'prehidden-kickoff-match',
+        status: 'scheduled',
+        time_utc: '2026-11-22T15:00:00Z',
+        home_team: { id: 'arsenal', name: 'Arsenal' },
+        away_team: { id: 'chelsea', name: 'Chelsea' },
+        score_home: null,
+        score_away: null,
+      },
+    ],
+  } as unknown as UseFootballResult;
+
+  try {
+    await act(async () => {
+      root.render(<StandingsView data={data} onOpenTeam={() => {}} />);
+    });
+    // Before kickoff (14:55 < 15:00), table is not gated yet.
+    expect(host.textContent).toContain('Arsenal');
+    expect(host.textContent).not.toContain('Таблица скрыта');
+
+    // Once kickoff passes (15:00), standings immediately hide behind the spoiler gate.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+    });
+    expect(host.textContent).toContain('Таблица скрыта');
+    expect(host.textContent).not.toContain('Arsenal');
+    expect(host.textContent).not.toContain('Включая идущие матчи');
+  } finally {
+    await act(async () => revealResult('football', 'prehidden-kickoff-match'));
+    vi.useRealTimers();
+  }
+});
+
+it('keeps current-season standings spoiler-gated even when an archived season is selected in Matches', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-11-22T16:00:00Z'));
+  localStorage.clear();
+  hideResult({ kind: 'football', id: 'current-season-hidden' });
+  apiMock.mockResolvedValue({
+    source: 'livescore',
+    fetchedAt: '2026-11-22T16:00:00Z',
+    stale: false,
+    payload: {
+      Stages: [
+        {
+          CompN: 'Premier League',
+          LeagueTable: {
+            L: [
+              {
+                Tables: [
+                  {
+                    LTT: 1,
+                    team: [{ rnk: 1, Tnm: 'Arsenal', pld: 12, pts: 30, Ipr: 1 }],
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      ],
+    },
+  });
+
+  const currentSeasonMatch = {
+    id: 'current-season-hidden',
+    status: 'scheduled',
+    time_utc: '2026-11-22T15:00:00Z',
+    home_team: { id: 'arsenal', name: 'Arsenal' },
+    away_team: { id: 'chelsea', name: 'Chelsea' },
+    score_home: null,
+    score_away: null,
+  };
+  const data = {
+    ...footballData('l_4WFCIZ'),
+    leagues: [
+      {
+        id: 'l_4WFCIZ',
+        name: 'Premier League',
+        season: '2026/2027',
+        seasons: ['2026/2027', '2024/2025'],
+      },
+    ],
+    season: '2024/2025',
+    matches: [
+      {
+        id: 'archived-match-1',
+        status: 'finished',
+        home_team: { id: 'arsenal', name: 'Arsenal' },
+        away_team: { id: 'chelsea', name: 'Chelsea' },
+        score_home: 2,
+        score_away: 0,
+      },
+    ],
+    currentSeasonMatchesForLeague: (id: string) => (id === 'l_4WFCIZ' ? [currentSeasonMatch] : []),
+  } as unknown as UseFootballResult;
+
+  try {
+    await act(async () => {
+      root.render(<StandingsView data={data} onOpenTeam={() => {}} />);
+    });
+    expect(host.textContent).toContain('Таблица скрыта');
+    expect(host.textContent).not.toContain('Arsenal');
+  } finally {
+    await act(async () => revealResult('football', 'current-season-hidden'));
+    vi.useRealTimers();
+  }
+});
+
+it('releases both LiveScore and SportScore resourceHealth failures cleanly after dual outage unmount', async () => {
+  __resetForTest();
+  apiMock.mockImplementation(async (source: string, path: string) => {
+    const err = new Error(`${source} offline`);
+    recordFailure(source, path, err);
+    throw err;
+  });
+
+  await act(async () => {
+    root.render(<StandingsView data={footballData('l_4WFCIZ')} onOpenTeam={() => {}} />);
+  });
+  expect(getHealthSnapshot().failures.map((f) => f.key)).toEqual([
+    'livescore:stage/soccer/england/premier-league/0?MD=1',
+    'sportscore:standings/?sport=football&slug=english-premier-league',
+  ]);
+
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  expect(getHealthSnapshot().failures).toEqual([]);
+  __resetForTest();
 });

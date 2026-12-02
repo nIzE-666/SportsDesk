@@ -90,6 +90,7 @@ const STANDINGS_BY_SLUG: Record<string, StandingsConfig> = Object.fromEntries(
 
 const LIVESCORE_IMG_BASE = 'https://lsm-static-prod.livescore.com/medium/';
 const RECENT_KICKOFF_WINDOW_MS = 3 * 60 * 60 * 1000;
+const MAX_KICKOFF_TIMER_MS = 24 * 60 * 60 * 1000;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -124,11 +125,17 @@ function asArray(value: unknown): unknown[] {
  */
 function liveScoreLogoUrl(raw: unknown): string | undefined {
   const value = asString(raw);
-  if (!value) return undefined;
-  if (/^https:\/\//i.test(value)) return value;
-  if (value.startsWith('/') || value.includes('..') || value.includes('\\') || /\s/.test(value)) {
-    return undefined;
+  if (!value || /\s/.test(value) || value.includes('\\')) return undefined;
+  if (/^https:\/\//i.test(value)) {
+    try {
+      const parsed = new URL(value);
+      return parsed.protocol === 'https:' ? parsed.toString() : undefined;
+    } catch {
+      return undefined;
+    }
   }
+  if (/^[a-z][a-z\d+.-]*:/i.test(value)) return undefined;
+  if (value.startsWith('/') || value.includes('..') || value.includes('//')) return undefined;
   return `${LIVESCORE_IMG_BASE}${value}`;
 }
 
@@ -353,6 +360,49 @@ export async function fetchCompetitionStandings(
     stale: Boolean(reply.stale),
     hasLive: false,
   };
+}
+
+/**
+ * True when a match may already affect live standings: finished, live, or a
+ * non-cancelled/non-postponed fixture whose kickoff time has passed.
+ */
+export function matchCanAffectStandings(match: MatchSummary, nowMs = Date.now()): boolean {
+  const state = classifyMatchStatus(match.status, match.status_text);
+  if (state === 'cancelled' || state === 'postponed') return false;
+  if (state === 'finished' || state === 'live') return true;
+  const kickoff = match.time_utc ? Date.parse(match.time_utc) : Number.NaN;
+  return Number.isFinite(kickoff) && kickoff <= nowMs;
+}
+
+/**
+ * Milliseconds until the earliest hidden non-terminal fixture kicks off (within 24h),
+ * so standings can re-evaluate spoiler gating as soon as kickoff passes.
+ */
+export function nextHiddenKickoffDelayMs(
+  matches: readonly MatchSummary[],
+  isHidden: (matchId: string) => boolean,
+  nowMs = Date.now(),
+): number | null {
+  let soonest: number | null = null;
+  for (const match of matches) {
+    if (!isHidden(match.id)) continue;
+    const state = classifyMatchStatus(match.status, match.status_text);
+    if (
+      state === 'finished' ||
+      state === 'live' ||
+      state === 'cancelled' ||
+      state === 'postponed'
+    ) {
+      continue;
+    }
+    const kickoff = match.time_utc ? Date.parse(match.time_utc) : Number.NaN;
+    if (!Number.isFinite(kickoff)) continue;
+    const delay = kickoff - nowMs;
+    if (delay > 0 && delay <= MAX_KICKOFF_TIMER_MS && (soonest === null || delay < soonest)) {
+      soonest = delay;
+    }
+  }
+  return soonest;
 }
 
 /**

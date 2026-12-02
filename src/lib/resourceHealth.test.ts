@@ -330,4 +330,53 @@ describe('resourceHealth', () => {
     resolveNormal({ fetchedAt: '2026-05-01T00:00:10Z', stale: false });
     await normal;
   });
+
+  it('ignores late out-of-order failure or older reply from an earlier normal request after a newer forced request settles', async () => {
+    let rejectNormal!: (error: Error) => void;
+    const normalFailCall = vi.fn(
+      () =>
+        new Promise<{ fetchedAt: string; stale: boolean }>((_, reject) => {
+          rejectNormal = reject;
+        }),
+    );
+    const forcedOkCall = vi.fn(async () => ({
+      fetchedAt: '2026-05-01T00:00:20Z',
+      stale: false,
+    }));
+
+    const normalFail = requestResource('pitch', 'standings', normalFailCall, false, false);
+    const forcedOk = requestResource('pitch', 'standings', forcedOkCall, false, true);
+
+    await forcedOk;
+    expect(getHealthSnapshot().failures).toEqual([]);
+    expect(getHealthSnapshot().lastFetchedAt).toBe('2026-05-01T00:00:20Z');
+
+    rejectNormal(new ApiError('Timeout'));
+    await expect(normalFail).rejects.toThrow();
+    expect(getHealthSnapshot().failures).toEqual([]);
+    expect(getHealthSnapshot().lastFetchedAt).toBe('2026-05-01T00:00:20Z');
+
+    let resolveNormalOlder!: (reply: { fetchedAt: string; stale: boolean }) => void;
+    const normalOlderCall = vi.fn(
+      () =>
+        new Promise<{ fetchedAt: string; stale: boolean }>((resolve) => {
+          resolveNormalOlder = resolve;
+        }),
+    );
+    const forcedNewerCall = vi.fn(async () => ({
+      fetchedAt: '2026-05-01T00:00:40Z',
+      stale: false,
+    }));
+
+    const normalOlder = requestResource('pitch', 'standings', normalOlderCall, false, false);
+    const forcedNewer = requestResource('pitch', 'standings', forcedNewerCall, false, true);
+
+    await forcedNewer;
+    expect(getHealthSnapshot().lastFetchedAt).toBe('2026-05-01T00:00:40Z');
+
+    resolveNormalOlder({ fetchedAt: '2026-05-01T00:00:05Z', stale: true });
+    await normalOlder;
+    expect(getHealthSnapshot().failures).toEqual([]);
+    expect(getHealthSnapshot().lastFetchedAt).toBe('2026-05-01T00:00:40Z');
+  });
 });

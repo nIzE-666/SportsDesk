@@ -20,7 +20,10 @@ import { MatchDetailView } from '../football/MatchDetailView';
 import { MatchList } from '../football/MatchList';
 import { clubKey } from '../football/clubNames';
 import {
+  matchCanAffectStandings,
+  nextHiddenKickoffDelayMs,
   shouldAutoRefreshStandings,
+  sportScoreStandingsPath,
   standingsPrimaryResource,
   standingsResourcesFor,
   type StandingsSource,
@@ -164,6 +167,14 @@ export function TournamentView({
         : null,
     [competitionId, sportscoreSlug],
   );
+  const candidateTableResources = useMemo(() => {
+    if (!sportscoreSlug) return [];
+    const byId = standingsResourcesFor(competitionId);
+    if (byId.length > 0) return byId;
+    const bySlug = standingsResourcesFor(sportscoreSlug);
+    if (bySlug.length > 0) return bySlug;
+    return [{ source: 'sportscore' as const, path: sportScoreStandingsPath(sportscoreSlug) }];
+  }, [competitionId, sportscoreSlug]);
 
   useDataRecovery(
     (key) =>
@@ -172,7 +183,7 @@ export function TournamentView({
       (key.startsWith('sportscore:') &&
         !!sportscoreSlug &&
         key.includes(`slug=${sportscoreSlug}`)) ||
-      standingsResourcesFor(competitionId).some(
+      candidateTableResources.some(
         (resource) => key === resourceKey(resource.source, resource.path),
       ),
     () => setAutoSeq((value) => value + 1),
@@ -182,10 +193,10 @@ export function TournamentView({
   const [tableBusy, setTableBusy] = useState(false);
   const [tableError, setTableError] = useState<string | null>(null);
   const [tableSource, setTableSource] = useState<StandingsSource | null>(null);
-  const [tablePath, setTablePath] = useState<string | null>(null);
   const [tableFetchedAt, setTableFetchedAt] = useState<string | null>(null);
   const [tableStale, setTableStale] = useState(false);
   const [tableHasLive, setTableHasLive] = useState(false);
+  const [, setClockMs] = useState(() => Date.now());
   const [bracket, setBracket] = useState<BracketData | null>(null);
   const [bracketBusy, setBracketBusy] = useState(false);
   const [bracketError, setBracketError] = useState<string | null>(null);
@@ -216,20 +227,22 @@ export function TournamentView({
   const [revealedPlayersScope, setRevealedPlayersScope] = useState<string | null>(null);
   const activeMatch = matchId !== undefined ? matchId : selectedMatch;
 
-  const retainedTableSource = tableSource ?? primaryTableResource?.source ?? null;
-  const retainedTablePath = tablePath ?? primaryTableResource?.path ?? null;
   useEffect(() => {
     if (
       tab !== 'table' ||
       !season ||
       season !== currentSeason ||
-      !retainedTableSource ||
-      !retainedTablePath
+      candidateTableResources.length === 0
     ) {
       return undefined;
     }
-    return retainResource(retainedTableSource, retainedTablePath);
-  }, [tab, season, currentSeason, retainedTableSource, retainedTablePath]);
+    const releases = candidateTableResources.map((resource) =>
+      retainResource(resource.source, resource.path),
+    );
+    return () => {
+      for (const release of releases) release();
+    };
+  }, [tab, season, currentSeason, candidateTableResources]);
 
   usePageScroll(`${viewScope}.${season}.${activeMatch ? `match.${activeMatch}` : tab}`);
   const previousContext = useRef(`${tab}.${season}`);
@@ -285,13 +298,14 @@ export function TournamentView({
     if (sameScope) {
       setRefreshing(true);
     } else {
+      loadedSeasonScopeRef.current = null;
+      setRefreshing(false);
       setLoading(true);
       setError(null);
       setData(null);
       setBracket(null);
       setTableGroups(null);
       setTableSource(null);
-      setTablePath(null);
       setTableFetchedAt(null);
       setTableStale(false);
       setTableHasLive(false);
@@ -343,7 +357,6 @@ export function TournamentView({
       setTableGroups(null);
       setTableError(null);
       setTableSource(null);
-      setTablePath(null);
       setTableFetchedAt(null);
       setTableStale(false);
       setTableHasLive(false);
@@ -358,14 +371,15 @@ export function TournamentView({
     const scope = `${competitionId}:${season}`;
     const sameTableScope = loadedTableScopeRef.current === scope;
     if (!sameTableScope) {
+      loadedTableScopeRef.current = null;
       setTableGroups(null);
       setTableSource(null);
-      setTablePath(null);
       setTableFetchedAt(null);
       setTableStale(false);
       setTableHasLive(false);
     }
     const controller = new AbortController();
+    setClockMs(Date.now());
     setTableBusy(true);
     setTableError(null);
     const options = force
@@ -375,6 +389,7 @@ export function TournamentView({
     request
       .then((result) => {
         if (!active) return;
+        setClockMs(Date.now());
         loadedTableScopeRef.current = scope;
         setTableGroups(
           result.groups.map((group) => ({
@@ -383,7 +398,6 @@ export function TournamentView({
           })),
         );
         setTableSource(result.source ?? 'sportscore');
-        setTablePath(result.path ?? null);
         setTableFetchedAt(result.fetchedAt || null);
         setTableStale(Boolean(result.stale));
         setTableHasLive(Boolean(result.hasLive));
@@ -391,6 +405,7 @@ export function TournamentView({
       })
       .catch((reason) => {
         if (!active) return;
+        setClockMs(Date.now());
         setTableError(reason instanceof Error ? reason.message : 'Не удалось загрузить таблицу.');
         setTableStale(true);
       })
@@ -489,17 +504,31 @@ export function TournamentView({
   const timezone = useUserTimezone();
   const spoilers = useSpoilerSet();
   const matches = data?.matches ?? [];
+  const nowMs = Date.now();
   const shouldPollTable =
     tab === 'table' &&
     !!sportscoreSlug &&
     season !== '' &&
     season === currentSeason &&
-    shouldAutoRefreshStandings(tableHasLive, matches);
+    shouldAutoRefreshStandings(tableHasLive, matches, nowMs);
+
+  const nextKickoffDelay =
+    tab === 'table' && season === currentSeason
+      ? nextHiddenKickoffDelayMs(matches, (id) => spoilers.has(spoilerKey('football', id)), nowMs)
+      : null;
+  useEffect(() => {
+    if (nextKickoffDelay === null) return undefined;
+    const timer = setTimeout(() => setClockMs(Date.now()), nextKickoffDelay);
+    return () => clearTimeout(timer);
+  }, [nextKickoffDelay]);
 
   useEffect(() => {
     if (!shouldPollTable) return;
     let timer: ReturnType<typeof setInterval> | null = null;
-    const tick = () => setTableAutoTick((value) => value + 1);
+    const tick = () => {
+      setClockMs(Date.now());
+      setTableAutoTick((value) => value + 1);
+    };
     const start = () => {
       if (timer !== null) return;
       timer = setInterval(() => {
@@ -543,12 +572,10 @@ export function TournamentView({
     .map((match) => match.id)
     .sort();
   const hiddenStandingsIds = matches
-    .filter((match) => {
-      const state = classifyMatchStatus(match.status, match.status_text);
-      return (
-        (state === 'finished' || state === 'live') && spoilers.has(spoilerKey('football', match.id))
-      );
-    })
+    .filter(
+      (match) =>
+        spoilers.has(spoilerKey('football', match.id)) && matchCanAffectStandings(match, nowMs),
+    )
     .map((match) => match.id)
     .sort();
   const tableSpoilerScope =

@@ -3,6 +3,8 @@ import { api } from '../../lib/bridge';
 import {
   fetchCompetitionStandings,
   hasStandingsFor,
+  matchCanAffectStandings,
+  nextHiddenKickoffDelayMs,
   parseLiveScoreStandings,
   parseSportScoreStandings,
   shouldAutoRefreshStandings,
@@ -209,6 +211,51 @@ describe('parseLiveScoreStandings', () => {
     expect(parseLiveScoreStandings({ Stages: [{ Events: [] }] })).toBeNull();
     expect(parseLiveScoreStandings(null)).toBeNull();
   });
+
+  it('validates LiveScore crest Img URLs against whitespace and disallowed schemes', () => {
+    const teamRow = (rnk: number, Tnm: string, Img: string) => ({ rnk, Tnm, Img, pld: 1, pts: 3 });
+    const parsed = parseLiveScoreStandings({
+      Stages: [
+        {
+          LeagueTable: {
+            L: [
+              {
+                Tables: [
+                  {
+                    LTT: 1,
+                    team: [
+                      teamRow(1, 'Valid HTTPS', 'https://cdn.example.com/crest.png'),
+                      teamRow(2, 'Valid Relative', 'enet/8455.png'),
+                      teamRow(3, 'HTTPS Whitespace', 'https://cdn.example.com/a b.png'),
+                      teamRow(4, 'HTTP Scheme', 'http://cdn.example.com/crest.png'),
+                      teamRow(5, 'Data Scheme', 'data:image/svg+xml,<svg/>'),
+                      teamRow(6, 'JS Scheme', 'javascript:alert(1)'),
+                      teamRow(7, 'Protocol Relative', '//evil.example/crest.png'),
+                      teamRow(8, 'Leading Slash', '/abs/crest.png'),
+                      teamRow(9, 'Traversal', '../secret.png'),
+                      teamRow(10, 'Backslash', 'enet\\8455.png'),
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      ],
+    });
+    expect(parsed?.groups[0]?.rows.map((row) => [row.team, row.logo])).toEqual([
+      ['Valid HTTPS', 'https://cdn.example.com/crest.png'],
+      ['Valid Relative', 'https://lsm-static-prod.livescore.com/medium/enet/8455.png'],
+      ['HTTPS Whitespace', undefined],
+      ['HTTP Scheme', undefined],
+      ['Data Scheme', undefined],
+      ['JS Scheme', undefined],
+      ['Protocol Relative', undefined],
+      ['Leading Slash', undefined],
+      ['Traversal', undefined],
+      ['Backslash', undefined],
+    ]);
+  });
 });
 
 describe('parseSportScoreStandings', () => {
@@ -385,5 +432,64 @@ describe('shouldAutoRefreshStandings', () => {
         now,
       ),
     ).toBe(false);
+  });
+});
+
+describe('matchCanAffectStandings & nextHiddenKickoffDelayMs', () => {
+  const now = Date.parse('2026-11-22T16:00:00Z');
+
+  it('includes finished, live, and non-cancelled/postponed matches whose kickoff has passed', () => {
+    expect(matchCanAffectStandings(makeMatch({ status: 'finished' }), now)).toBe(true);
+    expect(matchCanAffectStandings(makeMatch({ status: 'live' }), now)).toBe(true);
+    expect(matchCanAffectStandings(makeMatch({ status: 'unknown', status_text: '1H' }), now)).toBe(
+      true,
+    );
+    expect(
+      matchCanAffectStandings(
+        makeMatch({ status: 'scheduled', time_utc: '2026-11-22T16:00:00Z' }),
+        now,
+      ),
+    ).toBe(true);
+    expect(
+      matchCanAffectStandings(
+        makeMatch({ status: 'not_started', time_utc: '2026-11-22T15:30:00Z' }),
+        now,
+      ),
+    ).toBe(true);
+  });
+
+  it('excludes future scheduled, missing-time scheduled, cancelled, and postponed matches', () => {
+    expect(
+      matchCanAffectStandings(
+        makeMatch({ status: 'scheduled', time_utc: '2026-11-22T16:01:00Z' }),
+        now,
+      ),
+    ).toBe(false);
+    expect(matchCanAffectStandings(makeMatch({ status: 'scheduled' }), now)).toBe(false);
+    expect(
+      matchCanAffectStandings(
+        makeMatch({ status: 'cancelled', time_utc: '2026-11-22T14:00:00Z' }),
+        now,
+      ),
+    ).toBe(false);
+    expect(
+      matchCanAffectStandings(
+        makeMatch({ status: 'postponed', time_utc: '2026-11-22T14:00:00Z' }),
+        now,
+      ),
+    ).toBe(false);
+  });
+
+  it('computes the delay to the soonest hidden future match within 24 hours', () => {
+    const matches = [
+      makeMatch({ id: 'past', status: 'scheduled', time_utc: '2026-11-22T15:50:00Z' }),
+      makeMatch({ id: 'unhidden', status: 'scheduled', time_utc: '2026-11-22T16:05:00Z' }),
+      makeMatch({ id: 'later', status: 'scheduled', time_utc: '2026-11-22T17:00:00Z' }),
+      makeMatch({ id: 'soon', status: 'scheduled', time_utc: '2026-11-22T16:10:00Z' }),
+      makeMatch({ id: 'cancelled', status: 'cancelled', time_utc: '2026-11-22T16:02:00Z' }),
+    ];
+    const hidden = new Set(['past', 'later', 'soon', 'cancelled']);
+    expect(nextHiddenKickoffDelayMs(matches, (id) => hidden.has(id), now)).toBe(10 * 60_000);
+    expect(nextHiddenKickoffDelayMs(matches, () => false, now)).toBeNull();
   });
 });

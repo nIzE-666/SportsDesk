@@ -62,6 +62,8 @@ export interface UseFootballResult {
    * otherwise its current season.
    */
   matchesForLeague: (leagueId: string) => MatchSummary[];
+  /** Current-season matches of one league (independent of any archived season selection). */
+  currentSeasonMatchesForLeague?: (leagueId: string) => MatchSummary[];
   leagueName: (leagueId: string) => string;
   /** Actual catalogue seasons for a league; verified current season alone until catalogue loads. */
   seasonsForLeague: (leagueId: string) => string[];
@@ -624,6 +626,18 @@ export function useFootballData(
     [datasets, seasonFor, optionLookup],
   );
 
+  const currentSeasonMatchesForLeague = useCallback(
+    (leagueId: string) => {
+      const current =
+        resolveCurrentSeason(optionLookup.get(leagueId), leagueId) ??
+        uniqueSeasons(cachedCatalogueRef.current?.[leagueId])[0];
+      const ds = datasets[datasetKey(leagueId, current)];
+      if (ds) return ds.matches;
+      return [];
+    },
+    [datasets, optionLookup],
+  );
+
   const leagueName = useCallback(
     (leagueId: string) => optionLookup.get(leagueId)?.name ?? leagueId,
     [optionLookup],
@@ -657,6 +671,7 @@ export function useFootballData(
     teams,
     leagueTeams,
     matchesForLeague,
+    currentSeasonMatchesForLeague,
     leagueName,
     seasonsForLeague,
     setSelectedSeason,
