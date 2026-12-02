@@ -180,22 +180,32 @@ impl History {
             .map_err(|_| "Не удалось восстановить историю.")?;
         tx.execute("DELETE FROM offline_seasons", [])
             .map_err(|_| "Не удалось восстановить офлайн-пакеты.")?;
-        for r in snapshot.rows {
-            tx.execute("INSERT INTO history_matches VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",rusqlite::params![r.0,r.1,r.2,r.3,r.4,r.5,r.6,r.7,r.8,r.9,r.10,r.11,r.12,r.13]).map_err(|_|"Не удалось восстановить историю.")?;
-        }
-        for p in snapshot.packages {
-            tx.execute(
-                "INSERT INTO offline_seasons VALUES (?1,?2,?3)",
-                rusqlite::params![
-                    p.league_id,
-                    p.season,
-                    serde_json::to_string(&p).map_err(|_| "Повреждён офлайн-пакет.")?
-                ],
-            )
-            .map_err(|_| "Не удалось восстановить офлайн-пакеты.")?;
+        {
+            let mut insert_match = tx
+                .prepare_cached(
+                    "INSERT INTO history_matches VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
+                )
+                .map_err(|_| "Не удалось восстановить историю.")?;
+            for r in snapshot.rows {
+                insert_match
+                    .execute(rusqlite::params![
+                        r.0, r.1, r.2, r.3, r.4, r.5, r.6, r.7, r.8, r.9, r.10, r.11, r.12, r.13
+                    ])
+                    .map_err(|_| "Не удалось восстановить историю.")?;
+            }
+            let mut insert_package = tx
+                .prepare_cached("INSERT INTO offline_seasons VALUES (?1,?2,?3)")
+                .map_err(|_| "Не удалось восстановить офлайн-пакеты.")?;
+            for p in snapshot.packages {
+                let payload = serde_json::to_string(&p).map_err(|_| "Повреждён офлайн-пакет.")?;
+                insert_package
+                    .execute(rusqlite::params![p.league_id, p.season, payload])
+                    .map_err(|_| "Не удалось восстановить офлайн-пакеты.")?;
+            }
         }
         tx.commit()
             .map_err(|_| "Не удалось завершить восстановление.")?;
+        let _ = conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
         self.generation
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Ok(())
@@ -207,7 +217,11 @@ impl History {
         if schema > HISTORY_SCHEMA_VERSION {
             return Err("История создана новой версией SportsDesk. Обновите приложение.".into());
         }
+        conn.pragma_update(None, "busy_timeout", 5000)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        conn.pragma_update(None, "temp_store", "MEMORY")?;
+        conn.pragma_update(None, "wal_autocheckpoint", 1000)?;
         let tx = conn.transaction()?;
         tx.execute_batch(
             "CREATE TABLE IF NOT EXISTS history_matches (
@@ -229,7 +243,10 @@ impl History {
              );
              CREATE INDEX IF NOT EXISTS idx_history_home ON history_matches (home_id);
              CREATE INDEX IF NOT EXISTS idx_history_away ON history_matches (away_id);
-             CREATE INDEX IF NOT EXISTS idx_history_date ON history_matches (date);",
+             CREATE INDEX IF NOT EXISTS idx_history_date ON history_matches (date);
+             CREATE INDEX IF NOT EXISTS idx_history_home_date ON history_matches (home_id, date DESC, id DESC);
+             CREATE INDEX IF NOT EXISTS idx_history_away_date ON history_matches (away_id, date DESC, id DESC);
+             CREATE INDEX IF NOT EXISTS idx_history_h2h ON history_matches (home_id, away_id, date DESC);",
         )?;
         tx.execute_batch("CREATE TABLE IF NOT EXISTS offline_seasons (league_id TEXT NOT NULL, season TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY (league_id,season));")?;
         // v0/v1 history rows remain unchanged. v2 adds durable fixture packages.
@@ -237,6 +254,7 @@ impl History {
             tx.pragma_update(None, "user_version", HISTORY_SCHEMA_VERSION)?;
         }
         tx.commit()?;
+        let _ = conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
         Ok(Self {
             conn: std::sync::Mutex::new(conn),
             generation: std::sync::atomic::AtomicU64::new(0),
@@ -245,15 +263,16 @@ impl History {
 
     /// Upsert one league season snapshot. Returns the stored row count.
     pub fn upsert_season(&self, batch: &HistoryUpsert) -> Result<usize, String> {
+        let stored_at = now_ms();
         let mut conn = self
             .conn
             .lock()
             .map_err(|_| "История недоступна.".to_string())?;
         let tx = conn.transaction().map_err(|e| e.to_string())?;
         let mut stored = 0usize;
-        for m in &batch.matches {
-            let changed = tx
-                .execute(
+        {
+            let mut stmt = tx
+                .prepare_cached(
                     "INSERT INTO history_matches
                          (id, league_id, league_name, season, home_id, home_name, away_id, away_name,
                           home_score, away_score, status, date, round, stored_at)
@@ -270,7 +289,11 @@ impl History {
                          date = excluded.date,
                          round = excluded.round,
                          stored_at = excluded.stored_at",
-                    rusqlite::params![
+                )
+                .map_err(|e| e.to_string())?;
+            for m in &batch.matches {
+                let changed = stmt
+                    .execute(rusqlite::params![
                         m.id,
                         batch.league_id,
                         batch.league_name,
@@ -284,15 +307,20 @@ impl History {
                         m.status,
                         m.date,
                         m.round,
-                        now_ms(),
-                    ],
-                )
-                .map_err(|e| e.to_string())?;
-            stored += changed;
+                        stored_at,
+                    ])
+                    .map_err(|e| e.to_string())?;
+                stored += changed;
+            }
         }
         tx.commit().map_err(|e| e.to_string())?;
-        self.generation
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let gen = self
+            .generation
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            + 1;
+        if stored >= 50 || gen.is_multiple_of(20) {
+            let _ = conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
+        }
         Ok(stored)
     }
 
@@ -303,7 +331,7 @@ impl History {
             .lock()
             .map_err(|_| "История недоступна.".to_string())?;
         let mut stmt = conn
-            .prepare(
+            .prepare_cached(
                 "SELECT id, league_id, season, home_id, home_name, away_id, away_name,
                         home_score, away_score, status, date, round
                  FROM history_matches
@@ -330,19 +358,20 @@ impl History {
             .conn
             .lock()
             .map_err(|_| "История недоступна.".to_string())?;
-        let filter = if finished_only {
-            "AND home_score >= 0 AND away_score >= 0"
-        } else {
-            ""
-        };
-        let sql = format!(
+        let sql = if finished_only {
             "SELECT id, league_id, season, home_id, home_name, away_id, away_name,
                     home_score, away_score, status, date, round
              FROM history_matches
-             WHERE (home_id = ?1 OR away_id = ?1) {filter}
+             WHERE (home_id = ?1 OR away_id = ?1) AND home_score >= 0 AND away_score >= 0
              ORDER BY date DESC, id DESC"
-        );
-        let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+        } else {
+            "SELECT id, league_id, season, home_id, home_name, away_id, away_name,
+                    home_score, away_score, status, date, round
+             FROM history_matches
+             WHERE (home_id = ?1 OR away_id = ?1)
+             ORDER BY date DESC, id DESC"
+        };
+        let mut stmt = conn.prepare_cached(sql).map_err(|e| e.to_string())?;
         let mut rows = stmt
             .query_map(rusqlite::params![team_id], row_to_match)
             .map_err(|e| e.to_string())?;
@@ -364,7 +393,7 @@ impl History {
             .lock()
             .map_err(|_| "История недоступна.".to_string())?;
         let mut stmt = conn
-            .prepare(
+            .prepare_cached(
                 "SELECT league_id, MAX(league_name), season, COUNT(*) AS n
                  FROM history_matches
                  GROUP BY league_id, season
@@ -397,7 +426,7 @@ impl History {
             .lock()
             .map_err(|_| "История недоступна.".to_string())?;
         let mut stmt = conn
-            .prepare(
+            .prepare_cached(
                 "SELECT id, league_id, season, home_id, home_name, away_id, away_name,
                         home_score, away_score, status, date, round
                  FROM history_matches
@@ -567,5 +596,74 @@ mod tests {
         assert_eq!(found[0].home_name, "New name");
         assert_eq!(found[0].away_name, "Away name");
         assert_eq!(h.list_seasons().unwrap()[0].league_name, "Renamed league");
+    }
+
+    #[test]
+    fn open_sets_pragmas_composite_indexes_and_bulk_upsert_shares_timestamp() {
+        let h = temp_history();
+        {
+            let conn = h.conn.lock().unwrap();
+            let journal: String = conn
+                .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+                .unwrap();
+            let sync_mode: i64 = conn
+                .query_row("PRAGMA synchronous", [], |r| r.get(0))
+                .unwrap();
+            let busy: i64 = conn
+                .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+                .unwrap();
+            let temp_store: i64 = conn
+                .query_row("PRAGMA temp_store", [], |r| r.get(0))
+                .unwrap();
+            let autockpt: i64 = conn
+                .query_row("PRAGMA wal_autocheckpoint", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(journal.to_ascii_lowercase(), "wal");
+            assert_eq!(sync_mode, 1); // NORMAL
+            assert_eq!(busy, 5000);
+            assert_eq!(temp_store, 2); // MEMORY
+            assert_eq!(autockpt, 1000);
+
+            for idx in [
+                "idx_history_home_date",
+                "idx_history_away_date",
+                "idx_history_h2h",
+            ] {
+                let exists: bool = conn
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND name=?1)",
+                        [idx],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                assert!(exists, "missing index {idx}");
+            }
+        }
+
+        let bulk: Vec<_> = (0..60)
+            .map(|i| {
+                m(
+                    &format!("bulk-{i}"),
+                    "T1",
+                    "T2",
+                    i % 4,
+                    (i + 1) % 3,
+                    &format!("2026-01-{:02}", (i % 28) + 1),
+                )
+            })
+            .collect();
+        let stored = h.upsert_season(&batch("l_bulk", "2026", bulk)).unwrap();
+        assert_eq!(stored, 60);
+        let distinct_timestamps: i64 = h
+            .conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(DISTINCT stored_at) FROM history_matches WHERE league_id = 'l_bulk'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(distinct_timestamps, 1);
     }
 }

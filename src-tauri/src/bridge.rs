@@ -44,7 +44,7 @@ use serde_json::Value;
 use tokio::sync::{Mutex as AsyncMutex, Semaphore, SemaphorePermit};
 use tokio::time::{sleep, timeout_at, Instant};
 
-use crate::cache::{now_ms, Cache};
+use crate::cache::{iso_utc_ms, now_ms, Cache};
 use crate::secrets::{self, SecretName};
 
 /// Shared application state. Uses the Tauri-managed async runtime; no nested
@@ -522,43 +522,28 @@ fn ttl_ms(source: &str, path: &str, payload: &Value) -> i64 {
     5 * 60 * 1000
 }
 
-fn iso_utc_from_ms(ms: i64) -> String {
-    let total_secs = ms.div_euclid(1000);
-    let millis = ms.rem_euclid(1000);
-    let days = total_secs.div_euclid(86_400);
-    let secs_of_day = total_secs.rem_euclid(86_400);
-    let (y, m, d) = civil_from_days(days);
-    let hh = secs_of_day / 3600;
-    let mm = (secs_of_day % 3600) / 60;
-    let ss = secs_of_day % 60;
-    format!(
-        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
-        y, m, d, hh, mm, ss, millis
-    )
-}
+pub(crate) const USER_AGENT: &str = concat!(
+    "SportsDesk/",
+    env!("CARGO_PKG_VERSION"),
+    " (+personal desktop app)"
+);
 
-fn civil_from_days(days: i64) -> (i64, u32, u32) {
-    // Howard Hinnant's algorithm.
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    let year = if m <= 2 { y + 1 } else { y };
-    (year, m, d)
+/// Installs the shared `ring` rustls crypto provider once before constructing
+/// any `reqwest::Client` built with `rustls-no-provider`.
+pub(crate) fn ensure_rustls_provider() {
+    if rustls::crypto::CryptoProvider::get_default().is_none() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    }
 }
 
 pub fn http_client() -> reqwest::Client {
+    ensure_rustls_provider();
     reqwest::Client::builder()
         .timeout(REQUEST_TIMEOUT)
         .connect_timeout(Duration::from_secs(10))
         // Never follow redirects with API credentials attached.
         .redirect(reqwest::redirect::Policy::none())
-        .user_agent("SportsDesk/1.0 (+personal desktop app)")
+        .user_agent(USER_AGENT)
         .build()
         .expect("failed to build reqwest client")
 }
@@ -752,7 +737,7 @@ where
                     return Ok(native::ApiReply {
                         payload: row.payload,
                         source,
-                        fetched_at: iso_utc_from_ms(row.fetched_at_ms),
+                        fetched_at: iso_utc_ms(row.fetched_at_ms),
                         stale: false,
                         failure: None,
                     });
@@ -787,7 +772,7 @@ where
                     Ok(native::ApiReply {
                         payload,
                         source,
-                        fetched_at: iso_utc_from_ms(fetched),
+                        fetched_at: iso_utc_ms(fetched),
                         stale: false,
                         failure: None,
                     })
@@ -808,7 +793,7 @@ where
                             return Ok(native::ApiReply {
                                 payload: row.payload,
                                 source,
-                                fetched_at: iso_utc_from_ms(row.fetched_at_ms),
+                                fetched_at: iso_utc_ms(row.fetched_at_ms),
                                 stale: true,
                                 failure: Some(err.failure()),
                             });
@@ -1123,7 +1108,7 @@ mod runtime_tests {
                 serde_json::to_value(second).unwrap()
             );
             assert_eq!(first.payload, stale_payload);
-            assert_eq!(first.fetched_at, iso_utc_from_ms(stale_at));
+            assert_eq!(first.fetched_at, iso_utc_ms(stale_at));
             assert!(first.stale);
             assert_eq!(first.failure.unwrap().code, "Timeout");
             assert_eq!(calls.load(Ordering::Relaxed), 1);
@@ -1579,10 +1564,19 @@ mod acceptance_tests {
 
     #[test]
     fn timestamps_are_iso_dates() {
-        assert_eq!(iso_utc_from_ms(0), "1970-01-01T00:00:00.000Z");
+        assert_eq!(iso_utc_ms(0), "1970-01-01T00:00:00.000Z");
+        assert_eq!(iso_utc_ms(1_700_000_000_123), "2023-11-14T22:13:20.123Z");
+        assert_eq!(iso_utc_ms(-1), "1969-12-31T23:59:59.999Z");
+    }
+
+    #[test]
+    fn user_agent_uses_crate_package_version() {
         assert_eq!(
-            iso_utc_from_ms(1_700_000_000_123),
-            "2023-11-14T22:13:20.123Z"
+            USER_AGENT,
+            format!(
+                "SportsDesk/{} (+personal desktop app)",
+                env!("CARGO_PKG_VERSION")
+            )
         );
     }
 

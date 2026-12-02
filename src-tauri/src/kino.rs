@@ -261,6 +261,7 @@ fn ctx() -> Result<Arc<KinoCtx>, KinoError> {
     if let Some(existing) = guard.as_ref() {
         return Ok(existing.clone());
     }
+    crate::bridge::ensure_rustls_provider();
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(REQUEST_TIMEOUT_SECS))
         // Authenticated requests: refuse redirects entirely.
