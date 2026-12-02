@@ -275,9 +275,44 @@ export function PlayerPane({
   volumeRef.current = volume;
   const mutedRef = useRef(muted);
   mutedRef.current = muted;
-  const prevStreamKeyRef = useRef<{ url: string; reloadNonce: number } | null>(null);
+  const prevStreamKeyRef = useRef<{ sessionKey: number; reloadNonce: number } | null>(null);
+  const refreshingStreamRef = useRef(false);
+  const silentRefreshedUrlRef = useRef<string | null>(null);
 
-  const url = channel.url ?? '';
+  const propUrl = channel.url ?? '';
+  const channelId = channel.id;
+  const latestPropUrlRef = useRef(propUrl);
+  latestPropUrlRef.current = propUrl;
+
+  const [streamSession, setStreamSession] = useState(() => ({
+    channelId,
+    url: propUrl,
+    key: 0,
+  }));
+
+  if (streamSession.channelId !== channelId || streamSession.url !== propUrl) {
+    const isSilentRefresh =
+      streamSession.channelId === channelId &&
+      Boolean(propUrl) &&
+      (refreshingStreamRef.current || silentRefreshedUrlRef.current === propUrl);
+    if (isSilentRefresh) {
+      setStreamSession((prev) => ({ ...prev, url: propUrl }));
+    } else {
+      setStreamSession((prev) => ({ channelId, url: propUrl, key: prev.key + 1 }));
+    }
+  }
+
+  useEffect(() => {
+    if (silentRefreshedUrlRef.current === propUrl) {
+      silentRefreshedUrlRef.current = null;
+    }
+  }, [propUrl]);
+
+  const sessionUrlRef = useRef({ key: streamSession.key, url: streamSession.url });
+  if (sessionUrlRef.current.key !== streamSession.key) {
+    sessionUrlRef.current = { key: streamSession.key, url: streamSession.url };
+  }
+
   const activePreset = BUFFER_PRESETS[bufferPreset];
 
   const clearRetry = useCallback(() => {
@@ -298,13 +333,17 @@ export function PlayerPane({
     }
   }, []);
 
-  // Full teardown whenever channel/url/retry/bufferPreset changes or unmount.
+  // Full teardown whenever stream session, manual retry, or bufferPreset changes, or on unmount.
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
 
+    const sessionUrl = sessionUrlRef.current.url;
+
     destroyHls();
     clearRetry();
+    refreshingStreamRef.current = false;
+    silentRefreshedUrlRef.current = null;
     skipPrebufferRef.current = null;
     watchdogRecoverRef.current = null;
     retryCount.current = 0;
@@ -330,10 +369,12 @@ export function PlayerPane({
 
     const prevKey = prevStreamKeyRef.current;
     const shouldResetMute =
-      prevKey === null || prevKey.url !== url || prevKey.reloadNonce !== reloadNonce;
-    prevStreamKeyRef.current = { url, reloadNonce };
+      prevKey === null ||
+      prevKey.sessionKey !== streamSession.key ||
+      prevKey.reloadNonce !== reloadNonce;
+    prevStreamKeyRef.current = { sessionKey: streamSession.key, reloadNonce };
 
-    if (!url) {
+    if (!sessionUrl) {
       setUsingHlsJs(false);
       setStatus('idle');
       return;
@@ -358,7 +399,7 @@ export function PlayerPane({
     let prebufferDone = false;
     let awaitingRecoveryPlay = false;
     let recoveryInFlight = false;
-    let activeUrl = url;
+    let activeUrl = sessionUrl;
     let prebufferCheckTimer: number | null = null;
     let prebufferTimeoutTimer: number | null = null;
 
@@ -569,11 +610,15 @@ export function PlayerPane({
             if (frag.type !== 'main' || frag.sn === 'initSegment') return;
             if (prebuffering && !prebufferDone) {
               checkPrebuffer();
-            } else if (prebufferDone && retryTimer.current === null) {
+            } else if (prebufferDone && retryTimer.current === null && !recoveryInFlight) {
               setBufferedSeconds(getForwardBufferSeconds(video));
               if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
                 setLoadPhase('ready');
                 setStatus('ready');
+                if (awaitingRecoveryPlay) {
+                  awaitingRecoveryPlay = false;
+                  startPlayback();
+                }
               }
             }
           });
@@ -604,16 +649,27 @@ export function PlayerPane({
               recover(async () => {
                 if (disposed || failed || hlsRef.current !== hls) return;
                 if (shouldRefresh && onRefreshStreamRef.current) {
-                  const refreshed = await onRefreshStreamRef.current().catch(() => null);
-                  if (disposed || failed || hlsRef.current !== hls) return;
-                  const freshUrl = typeof refreshed === 'string' ? refreshed.trim() : '';
-                  if (freshUrl) {
-                    activeUrl = freshUrl;
-                    manifestParsed = false;
-                    prebuffering = false;
-                    prebufferDone = false;
-                    hls.loadSource(freshUrl);
-                    return;
+                  refreshingStreamRef.current = true;
+                  let refreshed: string | null = null;
+                  try {
+                    refreshed = await onRefreshStreamRef.current().catch(() => null);
+                    if (disposed || failed || hlsRef.current !== hls) return;
+                    const freshUrl = typeof refreshed === 'string' ? refreshed.trim() : '';
+                    if (freshUrl) {
+                      activeUrl = freshUrl;
+                      sessionUrlRef.current = { key: streamSession.key, url: freshUrl };
+                      if (latestPropUrlRef.current !== freshUrl) {
+                        silentRefreshedUrlRef.current = freshUrl;
+                      }
+                      manifestParsed = false;
+                      prebuffering = false;
+                      prebufferDone = false;
+                      awaitingRecoveryPlay = false;
+                      hls.loadSource(freshUrl);
+                      return;
+                    }
+                  } finally {
+                    refreshingStreamRef.current = false;
                   }
                 }
                 if (manifestParsed) hls.startLoad();
@@ -659,7 +715,7 @@ export function PlayerPane({
       video.addEventListener('playing', onNativePlayable);
       video.addEventListener('loadedmetadata', startPlayback);
       video.addEventListener('error', onNativeError);
-      video.src = url;
+      video.src = sessionUrl;
     } else {
       video.addEventListener('canplay', onHlsCanPlay);
       video.addEventListener('playing', onHlsPlaying);
@@ -669,6 +725,7 @@ export function PlayerPane({
 
     return () => {
       disposed = true;
+      refreshingStreamRef.current = false;
       clearPrebufferTimers();
       clearRetry();
       skipPrebufferRef.current = null;
@@ -689,7 +746,7 @@ export function PlayerPane({
         // ignore
       }
     };
-  }, [url, reloadNonce, bufferPreset, clearRetry, destroyHls]);
+  }, [streamSession.key, reloadNonce, bufferPreset, clearRetry, destroyHls]);
 
   // Reset fatal retry budget after 15 seconds of continuous stable playback.
   useEffect(() => {

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from 'react';
+import { act, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { PlayerPane } from './WatchPlayer';
@@ -706,6 +706,144 @@ it('runs self-healing watchdog escalation on prolonged playback stall', async ()
     });
     expect(hls.destroy).toHaveBeenCalledTimes(1);
     expect(hls.configs).toHaveLength(2);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    canPlay.mockRestore();
+    pause.mockRestore();
+    load.mockRestore();
+    play.mockRestore();
+  }
+});
+
+it('preserves audio and avoids double teardown when parent updates channel.url during silent refresh', async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  vi.useFakeTimers();
+  const canPlay = vi.spyOn(HTMLMediaElement.prototype, 'canPlayType').mockReturnValue('');
+  const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => undefined);
+  const load = vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => undefined);
+  const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+
+  let setExternalUrl!: (nextUrl: string) => void;
+  function ParentHarness() {
+    const [url, setUrl] = useState('https://example.test/old.m3u8');
+    setExternalUrl = setUrl;
+    return (
+      <PlayerPane
+        channel={{ id: 11, title: 'Long Match', url }}
+        onOpenSite={() => undefined}
+        onOpenSitePage={() => undefined}
+        onRefreshStream={async () => {
+          const fresh = 'https://example.test/fresh.m3u8';
+          setUrl(fresh);
+          return fresh;
+        }}
+      />
+    );
+  }
+
+  try {
+    await act(async () => root.render(<ParentHarness />));
+    await act(async () => vi.dynamicImportSettled());
+
+    const video = host.querySelector('video')!;
+    setVideoBuffered(video, [[0, 14]]);
+    await act(async () => hls.on.get('manifest')!('manifest', { levels: [] }));
+    await act(async () => video.dispatchEvent(new Event('playing')));
+
+    // User unmutes playback before token expires.
+    await act(async () =>
+      host.querySelector<HTMLButtonElement>('[aria-label="Включить звук (M)"]')!.click(),
+    );
+    expect(video.muted).toBe(false);
+
+    // Silent token refresh updates parent channel.url to fresh.m3u8 without teardown or re-muting.
+    await act(async () => {
+      hls.on.get('error')!('error', {
+        fatal: true,
+        type: 'networkError',
+        response: { code: 403 },
+      });
+      await vi.advanceTimersByTimeAsync(900);
+    });
+
+    const freshCalls = hls.loadSource.mock.calls.filter(
+      ([loadedUrl]) => loadedUrl === 'https://example.test/fresh.m3u8',
+    );
+    expect(freshCalls).toHaveLength(1);
+    expect(hls.destroy).not.toHaveBeenCalled();
+    expect(hls.configs).toHaveLength(1);
+    expect(video.muted).toBe(false);
+    expect(host.querySelector('[aria-label="Выключить звук (M)"]')).not.toBeNull();
+
+    // A genuine external URL change still tears down and resets muted to true.
+    await act(async () => {
+      setExternalUrl('https://example.test/other.m3u8');
+      await vi.dynamicImportSettled();
+    });
+    expect(hls.destroy).toHaveBeenCalledTimes(1);
+    expect(hls.configs).toHaveLength(2);
+    expect(video.muted).toBe(true);
+    expect(host.querySelector('[aria-label="Включить звук (M)"]')).not.toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    canPlay.mockRestore();
+    pause.mockRestore();
+    load.mockRestore();
+    play.mockRestore();
+  }
+});
+
+it('resumes playback on FRAG_BUFFERED after recoverMediaError even without repeated canplay', async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  vi.useFakeTimers();
+  const canPlay = vi.spyOn(HTMLMediaElement.prototype, 'canPlayType').mockReturnValue('');
+  const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => undefined);
+  const load = vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => undefined);
+  const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await act(async () =>
+      root.render(
+        <PlayerPane
+          channel={{ id: 12, title: 'Recovery Resume', url: 'https://example.test/rec.m3u8' }}
+          onOpenSite={() => undefined}
+          onOpenSitePage={() => undefined}
+        />,
+      ),
+    );
+    await act(async () => vi.dynamicImportSettled());
+
+    const video = host.querySelector('video')!;
+    setVideoBuffered(video, [[0, 14]]);
+    await act(async () => hls.on.get('manifest')!('manifest', { levels: [] }));
+    await act(async () => video.dispatchEvent(new Event('playing')));
+
+    await act(async () => {
+      hls.on.get('error')!('error', { fatal: true, type: 'mediaError' });
+      await vi.advanceTimersByTimeAsync(900);
+    });
+    expect(hls.recoverMediaError).toHaveBeenCalledTimes(1);
+    expect(host.textContent).toContain('Подключаем поток…');
+
+    play.mockClear();
+    Object.defineProperty(video, 'readyState', {
+      configurable: true,
+      value: HTMLMediaElement.HAVE_CURRENT_DATA,
+    });
+    await act(async () => hls.on.get('buffered')!('buffered', { frag: { type: 'main', sn: 42 } }));
+    expect(host.textContent).not.toContain('Подключаем поток…');
+    expect(play).toHaveBeenCalledTimes(1);
+
+    // Subsequent buffered fragments must not call play() again once recovery resumed.
+    await act(async () => hls.on.get('buffered')!('buffered', { frag: { type: 'main', sn: 43 } }));
+    expect(play).toHaveBeenCalledTimes(1);
   } finally {
     await act(async () => root.unmount());
     host.remove();
