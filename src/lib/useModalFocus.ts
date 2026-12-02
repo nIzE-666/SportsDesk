@@ -4,6 +4,7 @@ export function useModalFocus(
   ref: RefObject<HTMLElement | null>,
   open: boolean,
   onClose: () => void,
+  initialFocusRef?: RefObject<HTMLElement | null>,
 ) {
   const close = useRef(onClose);
   close.current = onClose;
@@ -21,8 +22,24 @@ export function useModalFocus(
       ].filter(
         (e) => e.getAttribute('tabindex') !== '-1' && !e.closest('[hidden],[aria-hidden="true"]'),
       );
+    const preferredTarget = (): HTMLElement | null => {
+      const explicit = initialFocusRef?.current;
+      if (
+        explicit &&
+        panel.contains(explicit) &&
+        !explicit.hasAttribute('disabled') &&
+        !explicit.closest('[hidden],[aria-hidden="true"]')
+      ) {
+        return explicit;
+      }
+      return (
+        [...panel.querySelectorAll<HTMLElement>('[autofocus]:not(:disabled)')].find(
+          (e) => e.getAttribute('tabindex') !== '-1' && !e.closest('[hidden],[aria-hidden="true"]'),
+        ) ?? null
+      );
+    };
     const initial = () => {
-      (focusable()[0] ?? panel).focus();
+      (preferredTarget() ?? focusable()[0] ?? panel).focus();
     };
     initial();
     const key = (e: KeyboardEvent) => {
@@ -70,5 +87,5 @@ export function useModalFocus(
       const next = modalStack.at(-1);
       if (top && previous?.isConnected && (!next || next.contains(previous))) previous.focus();
     };
-  }, [ref, open]);
+  }, [ref, open, initialFocusRef]);
 }

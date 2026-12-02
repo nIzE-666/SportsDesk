@@ -26,8 +26,25 @@ interface CachedReply {
   transport: TransportToken;
 }
 
+interface IndexedEntry {
+  fetchedAt: string;
+  transport: TransportToken;
+}
+
 const responseCache = new Map<string, CachedReply>();
-const lastIndexedFetchedAt = new Map<string, string>();
+const lastIndexedFetchedAt = new Map<string, IndexedEntry>();
+
+function fetchedAtMs(value: string | undefined): number | null {
+  if (!value) return null;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+function isOlderFetchedAt(candidate: string | undefined, existing: string | undefined): boolean {
+  const candidateMs = fetchedAtMs(candidate);
+  const existingMs = fetchedAtMs(existing);
+  return candidateMs !== null && existingMs !== null && candidateMs < existingMs;
+}
 
 function isTauri(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
@@ -79,6 +96,17 @@ function writeCachedReply(source: Source, path: string, reply: ApiReply): void {
   if (reply.stale || !isCacheableRequest(source, path)) return;
   const key = cacheKey(source, path);
   const now = Date.now();
+  const transport = currentTransport();
+  const existing = responseCache.get(key);
+  if (
+    existing &&
+    existing.transport === transport &&
+    now >= existing.storedAt &&
+    now < existing.expiresAt &&
+    isOlderFetchedAt(reply.fetchedAt, existing.reply.fetchedAt)
+  ) {
+    return;
+  }
   responseCache.delete(key);
   while (responseCache.size >= RESPONSE_CACHE_MAX_ENTRIES) {
     const oldest = responseCache.keys().next().value;
@@ -89,13 +117,23 @@ function writeCachedReply(source: Source, path: string, reply: ApiReply): void {
     reply,
     storedAt: now,
     expiresAt: now + RESPONSE_CACHE_TTL_MS,
-    transport: currentTransport(),
+    transport,
   });
 }
 
 function maybeIndexSportsPayload(source: Source, path: string, reply: ApiReply): void {
   const key = cacheKey(source, path);
-  if (reply.fetchedAt && lastIndexedFetchedAt.get(key) === reply.fetchedAt) return;
+  const transport = currentTransport();
+  const existing = lastIndexedFetchedAt.get(key);
+  if (
+    existing &&
+    existing.transport === transport &&
+    reply.fetchedAt &&
+    (existing.fetchedAt === reply.fetchedAt ||
+      isOlderFetchedAt(reply.fetchedAt, existing.fetchedAt))
+  ) {
+    return;
+  }
   try {
     indexSportsPayload(source, path, reply.payload);
     if (reply.fetchedAt) {
@@ -105,7 +143,7 @@ function maybeIndexSportsPayload(source: Source, path: string, reply: ApiReply):
         if (oldest === undefined) break;
         lastIndexedFetchedAt.delete(oldest);
       }
-      lastIndexedFetchedAt.set(key, reply.fetchedAt);
+      lastIndexedFetchedAt.set(key, { fetchedAt: reply.fetchedAt, transport });
     }
   } catch {
     /* Search cannot block sports data. */

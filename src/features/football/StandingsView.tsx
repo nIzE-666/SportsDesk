@@ -15,11 +15,12 @@ import {
   fetchCompetitionStandings,
   hasStandingsFor,
   matchCanAffectStandings,
-  nextHiddenKickoffDelayMs,
+  nextUpcomingKickoffDelayMs,
   shouldAutoRefreshStandings,
   standingsPrimaryResource,
   standingsResourcesFor,
   type StandingRow,
+  type StandingsResource,
   type StandingsResult,
 } from './standingsData';
 import type { TeamCatalogueEntry, UseFootballResult } from './useFootballData';
@@ -234,6 +235,31 @@ export function StandingsView({
     return data.matches ?? [];
   }, [data, leagueId, currentSeason]);
 
+  const currentSeasonTeams = useMemo<TeamCatalogueEntry[]>(() => {
+    const map = new Map<string, TeamCatalogueEntry>();
+    const leagueName = data.leagues.find((league) => league.id === leagueId)?.name ?? leagueId;
+    for (const match of currentSeasonMatches) {
+      if (!match?.home_team || !match?.away_team) continue;
+      if (match.home_team.id && !map.has(match.home_team.id)) {
+        map.set(match.home_team.id, { ...match.home_team, leagueId, leagueName });
+      }
+      if (match.away_team.id && !map.has(match.away_team.id)) {
+        map.set(match.away_team.id, { ...match.away_team, leagueId, leagueName });
+      }
+    }
+    return [...map.values()];
+  }, [currentSeasonMatches, data.leagues, leagueId]);
+
+  const footballSpoilerIds = useMemo(
+    () => [...spoilers].filter((key) => key.startsWith('football:')).sort(),
+    [spoilers],
+  );
+  const hasFootballSpoilers = footballSpoilerIds.length > 0;
+  const waitingForSpoilerCheck =
+    hasFootballSpoilers && currentSeasonMatches.length === 0 && Boolean(data.matchesLoading);
+  const spoilerCheckUnavailable =
+    hasFootballSpoilers && currentSeasonMatches.length === 0 && !data.matchesLoading;
+
   const nowMs = Date.now();
   const hiddenLeagueMatchIds = currentSeasonMatches
     .filter(
@@ -245,28 +271,29 @@ export function StandingsView({
   const spoilerScope =
     hiddenLeagueMatchIds.length > 0
       ? `${leagueId}:${currentSeason ?? 'current'}:${hiddenLeagueMatchIds.join(',')}`
-      : null;
-  const tableGated = spoilerScope !== null && revealedScope !== spoilerScope;
+      : spoilerCheckUnavailable
+        ? `${leagueId}:${currentSeason ?? 'current'}:unverified:${footballSpoilerIds.join(',')}`
+        : null;
+  const tableGated =
+    !waitingForSpoilerCheck && spoilerScope !== null && revealedScope !== spoilerScope;
 
-  const nextKickoffDelay = nextHiddenKickoffDelayMs(
-    currentSeasonMatches,
-    (id) => spoilers.has(spoilerKey('football', id)),
-    nowMs,
-  );
+  const nextKickoffDelay = nextUpcomingKickoffDelayMs(currentSeasonMatches, nowMs);
   useEffect(() => {
     if (nextKickoffDelay === null) return undefined;
     const timer = setTimeout(() => setClockMs(Date.now()), nextKickoffDelay);
     return () => clearTimeout(timer);
   }, [nextKickoffDelay]);
 
+  const retainedResourcesJson = JSON.stringify(
+    standings && !error ? [{ source: standings.source, path: standings.path }] : candidateResources,
+  );
   useEffect(() => {
-    const releases = candidateResources.map((resource) =>
-      retainResource(resource.source, resource.path),
-    );
+    const resources = JSON.parse(retainedResourcesJson) as StandingsResource[];
+    const releases = resources.map((resource) => retainResource(resource.source, resource.path));
     return () => {
       for (const release of releases) release();
     };
-  }, [candidateResources]);
+  }, [retainedResourcesJson]);
 
   const load = useCallback(
     async (force = false) => {
@@ -379,7 +406,9 @@ export function StandingsView({
           </p>
         </div>
         <div className="dashboard-head-actions">
-          {hasLive && !tableGated && <Badge variant="live">Включая идущие матчи</Badge>}
+          {hasLive && !tableGated && !waitingForSpoilerCheck && (
+            <Badge variant="live">Включая идущие матчи</Badge>
+          )}
           <Button
             variant="quiet"
             onClick={() => void load(true)}
@@ -399,7 +428,9 @@ export function StandingsView({
         />
       )}
 
-      {supported && loading && !standings && <LoadingBlock label="Загрузка таблицы…" rows={6} />}
+      {supported && ((loading && !standings) || (waitingForSpoilerCheck && standings !== null)) && (
+        <LoadingBlock label="Загрузка таблицы…" rows={6} />
+      )}
       {supported && error && !standings && (
         <ErrorBlock title="Таблица недоступна" message={error} onRetry={() => void load(true)} />
       )}
@@ -414,7 +445,11 @@ export function StandingsView({
           className="spoiler-gate"
           icon={<EyeOff size={20} />}
           title="Таблица скрыта"
-          message="В этой лиге есть матчи со скрытым счётом — таблица может раскрыть их результат."
+          message={
+            spoilerCheckUnavailable
+              ? 'Не удалось проверить скрытые матчи этой лиги — таблица скрыта, чтобы не раскрыть результат.'
+              : 'В этой лиге есть матчи со скрытым счётом — таблица может раскрыть их результат.'
+          }
           action={
             <Button small onClick={() => setRevealedScope(spoilerScope)}>
               Показать таблицу
@@ -424,18 +459,19 @@ export function StandingsView({
       )}
 
       {!tableGated &&
+        !waitingForSpoilerCheck &&
         tables.map((table, i) => (
           <Panel key={i} className="standings-panel">
             {table.name && <h2 className="ui-panel__title">{table.name}</h2>}
             <StandingsTable
               ariaLabel={table.name ?? 'Турнирная таблица'}
-              rows={table.rows.map((row) => leagueRow(row, data))}
+              rows={table.rows.map((row) => leagueRow(row, currentSeasonTeams, data))}
               onTeam={(row) => row.teamId && onOpenTeam(row.teamId)}
             />
           </Panel>
         ))}
 
-      {standings && tables.length === 0 && (
+      {standings && !waitingForSpoilerCheck && tables.length === 0 && (
         <EmptyBlock title="Пустая таблица" message="Источник вернул таблицу без строк." />
       )}
 
@@ -444,8 +480,12 @@ export function StandingsView({
   );
 }
 
-function leagueRow(row: StandingRow, data: UseFootballResult): StandingsTableRow {
-  const team = matchTeam(row.team, data);
+function leagueRow(
+  row: StandingRow,
+  currentSeasonTeams: readonly TeamCatalogueEntry[],
+  data: UseFootballResult,
+): StandingsTableRow {
+  const team = matchTeam(row.team, currentSeasonTeams, data);
   return {
     position: row.position,
     team: team?.name ?? row.team,
@@ -466,8 +506,30 @@ function leagueRow(row: StandingRow, data: UseFootballResult): StandingsTableRow
   };
 }
 
-function matchTeam(name: string, data: UseFootballResult): TeamCatalogueEntry | undefined {
-  const teams = data.leagueTeams.length ? data.leagueTeams : data.teams;
-  const candidates = teams.filter((team) => clubKey(team.name) === clubKey(name));
+function findUniqueClub(
+  name: string,
+  teams: readonly TeamCatalogueEntry[],
+): TeamCatalogueEntry | undefined {
+  const target = clubKey(name);
+  if (!target) return undefined;
+  const candidates = teams.filter((team) => clubKey(team.name) === target);
   return candidates.length === 1 ? candidates[0] : undefined;
+}
+
+function matchTeam(
+  name: string,
+  currentSeasonTeams: readonly TeamCatalogueEntry[],
+  data: UseFootballResult,
+): TeamCatalogueEntry | undefined {
+  if (currentSeasonTeams.length > 0) {
+    const currentMatch = findUniqueClub(name, currentSeasonTeams);
+    if (currentMatch) return currentMatch;
+  }
+  const leagueScoped = (data.teams ?? []).filter((team) => team.leagueId === data.selectedLeagueId);
+  if (leagueScoped.length > 0) {
+    const scopedMatch = findUniqueClub(name, leagueScoped);
+    if (scopedMatch) return scopedMatch;
+  }
+  const fallback = data.leagueTeams.length ? data.leagueTeams : data.teams;
+  return findUniqueClub(name, fallback ?? []);
 }

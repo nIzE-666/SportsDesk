@@ -1,4 +1,5 @@
-import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
+import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { SectionBoundary, retryableLazy } from '../components/SectionBoundary';
 import { SportsNotifications } from '../features/football/SportsNotifications';
 import { FinishCelebration } from '../features/atmosphere/FinishCelebration';
 import { GoalCelebration } from '../features/atmosphere/GoalCelebration';
@@ -29,8 +30,8 @@ import type { FrameProps } from './frame';
 
 const WHATS_NEW_SEEN_KEY = 'sportsdesk.whatsnew.seen';
 
-const WhatsNewDialog = lazy(() => import('../components/WhatsNewDialog'));
-const FirstRunWizard = lazy(() =>
+const WhatsNewDialog = retryableLazy(() => import('../components/WhatsNewDialog'));
+const FirstRunWizard = retryableLazy(() =>
   import('../features/onboarding/FirstRunWizard').then((m) => ({
     default: m.FirstRunWizard,
   })),
@@ -284,19 +285,23 @@ export function MainApp({ onReady }: { onReady?: () => (() => void) | void } = {
       <FinishCelebration />
       <TeamRadioSignal />
       {whatsNewNeeded && (
-        <Suspense fallback={null}>
-          <WhatsNewDialog />
-        </Suspense>
+        <SectionBoundary resetKey="whats-new" name="Что нового" fallback={null}>
+          <Suspense fallback={null}>
+            <WhatsNewDialog />
+          </Suspense>
+        </SectionBoundary>
       )}
       {wizardMounted && (
-        <Suspense fallback={null}>
-          <FirstRunWizard
-            onLeagueChange={setLeagueId}
-            onOpenSettings={() => navigate({ kind: 'settings' })}
-            onOpenWatch={() => navigate({ kind: 'watch' })}
-          />
-          <ReplayWizardOpen pendingRef={pendingManualWizard} />
-        </Suspense>
+        <SectionBoundary resetKey="first-run-wizard" name="Мастер настройки" fallback={null}>
+          <Suspense fallback={null}>
+            <FirstRunWizard
+              onLeagueChange={setLeagueId}
+              onOpenSettings={() => navigate({ kind: 'settings' })}
+              onOpenWatch={() => navigate({ kind: 'watch' })}
+            />
+            <ReplayWizardOpen pendingRef={pendingManualWizard} />
+          </Suspense>
+        </SectionBoundary>
       )}
     </>
   );

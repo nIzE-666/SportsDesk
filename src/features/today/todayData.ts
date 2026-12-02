@@ -4,7 +4,7 @@ import { useApiResource, type F1Data } from '../f1/api';
 import { parseSchedule } from '../f1/parsing';
 import type { JolpicaRace } from '../f1/types';
 import { useFavorites } from '../football/FavoritesProvider';
-import { getString, getUserTimezone, setJson } from '../football/storage';
+import { getString, setJson, useUserTimezone } from '../football/storage';
 import { useFootballData, type UseFootballResult } from '../football/useFootballData';
 import { buildViewingEvents, viewingDayKey, type ViewingPlan } from '../planner/plannerData';
 
@@ -86,7 +86,7 @@ export interface TodayPlanData {
  */
 export function useTodayPlanData(): TodayPlanData {
   const now = useNow();
-  const tz = getUserTimezone();
+  const tz = useUserTimezone();
   const today = viewingDayKey(now, tz);
   const year = Number(today.slice(0, 4));
   const football = useFootballData();

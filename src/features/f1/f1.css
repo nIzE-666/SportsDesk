@@ -446,8 +446,14 @@
 
 .f1-comparison-metrics {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: var(--space-12);
+}
+
+@media (max-width: 1199px) {
+  .f1-comparison-metrics {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
 }
 
 @media (max-width: 780px) {

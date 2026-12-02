@@ -103,10 +103,14 @@ export function mergeSquad(
 
 // One pair of requests per match, shared by the club and the player directory.
 const cache = new Map<string, { until: number; promise: ReturnType<typeof requestSquad> }>();
-async function requestSquad(matchId: string) {
+async function requestSquad(matchId: string, force = false) {
   const [lineups, players] = await Promise.allSettled([
-    api('pitch', `matches/${encodeURIComponent(matchId)}/lineups`),
-    api('pitch', `matches/${encodeURIComponent(matchId)}/players`),
+    force
+      ? api('pitch', `matches/${encodeURIComponent(matchId)}/lineups`, { force: true })
+      : api('pitch', `matches/${encodeURIComponent(matchId)}/lineups`),
+    force
+      ? api('pitch', `matches/${encodeURIComponent(matchId)}/players`, { force: true })
+      : api('pitch', `matches/${encodeURIComponent(matchId)}/players`),
   ]);
   if (lineups.status === 'rejected' && players.status === 'rejected')
     throw new Error('Источник не вернул состав и статистику. Попробуйте обновить.');
@@ -127,10 +131,16 @@ async function requestSquad(matchId: string) {
           : null,
   };
 }
-export function loadSquad(matchId: string, refresh = false) {
+export function loadSquad(
+  matchId: string,
+  options: boolean | { refresh?: boolean; force?: boolean } = false,
+) {
+  const refresh =
+    typeof options === 'boolean' ? options : Boolean(options.refresh || options.force);
+  const force = typeof options === 'boolean' ? options : Boolean(options.force);
   const hit = cache.get(matchId);
   if (!refresh && hit && hit.until > Date.now()) return hit.promise;
-  const promise = requestSquad(matchId).catch((error) => {
+  const promise = requestSquad(matchId, force).catch((error) => {
     cache.delete(matchId);
     throw error;
   });

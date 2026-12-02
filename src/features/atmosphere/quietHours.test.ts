@@ -33,6 +33,8 @@ it('reads local minutes in the chosen time zone', () => {
   expect(localMinutes(at(21), 'Europe/Moscow')).toBe(0);
   expect(localMinutes(at(0, 5), 'UTC')).toBe(5);
   expect(localMinutes(at(12), 'Not/AZone')).toBeNull();
+  expect(localMinutes(Number.NaN, 'UTC')).toBeNull();
+  expect(localMinutes(Number.POSITIVE_INFINITY, 'UTC')).toBeNull();
 });
 
 it('is never quiet while quiet hours are off', () => {

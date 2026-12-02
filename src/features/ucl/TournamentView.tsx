@@ -21,11 +21,12 @@ import { MatchList } from '../football/MatchList';
 import { clubKey } from '../football/clubNames';
 import {
   matchCanAffectStandings,
-  nextHiddenKickoffDelayMs,
+  nextUpcomingKickoffDelayMs,
   shouldAutoRefreshStandings,
   sportScoreStandingsPath,
   standingsPrimaryResource,
   standingsResourcesFor,
+  type StandingsResource,
   type StandingsSource,
 } from '../football/standingsData';
 import {
@@ -45,6 +46,8 @@ import {
   fetchUclStandings,
   fetchUclPlayer,
   fetchUclScorers,
+  uclPlayerPath,
+  uclScorersPath,
   uclSeasons,
 } from './data';
 import type { UclSeasonData, UclScorer, UclTableRow } from './data';
@@ -193,6 +196,7 @@ export function TournamentView({
   const [tableBusy, setTableBusy] = useState(false);
   const [tableError, setTableError] = useState<string | null>(null);
   const [tableSource, setTableSource] = useState<StandingsSource | null>(null);
+  const [tablePath, setTablePath] = useState<string | null>(null);
   const [tableFetchedAt, setTableFetchedAt] = useState<string | null>(null);
   const [tableStale, setTableStale] = useState(false);
   const [tableHasLive, setTableHasLive] = useState(false);
@@ -227,22 +231,21 @@ export function TournamentView({
   const [revealedPlayersScope, setRevealedPlayersScope] = useState<string | null>(null);
   const activeMatch = matchId !== undefined ? matchId : selectedMatch;
 
+  const retainedTableResourcesJson = JSON.stringify(
+    tab !== 'table' || !season || season !== currentSeason || candidateTableResources.length === 0
+      ? []
+      : tableGroups !== null && !tableError && tableSource && tablePath
+        ? [{ source: tableSource, path: tablePath }]
+        : candidateTableResources,
+  );
   useEffect(() => {
-    if (
-      tab !== 'table' ||
-      !season ||
-      season !== currentSeason ||
-      candidateTableResources.length === 0
-    ) {
-      return undefined;
-    }
-    const releases = candidateTableResources.map((resource) =>
-      retainResource(resource.source, resource.path),
-    );
+    const resources = JSON.parse(retainedTableResourcesJson) as StandingsResource[];
+    if (resources.length === 0) return undefined;
+    const releases = resources.map((resource) => retainResource(resource.source, resource.path));
     return () => {
       for (const release of releases) release();
     };
-  }, [tab, season, currentSeason, candidateTableResources]);
+  }, [retainedTableResourcesJson]);
 
   usePageScroll(`${viewScope}.${season}.${activeMatch ? `match.${activeMatch}` : tab}`);
   const previousContext = useRef(`${tab}.${season}`);
@@ -306,6 +309,7 @@ export function TournamentView({
       setBracket(null);
       setTableGroups(null);
       setTableSource(null);
+      setTablePath(null);
       setTableFetchedAt(null);
       setTableStale(false);
       setTableHasLive(false);
@@ -357,6 +361,7 @@ export function TournamentView({
       setTableGroups(null);
       setTableError(null);
       setTableSource(null);
+      setTablePath(null);
       setTableFetchedAt(null);
       setTableStale(false);
       setTableHasLive(false);
@@ -374,6 +379,7 @@ export function TournamentView({
       loadedTableScopeRef.current = null;
       setTableGroups(null);
       setTableSource(null);
+      setTablePath(null);
       setTableFetchedAt(null);
       setTableStale(false);
       setTableHasLive(false);
@@ -398,6 +404,7 @@ export function TournamentView({
           })),
         );
         setTableSource(result.source ?? 'sportscore');
+        setTablePath(result.path ?? null);
         setTableFetchedAt(result.fetchedAt || null);
         setTableStale(Boolean(result.stale));
         setTableHasLive(Boolean(result.hasLive));
@@ -429,10 +436,12 @@ export function TournamentView({
   ]);
 
   useEffect(() => {
-    if (tab !== 'players' || !isUcl || season !== currentSeason) {
+    if (tab !== 'players' || !isUcl || !season || season !== currentSeason) {
       scorersManualRef.current = manualSeq;
       return;
     }
+    const scorersPath = typeof uclScorersPath === 'function' ? uclScorersPath(ranking) : null;
+    const release = scorersPath ? retainResource('sportscore', scorersPath) : null;
     let active = true;
     const force = manualSeq > scorersManualRef.current;
     queueMicrotask(() => {
@@ -456,6 +465,7 @@ export function TournamentView({
       });
     return () => {
       active = false;
+      release?.();
     };
   }, [tab, isUcl, season, currentSeason, ranking, autoSeq, manualSeq]);
 
@@ -490,6 +500,11 @@ export function TournamentView({
   useEffect(() => {
     let active = true;
     setPlayerInfo(null);
+    const playerPath =
+      selectedPlayer?.slug && typeof uclPlayerPath === 'function'
+        ? uclPlayerPath(selectedPlayer.slug)
+        : null;
+    const release = playerPath ? retainResource('sportscore', playerPath) : null;
     if (selectedPlayer?.slug)
       fetchUclPlayer(selectedPlayer.slug)
         .then((result) => {
@@ -498,6 +513,7 @@ export function TournamentView({
         .catch(() => {});
     return () => {
       active = false;
+      release?.();
     };
   }, [selectedPlayer]);
 
@@ -513,9 +529,7 @@ export function TournamentView({
     shouldAutoRefreshStandings(tableHasLive, matches, nowMs);
 
   const nextKickoffDelay =
-    tab === 'table' && season === currentSeason
-      ? nextHiddenKickoffDelayMs(matches, (id) => spoilers.has(spoilerKey('football', id)), nowMs)
-      : null;
+    tab === 'table' && season === currentSeason ? nextUpcomingKickoffDelayMs(matches, nowMs) : null;
   useEffect(() => {
     if (nextKickoffDelay === null) return undefined;
     const timer = setTimeout(() => setClockMs(Date.now()), nextKickoffDelay);
@@ -643,7 +657,16 @@ export function TournamentView({
     );
 
   const teamMatches = (name: string) => {
-    const exact = teams.find((team) => normalizeTeam(team.name) === normalizeTeam(name));
+    const targetKey = clubKey(name);
+    const normalized = normalizeTeam(name);
+    const exact =
+      (targetKey
+        ? teams.find((team) => {
+            const key = clubKey(team.name);
+            return key !== '' && key === targetKey;
+          })
+        : undefined) ??
+      (normalized ? teams.find((team) => normalizeTeam(team.name) === normalized) : undefined);
     setQuery(exact?.name ?? name);
     setStatus('all');
     setSelectedMatch(null);

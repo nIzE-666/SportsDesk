@@ -568,3 +568,32 @@ it('leaves football-match when clicking Football in NavRail and keeps match in B
   await click(host.querySelector<HTMLButtonElement>('.shell-header-bar [aria-label="Назад"]')!);
   expect(host.querySelector('.match-detail')).not.toBeNull();
 });
+
+it('switches between MainApp and MiniWindow reactively on hashchange', async () => {
+  await import('./features/football/MiniWindow');
+  try {
+    await renderApp();
+    expect(host.querySelector('.app-root-shell')).not.toBeNull();
+
+    await act(async () => {
+      window.location.hash = '#mini';
+      window.dispatchEvent(new HashChangeEvent('hashchange'));
+    });
+    await act(async () => {
+      await vi.dynamicImportSettled();
+    });
+    expect(host.querySelector('.app-root-shell')).toBeNull();
+    expect(host.querySelector('.mini-window, .mini-root, [class*="mini"]')).not.toBeNull();
+
+    await act(async () => {
+      window.location.hash = '';
+      window.dispatchEvent(new HashChangeEvent('hashchange'));
+    });
+    await act(async () => {
+      await vi.dynamicImportSettled();
+    });
+    expect(host.querySelector('.app-root-shell')).not.toBeNull();
+  } finally {
+    window.location.hash = '';
+  }
+});

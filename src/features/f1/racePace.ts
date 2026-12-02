@@ -144,7 +144,7 @@ function requestSlot(): Promise<void> {
 
 async function readEndpoint(path: string, refresh: boolean): Promise<ApiReply> {
   const pending = inFlight.get(path);
-  if (pending) return pending;
+  if (!refresh && pending) return pending;
   const cached = responseCache.get(path);
   if (!refresh && cached && cached.expiresAt > Date.now()) {
     responseCache.delete(path);
@@ -153,7 +153,7 @@ async function readEndpoint(path: string, refresh: boolean): Promise<ApiReply> {
   }
   const request = (async () => {
     await requestSlot();
-    const reply = await api('openf1', path);
+    const reply = refresh ? await api('openf1', path, { force: true }) : await api('openf1', path);
     if (!Array.isArray(reply.payload))
       throw new Error('Источник вернул некорректный список данных.');
     responseCache.delete(path);
@@ -225,7 +225,7 @@ export async function loadRacePace(
   session: OpenF1Session,
   driverA: number,
   driverB: number,
-  options: { refresh?: boolean; now?: number } = {},
+  options: { refresh?: boolean; force?: boolean; now?: number } = {},
 ): Promise<RacePaceData> {
   if (!isRacePaceSessionAvailable(session, options.now)) {
     throw new Error(
@@ -235,9 +235,10 @@ export async function loadRacePace(
   if (integer(driverA, 99) === null || integer(driverB, 99) === null || driverA === driverB) {
     throw new Error('Выберите двух разных пилотов этой сессии.');
   }
+  const forceRefresh = options.refresh === true || options.force === true;
   const [a, b] = await Promise.all([
-    loadDriver(session.session_key, driverA, options.refresh === true),
-    loadDriver(session.session_key, driverB, options.refresh === true),
+    loadDriver(session.session_key, driverA, forceRefresh),
+    loadDriver(session.session_key, driverB, forceRefresh),
   ]);
   return {
     sessionKey: session.session_key,

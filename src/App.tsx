@@ -1,5 +1,5 @@
-import { Suspense, lazy } from 'react';
-import { SectionBoundary } from './components/SectionBoundary';
+import { Suspense, useEffect, useState } from 'react';
+import { SectionBoundary, retryableLazy } from './components/SectionBoundary';
 
 export type { ShellRoute, Sport } from './lib/navigation';
 export type { FootballSection } from './features/football/FootballView';
@@ -26,19 +26,28 @@ function attachMainApp(): () => void {
   };
 }
 
-const MiniWindow = lazy(() =>
+const MiniWindow = retryableLazy(() =>
   import('./features/football/MiniWindow').then((m) => ({ default: m.MiniWindow })),
 );
-const MainApp = lazy(() => import('./app/MainApp').then((m) => ({ default: m.MainApp })));
+const MainApp = retryableLazy(() => import('./app/MainApp').then((m) => ({ default: m.MainApp })));
 
 /** Route wrapper: #mini renders the compact live window instead of the main UI. */
 export default function App() {
-  const isMini = typeof window !== 'undefined' && window.location.hash === '#mini';
+  const [isMini, setIsMini] = useState(
+    () => typeof window !== 'undefined' && window.location.hash === '#mini',
+  );
+  useEffect(() => {
+    const onHashChange = () => setIsMini(window.location.hash === '#mini');
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
   if (isMini) {
     return (
-      <Suspense fallback={null}>
-        <MiniWindow />
-      </Suspense>
+      <SectionBoundary resetKey="mini" name="Мини-окно">
+        <Suspense fallback={null}>
+          <MiniWindow />
+        </Suspense>
+      </SectionBoundary>
     );
   }
   return (

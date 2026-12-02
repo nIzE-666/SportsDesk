@@ -4,6 +4,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../../lib/bridge';
+import { __resetForTest, getHealthSnapshot, recordFailure } from '../../lib/resourceHealth';
 import {
   LIVE_SOURCE_KEY,
   findPitchMatchId,
@@ -720,6 +721,101 @@ describe('useLiveMatches', () => {
       score: { home: 2, away: 1 },
     });
     expect(latest?.stale).toBe(true);
+  });
+
+  it('passes force: true to api() only on manual refresh(), never on droppedFromLive or midnight rollover', async () => {
+    vi.setSystemTime(new Date('2026-11-14T14:59:30Z'));
+    let liveCalls = 0;
+    const makeStage = (eps: string) => ({
+      Stages: [
+        {
+          CompN: 'Premier League',
+          CompD: 'England',
+          Cnm: 'England',
+          Events: [
+            {
+              Eid: 'ev_force',
+              Eps: eps,
+              Esd: 20261114235500,
+              T1: [{ Nm: 'Arsenal' }],
+              T2: [{ Nm: 'Chelsea' }],
+              Tr1: '1',
+              Tr2: '0',
+            },
+          ],
+        },
+      ],
+    });
+    vi.mocked(api).mockImplementation(async (source, path) => {
+      const nowIso = new Date().toISOString();
+      if (source === 'livescore' && path.startsWith('live/')) {
+        liveCalls += 1;
+        return reply(liveCalls === 1 ? makeStage("80'") : { Stages: [] }, nowIso);
+      }
+      return reply(makeStage("80'"), nowIso);
+    });
+
+    await render();
+    // Initial load never sends force: true.
+    expect(
+      vi
+        .mocked(api)
+        .mock.calls.some(([, , opts]) => (opts as { force?: boolean } | undefined)?.force === true),
+    ).toBe(false);
+
+    // droppedFromLive at +20s triggers day reload without force: true.
+    vi.mocked(api).mockClear();
+    await advance(20_000);
+    expect(calledPaths('livescore').some((p) => p.startsWith('date/'))).toBe(true);
+    expect(
+      vi
+        .mocked(api)
+        .mock.calls.some(([, , opts]) => (opts as { force?: boolean } | undefined)?.force === true),
+    ).toBe(false);
+
+    // Midnight rollover (15:00Z = 00:00 Asia/Yakutsk) triggers day reload without force: true.
+    vi.mocked(api).mockClear();
+    await advance(20_000);
+    expect(calledPaths('livescore').some((p) => p.startsWith('date/'))).toBe(true);
+    expect(
+      vi
+        .mocked(api)
+        .mock.calls.some(([, , opts]) => (opts as { force?: boolean } | undefined)?.force === true),
+    ).toBe(false);
+
+    // Manual refresh() passes force: true to api().
+    vi.mocked(api).mockClear();
+    await act(async () => latest!.refresh());
+    await act(async () => {});
+    expect(
+      vi
+        .mocked(api)
+        .mock.calls.some(
+          ([src, path, opts]) =>
+            src === 'livescore' &&
+            path.startsWith('date/') &&
+            (opts as { force?: boolean } | undefined)?.force === true,
+        ),
+    ).toBe(true);
+  });
+
+  it('retains live/day resources while mounted and releases failures cleanly on unmount', async () => {
+    __resetForTest();
+    vi.setSystemTime(new Date('2026-11-14T15:01:00Z'));
+    setString(LIVE_SOURCE_KEY, 'auto');
+    vi.mocked(api).mockImplementation(async (source, path) => {
+      const err = new Error(`${source} down`);
+      recordFailure(source, path, err);
+      throw err;
+    });
+
+    await render();
+    expect(getHealthSnapshot().failures.length).toBeGreaterThan(0);
+
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    expect(getHealthSnapshot().failures).toEqual([]);
+    __resetForTest();
   });
 });
 

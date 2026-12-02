@@ -16,6 +16,7 @@ export function ConnectivityBanner({ sources }: { sources?: readonly string[] })
   const scope = JSON.stringify(sources ?? null);
   useEffect(() => {
     setActiveSources(sources ?? null);
+    return () => setActiveSources(null);
   }, [scope]);
   useEffect(() => {
     const update = () => setOnline(navigator.onLine !== false);

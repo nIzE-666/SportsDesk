@@ -23,6 +23,7 @@ const COUNTRIES_RU: Record<string, string> = {
   Hungary: 'Венгрия',
   Italy: 'Италия',
   Japan: 'Япония',
+  Malaysia: 'Малайзия',
   Mexico: 'Мексика',
   Monaco: 'Монако',
   Netherlands: 'Нидерланды',

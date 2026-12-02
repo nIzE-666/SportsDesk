@@ -107,4 +107,36 @@ describe('weekArchive indexed cache', () => {
     expect(readArchivedDay('2026-11-15')).toBeNull();
     expect(readArchivedDay('2026-11-16')?.matches[0]?.id).toBe('m-2');
   });
+
+  it('invalidates the cached index on cross-window storage events and preserves lastKey when overwriting an earlier key', () => {
+    const first = makeMatch('first', '2026-11-10T12:00:00Z');
+    const second = makeMatch('second', '2026-11-15T12:00:00Z');
+    archiveDay('2026-11-10', [first], '2026-11-16T08:00:00Z');
+    archiveDay('2026-11-15', [second], '2026-11-16T09:00:00Z');
+
+    // Overwrite the first key: lastKey must stay on 2026-11-15 (not regress to 2026-11-10).
+    archiveDay('2026-11-10', [first], '2026-11-16T10:00:00Z');
+
+    // Externally grow the true last key (2026-11-15) without changing localStorage.length.
+    const bigPad = 'x'.repeat(240_000);
+    const bigSecond = makeMatch('second-big', '2026-11-15T12:00:00Z');
+    bigSecond.home_team.name = bigPad;
+    localStorage.setItem(
+      'sportsdesk.home.archive.day.2026-11-15',
+      JSON.stringify({ matches: [bigSecond], fetchedAt: '2026-11-16T10:30:00Z' }),
+    );
+    const keySpy = vi.spyOn(Storage.prototype, 'key');
+    const third = makeMatch('third', '2026-11-16T12:00:00Z');
+    archiveDay('2026-11-16', [third], '2026-11-16T11:00:00Z');
+    // Because lastKey stayed pointing at 2026-11-15, sampleMatches detected the size change and rebuilt.
+    expect(keySpy).toHaveBeenCalled();
+
+    // Cross-window storage event also invalidates the cached index immediately.
+    keySpy.mockClear();
+    window.dispatchEvent(
+      new StorageEvent('storage', { key: 'sportsdesk.home.archive.day.2026-11-10' }),
+    );
+    archiveDay('2026-11-16', [third], '2026-11-16T11:30:00Z');
+    expect(keySpy).toHaveBeenCalled();
+  });
 });

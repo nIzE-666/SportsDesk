@@ -276,10 +276,17 @@ describe('race pace loader', () => {
     await vi.runAllTimersAsync();
     await refresh;
     expect(api).toHaveBeenCalledTimes(15);
+    expect(api).toHaveBeenCalledWith('openf1', 'laps?session_key=9011&driver_number=1', {
+      force: true,
+    });
+    expect(api).toHaveBeenCalledWith('openf1', 'stints?session_key=9011&driver_number=44', {
+      force: true,
+    });
     const anotherSession = loadRacePace(session(9012), 1, 63);
     await vi.runAllTimersAsync();
     await anotherSession;
     expect(api).toHaveBeenCalledTimes(21);
+    expect(api).toHaveBeenLastCalledWith('openf1', expect.stringContaining('session_key=9012'));
   });
 
   it('keeps valid lap data and stale metadata when optional pit/stint data fails', async () => {

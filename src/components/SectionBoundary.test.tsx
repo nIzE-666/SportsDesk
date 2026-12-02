@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
-import { act } from 'react';
+import { Suspense, act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { SectionBoundary } from './SectionBoundary';
+import { SectionBoundary, retryableLazy } from './SectionBoundary';
 let root: ReturnType<typeof createRoot>, host: HTMLDivElement;
 beforeEach(() => {
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -59,5 +59,57 @@ it('clears the failed state when the user opens a different section', async () =
     ),
   );
   expect(host.textContent).toContain('Календарь F1');
+  expect(host.querySelector('[role="alert"]')).toBeNull();
+});
+
+it('retries a failed retryableLazy module import when clicking Повторить', async () => {
+  let attempt = 0;
+  const LazyPanel = retryableLazy(async () => {
+    attempt += 1;
+    if (attempt === 1) throw new Error('chunk load failed');
+    return {
+      default: function RecoveredPanel() {
+        return <p>Чанк загружен</p>;
+      },
+    };
+  });
+
+  await act(async () =>
+    root.render(
+      <SectionBoundary resetKey="lazy-test" name="Тест">
+        <Suspense fallback={<p>Загрузка…</p>}>
+          <LazyPanel />
+        </Suspense>
+      </SectionBoundary>,
+    ),
+  );
+  expect(attempt).toBe(1);
+  expect(host.querySelector('[role="alert"]')).not.toBeNull();
+
+  const retryButton = [...host.querySelectorAll('button')].find((b) =>
+    b.textContent?.includes('Повторить'),
+  )!;
+  await act(async () => retryButton.click());
+  expect(attempt).toBe(2);
+  expect(host.textContent).toContain('Чанк загружен');
+  expect(host.querySelector('[role="alert"]')).toBeNull();
+});
+
+it('renders a silent fallback when fallback={null} is provided for optional overlays', async () => {
+  function BrokenOverlay() {
+    throw new Error('overlay crash');
+    return null;
+  }
+  await act(async () =>
+    root.render(
+      <>
+        <main>Основной экран</main>
+        <SectionBoundary resetKey="overlay" name="Оверлей" fallback={null}>
+          <BrokenOverlay />
+        </SectionBoundary>
+      </>,
+    ),
+  );
+  expect(host.textContent).toBe('Основной экран');
   expect(host.querySelector('[role="alert"]')).toBeNull();
 });

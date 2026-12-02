@@ -1,4 +1,5 @@
 import { api } from '../../lib/bridge';
+import { retainResource } from '../../lib/resourceHealth';
 import {
   fetchCompetitionStandings,
   type StandingRow,
@@ -317,32 +318,42 @@ function parseScorer(raw: unknown): UclScorer | undefined {
   };
 }
 
+export function uclScorersPath(stat: 'goals' | 'assists' = 'goals'): string {
+  return (
+    `topscorers/?sport=football&slug=${encodeURIComponent(SPORTSCORE_UCL_SLUG)}` +
+    `&limit=50&stat=${encodeURIComponent(stat)}`
+  );
+}
+
 export async function fetchUclScorers(
   stat: 'goals' | 'assists' = 'goals',
   options: { force?: boolean } = {},
 ): Promise<{ players: UclScorer[]; fetchedAt: string; stale: boolean }> {
-  const path =
-    `topscorers/?sport=football&slug=${encodeURIComponent(SPORTSCORE_UCL_SLUG)}` +
-    `&limit=50&stat=${encodeURIComponent(stat)}`;
-  const reply = options.force
-    ? await api(SPORTSCORE, path, { force: true })
-    : await api(SPORTSCORE, path);
+  const path = uclScorersPath(stat);
+  const release = retainResource(SPORTSCORE, path);
+  try {
+    const reply = options.force
+      ? await api(SPORTSCORE, path, { force: true })
+      : await api(SPORTSCORE, path);
 
-  const payload = reply.payload;
-  if (!isRecord(payload)) {
-    throw new Error('Источник вернул неожиданный формат бомбардиров Лиги чемпионов.');
+    const payload = reply.payload;
+    if (!isRecord(payload)) {
+      throw new Error('Источник вернул неожиданный формат бомбардиров Лиги чемпионов.');
+    }
+
+    const players = asArray(payload.scorers)
+      .map(parseScorer)
+      .filter((p): p is UclScorer => p !== undefined)
+      .sort((a, b) => a.rank - b.rank);
+
+    return {
+      players,
+      fetchedAt: reply.fetchedAt,
+      stale: Boolean(reply.stale),
+    };
+  } finally {
+    release();
   }
-
-  const players = asArray(payload.scorers)
-    .map(parseScorer)
-    .filter((p): p is UclScorer => p !== undefined)
-    .sort((a, b) => a.rank - b.rank);
-
-  return {
-    players,
-    fetchedAt: reply.fetchedAt,
-    stale: Boolean(reply.stale),
-  };
 }
 
 // -----
@@ -351,19 +362,27 @@ export async function fetchUclScorers(
 
 const SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{0,99}$/;
 
-export async function fetchUclPlayer(slug: string): Promise<Record<string, unknown>> {
+export function uclPlayerPath(slug: string): string | null {
   const normalized = slug.trim().toLowerCase();
-  if (!SLUG_PATTERN.test(normalized)) {
+  if (!SLUG_PATTERN.test(normalized)) return null;
+  return `player/?sport=football&slug=${encodeURIComponent(normalized)}`;
+}
+
+export async function fetchUclPlayer(slug: string): Promise<Record<string, unknown>> {
+  const path = uclPlayerPath(slug);
+  if (!path) {
     throw new Error('Некорректный идентификатор игрока.');
   }
 
-  const reply = await api(
-    SPORTSCORE,
-    `player/?sport=football&slug=${encodeURIComponent(normalized)}`,
-  );
+  const release = retainResource(SPORTSCORE, path);
+  try {
+    const reply = await api(SPORTSCORE, path);
 
-  if (!isRecord(reply.payload)) {
-    throw new Error('Источник вернул неожиданный формат профиля игрока.');
+    if (!isRecord(reply.payload)) {
+      throw new Error('Источник вернул неожиданный формат профиля игрока.');
+    }
+    return reply.payload;
+  } finally {
+    release();
   }
-  return reply.payload;
 }

@@ -11,7 +11,12 @@ vi.mock('../../lib/bridge', () => ({
 import { StandingsView } from './StandingsView';
 import type { UseFootballResult } from './useFootballData';
 import { hideResult, revealResult } from '../spoilers/spoilerStore';
-import { __resetForTest, getHealthSnapshot, recordFailure } from '../../lib/resourceHealth';
+import {
+  __resetForTest,
+  getHealthSnapshot,
+  recordFailure,
+  recordFreshSuccess,
+} from '../../lib/resourceHealth';
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -572,4 +577,263 @@ it('releases both LiveScore and SportScore resourceHealth failures cleanly after
   root = createRoot(host);
   expect(getHealthSnapshot().failures).toEqual([]);
   __resetForTest();
+});
+
+it('clears the fallback SportScore failure immediately when primary LiveScore recovers on manual refresh', async () => {
+  __resetForTest();
+  let failBoth = true;
+  apiMock.mockImplementation(async (source: string, path: string) => {
+    if (failBoth) {
+      const err = new Error(`${source} offline`);
+      recordFailure(source, path, err);
+      throw err;
+    }
+    recordFreshSuccess(source, path, '2026-11-22T16:00:00Z');
+    return {
+      source,
+      fetchedAt: '2026-11-22T16:00:00Z',
+      stale: false,
+      payload: {
+        Stages: [
+          {
+            CompN: 'Premier League',
+            LeagueTable: {
+              L: [
+                {
+                  Tables: [
+                    {
+                      LTT: 1,
+                      team: [{ rnk: 1, Tnm: 'Arsenal', pld: 12, pts: 29, Ipr: 0 }],
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+        ],
+      },
+    };
+  });
+
+  await act(async () => {
+    root.render(<StandingsView data={footballData('l_4WFCIZ')} onOpenTeam={() => {}} />);
+  });
+  expect(getHealthSnapshot().failures.map((f) => f.key)).toEqual([
+    'livescore:stage/soccer/england/premier-league/0?MD=1',
+    'sportscore:standings/?sport=football&slug=english-premier-league',
+  ]);
+
+  failBoth = false;
+  const refreshBtn = [...host.querySelectorAll('button')].find((b) =>
+    b.textContent?.includes('Обновить'),
+  )!;
+  await act(async () => refreshBtn.click());
+  expect(host.textContent).toContain('Arsenal');
+  expect(getHealthSnapshot().failures).toEqual([]);
+  __resetForTest();
+});
+
+it('hides LiveScore standings while PitchAPI matches are loading or errored whenever football spoilers exist', async () => {
+  localStorage.clear();
+  hideResult({ kind: 'football', id: 'some-hidden-match' });
+  apiMock.mockResolvedValue({
+    source: 'livescore',
+    fetchedAt: '2026-11-22T15:00:00Z',
+    stale: false,
+    payload: {
+      Stages: [
+        {
+          CompN: 'Premier League',
+          LeagueTable: {
+            L: [
+              {
+                Tables: [
+                  {
+                    LTT: 1,
+                    team: [{ rnk: 1, Tnm: 'Arsenal', pld: 12, pts: 30, Ipr: 1 }],
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      ],
+    },
+  });
+
+  try {
+    // 1. LiveScore arrived before PitchAPI finished loading matches -> show LoadingBlock, never flash table.
+    const loadingData = {
+      ...footballData('l_4WFCIZ'),
+      matches: [],
+      matchesLoading: true,
+      matchesError: null,
+      currentSeasonMatchesForLeague: () => [],
+    } as unknown as UseFootballResult;
+    await act(async () => {
+      root.render(<StandingsView data={loadingData} onOpenTeam={() => {}} />);
+    });
+    expect(host.textContent).not.toContain('Arsenal');
+    expect(host.textContent).not.toContain('Включая идущие матчи');
+    expect(host.textContent).toContain('Загрузка таблицы');
+
+    // 2. PitchAPI failed -> conservatively hide table behind spoiler gate.
+    const errorData = {
+      ...footballData('l_4WFCIZ'),
+      matches: [],
+      matchesLoading: false,
+      matchesError: 'PitchAPI unavailable',
+      currentSeasonMatchesForLeague: () => [],
+    } as unknown as UseFootballResult;
+    await act(async () => {
+      root.render(<StandingsView data={errorData} onOpenTeam={() => {}} />);
+    });
+    expect(host.textContent).toContain('Таблица скрыта');
+    expect(host.textContent).not.toContain('Arsenal');
+    expect(host.textContent).not.toContain('Включая идущие матчи');
+  } finally {
+    await act(async () => revealResult('football', 'some-hidden-match'));
+  }
+});
+
+it('matches promoted current-season clubs for click and crest even when an archived season is selected', async () => {
+  apiMock.mockResolvedValue({
+    source: 'livescore',
+    fetchedAt: '2026-11-22T15:00:00Z',
+    stale: false,
+    payload: {
+      Stages: [
+        {
+          CompN: 'Premier League',
+          LeagueTable: {
+            L: [
+              {
+                Tables: [
+                  {
+                    LTT: 1,
+                    team: [{ rnk: 1, Tnm: 'Sunderland', pld: 12, pts: 24, Ipr: 0 }],
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      ],
+    },
+  });
+
+  const onOpenTeam = vi.fn();
+  const data = {
+    ...footballData('l_4WFCIZ'),
+    leagues: [
+      {
+        id: 'l_4WFCIZ',
+        name: 'Premier League',
+        season: '2026/2027',
+        seasons: ['2026/2027', '2024/2025'],
+      },
+    ],
+    season: '2024/2025',
+    // Archived 2024/2025 leagueTeams does NOT include promoted Sunderland.
+    leagueTeams: [
+      { id: 'arsenal', name: 'Arsenal', leagueId: 'l_4WFCIZ', leagueName: 'Premier League' },
+    ],
+    teams: [{ id: 'arsenal', name: 'Arsenal', leagueId: 'l_4WFCIZ', leagueName: 'Premier League' }],
+    currentSeasonMatchesForLeague: () => [
+      {
+        id: 'm-2627',
+        status: 'scheduled',
+        home_team: {
+          id: 'sunderland-id',
+          name: 'Sunderland',
+          image_url: 'https://cdn.example.com/sunderland.png',
+        },
+        away_team: { id: 'arsenal', name: 'Arsenal' },
+        score_home: null,
+        score_away: null,
+      },
+    ],
+  } as unknown as UseFootballResult;
+
+  await act(async () => {
+    root.render(<StandingsView data={data} onOpenTeam={onOpenTeam} />);
+  });
+
+  const teamBtn = host.querySelector<HTMLButtonElement>('button.st-team-open')!;
+  expect(teamBtn).not.toBeNull();
+  expect(teamBtn.disabled).toBe(false);
+  expect(teamBtn.querySelector('img')?.getAttribute('src')).toBe(
+    'https://cdn.example.com/sunderland.png',
+  );
+  await act(async () => teamBtn.click());
+  expect(onOpenTeam).toHaveBeenCalledWith('sunderland-id');
+});
+
+it('wakes 30s live polling automatically at kickoff even when no spoilers are configured', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-11-22T14:55:00Z'));
+  localStorage.clear();
+  apiMock.mockResolvedValue({
+    source: 'livescore',
+    fetchedAt: '2026-11-22T14:55:00Z',
+    stale: false,
+    payload: {
+      Stages: [
+        {
+          CompN: 'Premier League',
+          LeagueTable: {
+            L: [
+              {
+                Tables: [
+                  {
+                    LTT: 1,
+                    team: [{ rnk: 1, Tnm: 'Arsenal', pld: 12, pts: 29, Ipr: 0 }],
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      ],
+    },
+  });
+
+  const data = {
+    ...footballData('l_4WFCIZ'),
+    matches: [
+      {
+        id: 'upcoming-kickoff',
+        status: 'scheduled',
+        time_utc: '2026-11-22T15:00:00Z',
+        home_team: { id: 'arsenal', name: 'Arsenal' },
+        away_team: { id: 'chelsea', name: 'Chelsea' },
+        score_home: null,
+        score_away: null,
+      },
+    ],
+  } as unknown as UseFootballResult;
+
+  try {
+    await act(async () => {
+      root.render(<StandingsView data={data} onOpenTeam={() => {}} />);
+    });
+    expect(apiMock).toHaveBeenCalledTimes(1);
+
+    // Before kickoff (4 min elapsed), no polling occurs yet.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(4 * 60_000);
+    });
+    expect(apiMock).toHaveBeenCalledTimes(1);
+
+    // Crossing kickoff (15:00) wakes 30s polling -> first automatic poll fires 30s later.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+    expect(apiMock).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
 });

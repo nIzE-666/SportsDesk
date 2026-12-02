@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../../lib/bridge';
 import { tryGetDateTimeFormatter } from '../../lib/intlCache';
+import { resourceKey, retainResource } from '../../lib/resourceHealth';
 import type { MatchSummary } from './types';
 import { getString, getUserTimezone } from './storage';
 import { clubKey } from './clubNames';
@@ -35,6 +36,9 @@ export interface LiveLoadOptions {
   /** The local day and the live window are both calculated from this instant. */
   now?: Date;
   automatic?: boolean;
+  force?: boolean;
+  /** Optional observer invoked before each transport request so mounted hooks can retain resources. */
+  onResource?: (source: LiveSource, path: string) => void;
 }
 
 export interface UseLiveMatchesResult extends LiveData {
@@ -252,6 +256,12 @@ export function readLiveSourceChoice(): LiveSourceChoice {
   return value === 'livescore' || value === 'espn' ? value : 'auto';
 }
 
+function liveApiOptions(options: Pick<LiveLoadOptions, 'automatic' | 'force'>) {
+  return options.force === true
+    ? { automatic: options.automatic, force: true }
+    : { automatic: options.automatic };
+}
+
 async function loadEspnDay(options: LiveLoadOptions): Promise<LiveData> {
   const now = options.now ?? new Date();
   const day = localDayIso(now, options.timeZone);
@@ -266,8 +276,12 @@ async function loadEspnDay(options: LiveLoadOptions): Promise<LiveData> {
   ];
   if (slugs.length === 0) return { matches: [], source: 'espn', fetchedAt: null, stale: false };
   const paths = slugs.flatMap((slug) => dates.map((date) => `${slug}/scoreboard?dates=${date}`));
+  const apiOptions = liveApiOptions(options);
   const replies = await Promise.all(
-    paths.map((path) => api('espn', path, { automatic: options.automatic })),
+    paths.map((path) => {
+      options.onResource?.('espn', path);
+      return api('espn', path, apiOptions);
+    }),
   );
   const parsed = replies.flatMap((reply) => parseEspnScoreboard(reply.payload));
   const times = replyTimes(replies);
@@ -288,10 +302,12 @@ export async function loadLiveDay(options: LiveLoadOptions): Promise<LiveData> {
     if (day) {
       try {
         const requests = liveScoreDayRequests(day, options.timeZone);
+        const apiOptions = liveApiOptions(options);
         const replies = await Promise.all(
-          requests.map((request) =>
-            api('livescore', request.path, { automatic: options.automatic }),
-          ),
+          requests.map((request) => {
+            options.onResource?.('livescore', request.path);
+            return api('livescore', request.path, apiOptions);
+          }),
         );
         const parsed = replies.flatMap((reply, index) =>
           parseLiveScore(reply.payload, requests[index]!.offset),
@@ -327,9 +343,9 @@ export async function loadLiveNow(
   const day = localDayIso(now, options.timeZone);
   if (!day) throw new Error('Не удалось определить местную дату.');
   const offset = liveScoreOffset(day, options.timeZone);
-  const reply = await api('livescore', `live/soccer/${offset}?MD=1`, {
-    automatic: options.automatic,
-  });
+  const path = `live/soccer/${offset}?MD=1`;
+  options.onResource?.('livescore', path);
+  const reply = await api('livescore', path, liveApiOptions(options));
   return {
     matches: sortMatches(parseLiveScore(reply.payload, offset)),
     source: 'livescore',
@@ -460,8 +476,28 @@ export function useLiveMatches({
   const liveSeqRef = useRef(0);
   const firstDayDoneRef = useRef(false);
   const mountedRef = useRef(true);
+  const retainedRef = useRef<Map<string, () => void>>(new Map());
   const leagueKeyRef = useRef(leagueKey);
   leagueKeyRef.current = leagueKey;
+
+  const retainLiveResource = useCallback((source: LiveSource, path: string) => {
+    const key = resourceKey(source, path);
+    if (retainedRef.current.has(key)) return;
+    const release = retainResource(source, path);
+    if (!mountedRef.current) {
+      release();
+      return;
+    }
+    retainedRef.current.set(key, release);
+  }, []);
+
+  const releaseRetained = useCallback((onlySource?: LiveSource) => {
+    for (const [key, release] of [...retainedRef.current.entries()]) {
+      if (onlySource && !key.startsWith(`${onlySource}:`)) continue;
+      release();
+      retainedRef.current.delete(key);
+    }
+  }, []);
 
   const merged = useCallback((): LiveMatch[] => {
     const byId = new Map<string, LiveMatch>();
@@ -523,11 +559,13 @@ export function useLiveMatches({
     if (mountedRef.current) setRefreshing(dayInFlightRef.current || liveInFlightRef.current);
   }, []);
 
-  const loadDayRef = useRef<(automatic: boolean, force?: boolean) => Promise<void>>(async () => {});
+  const loadDayRef = useRef<
+    (automatic: boolean, preempt?: boolean, forceRefresh?: boolean) => Promise<void>
+  >(async () => {});
 
   const loadLive = useCallback(
-    async (automatic: boolean) => {
-      if (liveInFlightRef.current) return;
+    async (automatic: boolean, forceRefresh = false) => {
+      if (!forceRefresh && liveInFlightRef.current) return;
       const source = dayMetaRef.current.source;
       if (!source) return;
       const seq = ++liveSeqRef.current;
@@ -542,6 +580,8 @@ export function useLiveMatches({
           timeZone,
           now: new Date(startedAt),
           automatic,
+          force: forceRefresh,
+          onResource: retainLiveResource,
           source,
         });
         if (!mountedRef.current || seq !== liveSeqRef.current) return;
@@ -629,7 +669,7 @@ export function useLiveMatches({
         push();
         if (droppedFromLive || unconfirmedMissing) {
           nextDayAtRef.current = Date.now();
-          void loadDayRef.current(automatic, true);
+          void loadDayRef.current(automatic, true, false);
         }
       } catch (caught) {
         if (!mountedRef.current || seq !== liveSeqRef.current) return;
@@ -646,12 +686,12 @@ export function useLiveMatches({
         }
       }
     },
-    [merged, push, syncBusy],
+    [merged, push, retainLiveResource, syncBusy],
   );
 
   const loadDay = useCallback(
-    async (automatic: boolean, force = false) => {
-      if (!force && dayInFlightRef.current) return;
+    async (automatic: boolean, preempt = false, forceRefresh = false) => {
+      if (!preempt && dayInFlightRef.current) return;
       const seq = ++daySeqRef.current;
       dayInFlightRef.current = true;
       syncBusy();
@@ -667,9 +707,14 @@ export function useLiveMatches({
           timeZone,
           now: new Date(startedAt),
           automatic,
+          force: forceRefresh,
+          onResource: retainLiveResource,
         });
         if (!mountedRef.current || seq !== daySeqRef.current) return;
         if (!sameLocalDay()) return;
+        if (!result.stale && result.source) {
+          releaseRetained(result.source === 'livescore' ? 'espn' : 'livescore');
+        }
         const previousSource = dayMetaRef.current.source;
         const sameDayAndSource =
           dayDateRef.current === requestedDay && previousSource === result.source;
@@ -750,7 +795,7 @@ export function useLiveMatches({
           Date.now() >= nextLiveAtRef.current &&
           needsLiveUpdates(merged(), leagueKeyRef.current.split(',').filter(Boolean), Date.now())
         )
-          void loadLive(automatic);
+          void loadLive(automatic, forceRefresh);
       } catch (caught) {
         if (!mountedRef.current || seq !== daySeqRef.current) return;
         if (!sameLocalDay()) return;
@@ -768,7 +813,7 @@ export function useLiveMatches({
         }
       }
     },
-    [loadLive, merged, push, syncBusy],
+    [loadLive, merged, push, releaseRetained, retainLiveResource, syncBusy],
   );
   loadDayRef.current = loadDay;
 
@@ -799,8 +844,9 @@ export function useLiveMatches({
         liveMetaRef.current = { source: null, fetchedAt: null, stale: false };
         nextDayAtRef.current = 0;
         nextLiveAtRef.current = 0;
+        releaseRetained();
         push();
-        void loadDay(true, true);
+        void loadDay(true, true, false);
         return;
       }
       if (now >= nextDayAtRef.current) void loadDay(true);
@@ -818,10 +864,11 @@ export function useLiveMatches({
       liveSeqRef.current += 1;
       dayInFlightRef.current = false;
       liveInFlightRef.current = false;
+      releaseRetained();
       window.clearInterval(timer);
       window.removeEventListener('sportsdesk-live-refresh', onLiveRefresh);
     };
-  }, [leagueKey, loadDay, loadLive, merged, push]);
+  }, [leagueKey, loadDay, loadLive, merged, push, releaseRetained]);
 
   const refresh = useCallback(() => {
     if (!leagueKeyRef.current) return;
@@ -830,7 +877,7 @@ export function useLiveMatches({
     nextDayAtRef.current = 0;
     nextLiveAtRef.current = 0;
     setError(null);
-    void loadDay(false, true);
+    void loadDay(false, true, true);
   }, [loadDay]);
 
   return { ...data, loading, refreshing, error, refresh };

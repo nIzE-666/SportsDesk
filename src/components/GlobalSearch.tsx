@@ -48,7 +48,6 @@ export function GlobalSearch({ onNavigate }: { onNavigate: (target: SearchTarget
   }, []);
   useEffect(() => {
     if (!open) return;
-    input.current?.focus();
     setQuery('');
     setActive(0);
     const update = () => setItems(readSearchIndex());
@@ -85,85 +84,87 @@ export function GlobalSearch({ onNavigate }: { onNavigate: (target: SearchTarget
           if (!document.querySelector('[aria-modal="true"]')) setOpen(true);
         }}
       />
-      {createPortal(
-        <Dialog
-          open={open}
-          onClose={() => setOpen(false)}
-          title="Поиск"
-          closeLabel="Закрыть поиск"
-          className="command-dialog"
-        >
-          <div className="command-input" ref={panel}>
-            <div className="command-input-field">
-              <Search size={18} className="command-input-icon" aria-hidden="true" />
-              <input
-                ref={input}
-                aria-label="Поиск команд, игроков, матчей, разделов и настроек"
-                placeholder="Команда, игрок, матч, раздел или настройка"
-                value={query}
-                role="combobox"
-                aria-expanded="true"
-                aria-controls="global-search-results"
-                aria-autocomplete="list"
-                aria-activedescendant={results.length ? `search-result-${selected}` : undefined}
-                onChange={(e) => {
-                  setQuery(e.target.value);
-                  setActive(0);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-                    e.preventDefault();
-                    setActive(
-                      (selected + (e.key === 'ArrowDown' ? 1 : -1) + results.length) %
-                        Math.max(1, results.length),
-                    );
-                  }
-                  if (e.key === 'Enter' && results[selected]) {
-                    e.preventDefault();
-                    choose(results[selected]!);
-                  }
-                }}
-              />
-            </div>
-          </div>
-          <p className="command-hint">
-            {query ? 'Результаты по загруженным данным' : 'Недавние переходы и разделы'}
-          </p>
-          <div
-            ref={resultsRef}
-            className="command-results"
-            id="global-search-results"
-            role="listbox"
-            aria-label="Результаты поиска"
-            tabIndex={-1}
+      {open &&
+        createPortal(
+          <Dialog
+            open
+            onClose={() => setOpen(false)}
+            title="Поиск"
+            closeLabel="Закрыть поиск"
+            className="command-dialog"
+            initialFocusRef={input}
           >
-            {results.map((item, i) => (
-              <button
-                id={`search-result-${i}`}
-                key={item.key}
-                role="option"
-                aria-selected={i === selected}
-                tabIndex={-1}
-                onMouseEnter={() => setActive(i)}
-                onClick={() => choose(item)}
-              >
-                <span>
-                  <strong>{item.title}</strong>
-                  <small>{item.subtitle}</small>
-                </span>
-                <span className="command-kind">{labels[item.target.kind]}</span>
-              </button>
-            ))}
-            {!results.length && (
-              <p className="command-empty">
-                Совпадений нет. Поиск работает по тому, что вы уже открывали.
-              </p>
-            )}
-          </div>
-          <p className="command-hint">↑ ↓ выбор · Enter открыть · Esc закрыть</p>
-        </Dialog>,
-        document.querySelector('.app-root') ?? document.body,
-      )}
+            <div className="command-input" ref={panel}>
+              <div className="command-input-field">
+                <Search size={18} className="command-input-icon" aria-hidden="true" />
+                <input
+                  ref={input}
+                  aria-label="Поиск команд, игроков, матчей, разделов и настроек"
+                  placeholder="Команда, игрок, матч, раздел или настройка"
+                  value={query}
+                  role="combobox"
+                  aria-expanded="true"
+                  aria-controls="global-search-results"
+                  aria-autocomplete="list"
+                  aria-activedescendant={results.length ? `search-result-${selected}` : undefined}
+                  onChange={(e) => {
+                    setQuery(e.target.value);
+                    setActive(0);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                      e.preventDefault();
+                      setActive(
+                        (selected + (e.key === 'ArrowDown' ? 1 : -1) + results.length) %
+                          Math.max(1, results.length),
+                      );
+                    }
+                    if (e.key === 'Enter' && results[selected]) {
+                      e.preventDefault();
+                      choose(results[selected]!);
+                    }
+                  }}
+                />
+              </div>
+            </div>
+            <p className="command-hint">
+              {query ? 'Результаты по загруженным данным' : 'Недавние переходы и разделы'}
+            </p>
+            <div
+              ref={resultsRef}
+              className="command-results"
+              id="global-search-results"
+              role="listbox"
+              aria-label="Результаты поиска"
+              tabIndex={-1}
+            >
+              {results.map((item, i) => (
+                <button
+                  id={`search-result-${i}`}
+                  key={item.key}
+                  role="option"
+                  aria-selected={i === selected}
+                  tabIndex={-1}
+                  onMouseEnter={() => setActive(i)}
+                  onClick={() => choose(item)}
+                >
+                  <span>
+                    <strong>{item.title}</strong>
+                    <small>{item.subtitle}</small>
+                  </span>
+                  <span className="command-kind">{labels[item.target.kind]}</span>
+                </button>
+              ))}
+              {!results.length && (
+                <p className="command-empty">
+                  Совпадений нет. Поиск работает по тому, что вы уже открывали.
+                </p>
+              )}
+            </div>
+            <p className="command-hint">↑ ↓ выбор · Enter открыть · Esc закрыть</p>
+          </Dialog>,
+          document.querySelector('.app-root') ?? document.body,
+        )}
     </>
   );
 }

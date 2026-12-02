@@ -166,6 +166,9 @@ function liveScoreState(value: string): LiveState {
   if (value === 'NS') return 'scheduled';
   if (value === 'FT' || value === 'AET' || value === 'AP') return 'finished';
   if (value === 'HT' || MINUTE.test(value)) return 'live';
+  const upper = value.toUpperCase();
+  if (upper === 'POSTP.') return 'postponed';
+  if (upper === 'CANC.' || upper === 'ABAND.' || upper === 'AW') return 'cancelled';
   return 'unknown';
 }
 

@@ -54,6 +54,14 @@ interface ArchiveIndex {
 
 let archiveIndex: ArchiveIndex | null = null;
 
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (event) => {
+    if (!event.key || event.key.startsWith(PREFIX)) {
+      archiveIndex = null;
+    }
+  });
+}
+
 function keyDate(key: string): number {
   return Date.parse(key.slice(PREFIX.length).split('.')[1] ?? '');
 }
@@ -195,7 +203,7 @@ function saveArchive(key: string, data: ArchivedDay | ArchivedEvents): void {
       if (previous) archiveIndex.totalBytes -= previous.size;
       archiveIndex.entries.set(key, { date, size });
       archiveIndex.totalBytes += size;
-      archiveIndex.lastKey = key;
+      if (!previous) archiveIndex.lastKey = key;
       if (!Number.isFinite(date)) archiveIndex.hasInvalidDate = true;
       else if (date < archiveIndex.minDate) archiveIndex.minDate = date;
       archiveIndex.storageLength = localStorage.length;

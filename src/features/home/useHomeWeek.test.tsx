@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from 'react';
+import { StrictMode, act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api, type ApiReply } from '../../lib/bridge';
@@ -502,5 +502,43 @@ describe('useHomeWeek', () => {
     await act(async () => setString(STORAGE_KEYS.timezone, 'Asia/Tokyo'));
     await flush();
     expect(current.timezone).toBe('Asia/Tokyo');
+  });
+
+  it('preserves force: true on reload() under React.StrictMode', async () => {
+    vi.mocked(api).mockImplementation((_source, path) => {
+      if (path.startsWith('date/')) return Promise.resolve(reply({ data: { matches: [] } }));
+      if (path.startsWith('leagues/')) return Promise.resolve(reply({ data: { matches: [] } }));
+      return Promise.resolve(reply({ data: { events: [] } }));
+    });
+
+    await act(async () =>
+      root.render(
+        <StrictMode>
+          <Probe now={NOW} />
+        </StrictMode>,
+      ),
+    );
+    await flush();
+    vi.mocked(api).mockClear();
+
+    await act(async () => current.reload());
+    await flush();
+    expect(
+      vi
+        .mocked(api)
+        .mock.calls.some(
+          ([, path, opts]) =>
+            path.startsWith('date/') && (opts as { force?: boolean } | undefined)?.force === true,
+        ),
+    ).toBe(true);
+    expect(
+      vi
+        .mocked(api)
+        .mock.calls.some(
+          ([, path, opts]) =>
+            path.startsWith('leagues/') &&
+            (opts as { force?: boolean } | undefined)?.force === true,
+        ),
+    ).toBe(true);
   });
 });

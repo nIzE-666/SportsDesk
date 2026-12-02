@@ -1,4 +1,5 @@
-import { Suspense, lazy, useEffect, useRef, useState } from 'react';
+import { Suspense, useEffect, useRef, useState } from 'react';
+import { SectionBoundary, retryableLazy } from '../components/SectionBoundary';
 import { LEAGUES } from '../lib/navigationMetadata';
 import { competitionKind, type ShellRoute } from '../lib/navigation';
 import { useModules } from '../lib/modules';
@@ -13,7 +14,7 @@ import type { FrameProps } from './frame';
 import './shell.css';
 import './focus.css';
 
-const EventsDrawer = lazy(() =>
+const EventsDrawer = retryableLazy(() =>
   import('./EventsDrawer').then((m) => ({ default: m.EventsDrawer })),
 );
 
@@ -166,14 +167,16 @@ export function AppShell(props: FrameProps) {
             </div>
           </main>
           {drawerOpen && (
-            <Suspense fallback={null}>
-              <EventsDrawer
-                open
-                onClose={closeEvents}
-                onOpenEvent={openEvent}
-                returnFocusRef={bellRef}
-              />
-            </Suspense>
+            <SectionBoundary resetKey="events-drawer" name="События" fallback={null}>
+              <Suspense fallback={null}>
+                <EventsDrawer
+                  open
+                  onClose={closeEvents}
+                  onOpenEvent={openEvent}
+                  returnFocusRef={bellRef}
+                />
+              </Suspense>
+            </SectionBoundary>
           )}
         </div>
       </div>

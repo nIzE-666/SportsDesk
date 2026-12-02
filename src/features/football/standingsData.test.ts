@@ -1,10 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../../lib/bridge';
 import {
+  __resetForTest,
+  getHealthSnapshot,
+  recordFailure,
+  recordStale,
+} from '../../lib/resourceHealth';
+import {
   fetchCompetitionStandings,
   hasStandingsFor,
   matchCanAffectStandings,
   nextHiddenKickoffDelayMs,
+  nextUpcomingKickoffDelayMs,
   parseLiveScoreStandings,
   parseSportScoreStandings,
   shouldAutoRefreshStandings,
@@ -301,6 +308,7 @@ describe('parseSportScoreStandings', () => {
 describe('fetchCompetitionStandings', () => {
   beforeEach(() => {
     vi.mocked(api).mockReset();
+    __resetForTest();
   });
 
   it('loads LiveScore first and surfaces source, path, stale and hasLive', async () => {
@@ -389,6 +397,104 @@ describe('fetchCompetitionStandings', () => {
       'standings/?sport=football&slug=united-states-major-league-soccer',
     );
     expect(result.source).toBe('sportscore');
+  });
+
+  it('clears a previous SportScore failure when primary LiveScore succeeds fresh', async () => {
+    recordFailure('sportscore', 'standings/?sport=football&slug=english-premier-league');
+    expect(getHealthSnapshot().failures.map((f) => f.key)).toContain(
+      'sportscore:standings/?sport=football&slug=english-premier-league',
+    );
+    vi.mocked(api).mockResolvedValueOnce({
+      source: 'livescore',
+      fetchedAt: '2026-11-22T15:00:00Z',
+      stale: false,
+      payload: {
+        Stages: [
+          {
+            CompN: 'Premier League',
+            LeagueTable: {
+              L: [
+                {
+                  Tables: [
+                    {
+                      LTT: 1,
+                      team: [{ rnk: 1, Tnm: 'Arsenal', pld: 12, pts: 29, Ipr: 0 }],
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+        ],
+      },
+    });
+
+    const result = await fetchCompetitionStandings('l_4WFCIZ');
+    expect(result.source).toBe('livescore');
+    expect(result.stale).toBe(false);
+    expect(getHealthSnapshot().failures).toEqual([]);
+  });
+
+  it('tries fresh SportScore when LiveScore returns stale, and keeps LiveScore stale error when both fail', async () => {
+    const staleLiveReply = {
+      source: 'livescore',
+      fetchedAt: '2026-11-21T15:00:00Z',
+      stale: true,
+      payload: {
+        Stages: [
+          {
+            CompN: 'Premier League',
+            LeagueTable: {
+              L: [
+                {
+                  Tables: [
+                    {
+                      LTT: 1,
+                      team: [{ rnk: 1, Tnm: 'Arsenal', pld: 11, pts: 26, Ipr: 0 }],
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+        ],
+      },
+    };
+
+    // Stale LiveScore + fresh SportScore -> prefers fresh SportScore.
+    vi.mocked(api)
+      .mockResolvedValueOnce(staleLiveReply)
+      .mockResolvedValueOnce({
+        source: 'sportscore',
+        fetchedAt: '2026-11-22T15:00:00Z',
+        stale: false,
+        payload: {
+          competition: 'Premier League',
+          tables: [{ rows: [{ pos: 1, team: 'Arsenal', p: 12, pts: 29 }] }],
+        },
+      });
+    const freshFallback = await fetchCompetitionStandings('l_4WFCIZ');
+    expect(freshFallback.source).toBe('sportscore');
+    expect(freshFallback.stale).toBe(false);
+    expect(freshFallback.groups[0]?.rows[0]?.points).toBe(29);
+
+    // Stale LiveScore + failing SportScore -> returns stale LiveScore and preserves its failure in health.
+    __resetForTest();
+    vi.mocked(api).mockReset();
+    vi.mocked(api)
+      .mockImplementationOnce(async (source, path) => {
+        recordStale(source, path, staleLiveReply.fetchedAt);
+        return staleLiveReply;
+      })
+      .mockRejectedValueOnce(new Error('SportScore offline'));
+
+    const bothDegraded = await fetchCompetitionStandings('l_4WFCIZ');
+    expect(bothDegraded.source).toBe('livescore');
+    expect(bothDegraded.stale).toBe(true);
+    expect(bothDegraded.groups[0]?.rows[0]?.points).toBe(26);
+    expect(getHealthSnapshot().failures.map((f) => f.key)).toContain(
+      'livescore:stage/soccer/england/premier-league/0?MD=1',
+    );
   });
 });
 
@@ -491,5 +597,6 @@ describe('matchCanAffectStandings & nextHiddenKickoffDelayMs', () => {
     const hidden = new Set(['past', 'later', 'soon', 'cancelled']);
     expect(nextHiddenKickoffDelayMs(matches, (id) => hidden.has(id), now)).toBe(10 * 60_000);
     expect(nextHiddenKickoffDelayMs(matches, () => false, now)).toBeNull();
+    expect(nextUpcomingKickoffDelayMs(matches, now)).toBe(5 * 60_000);
   });
 });

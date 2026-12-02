@@ -1,19 +1,57 @@
 import { AlertTriangle, RefreshCw } from 'lucide-react';
-import type { ReactNode, ErrorInfo } from 'react';
-import { Component, Fragment } from 'react';
+import type { ComponentProps, ComponentType, ErrorInfo, ReactNode } from 'react';
+import { Component, Fragment, createContext, lazy, useContext } from 'react';
 import { Button } from '../kit';
 import { recordUiError, type UiError } from '../lib/diagnostics';
+
+let nextGeneration = 1;
+const RetryGenerationContext = createContext(0);
+
+/**
+ * Wraps `React.lazy` so a failed dynamic import can be retried when its enclosing
+ * `SectionBoundary` resets (via «Повторить», `resetKey` change, or remount).
+ */
+export function retryableLazy<T extends ComponentType<any>>(
+  loader: () => Promise<{ default: T }>,
+): ComponentType<ComponentProps<T>> {
+  let failedGeneration: number | null = null;
+  let latestGeneration = 0;
+  const makeLazy = () =>
+    lazy(() =>
+      loader().catch((error) => {
+        failedGeneration = latestGeneration;
+        throw error;
+      }),
+    );
+  let LazyComponent = makeLazy();
+
+  return function RetryableLazy(props: ComponentProps<T>) {
+    const generation = useContext(RetryGenerationContext);
+    if (failedGeneration !== null && generation !== failedGeneration) {
+      failedGeneration = null;
+      LazyComponent = makeLazy();
+    }
+    latestGeneration = generation;
+    const ComponentToRender = LazyComponent as ComponentType<ComponentProps<T>>;
+    return <ComponentToRender {...props} />;
+  };
+}
 
 interface Props {
   children: ReactNode;
   resetKey: string;
   name?: string;
   onBack?: () => void;
+  /** Optional custom fallback (e.g. `null` for silent optional overlays). */
+  fallback?: ReactNode;
+  /** Called before remounting children when the user clicks «Повторить». */
+  onRetry?: () => void;
 }
 interface State {
   failed: boolean;
   resetKey: string;
   attempt: number;
+  generation: number;
 }
 export class SectionBoundary extends Component<Props, State> {
   details: UiError | null = null;
@@ -24,17 +62,23 @@ export class SectionBoundary extends Component<Props, State> {
       info.componentStack ?? '',
     );
   }
-  state: State = { failed: false, resetKey: this.props.resetKey, attempt: 0 };
+  state: State = {
+    failed: false,
+    resetKey: this.props.resetKey,
+    attempt: 0,
+    generation: nextGeneration++,
+  };
   static getDerivedStateFromError() {
     return { failed: true };
   }
   static getDerivedStateFromProps(props: Props, state: State) {
     return props.resetKey === state.resetKey
       ? null
-      : { failed: false, resetKey: props.resetKey, attempt: 0 };
+      : { failed: false, resetKey: props.resetKey, attempt: 0, generation: nextGeneration++ };
   }
   render() {
-    if (this.state.failed)
+    if (this.state.failed) {
+      if (this.props.fallback !== undefined) return this.props.fallback;
       return (
         <section className="panel section-failure" role="alert">
           <AlertTriangle size={25} />
@@ -47,9 +91,14 @@ export class SectionBoundary extends Component<Props, State> {
             <Button
               variant="primary"
               icon={<RefreshCw size={15} />}
-              onClick={() =>
-                this.setState((state) => ({ failed: false, attempt: state.attempt + 1 }))
-              }
+              onClick={() => {
+                this.props.onRetry?.();
+                this.setState((state) => ({
+                  failed: false,
+                  attempt: state.attempt + 1,
+                  generation: nextGeneration++,
+                }));
+              }}
             >
               Повторить
             </Button>
@@ -70,6 +119,11 @@ export class SectionBoundary extends Component<Props, State> {
           </div>
         </section>
       );
-    return <Fragment key={this.state.attempt}>{this.props.children}</Fragment>;
+    }
+    return (
+      <RetryGenerationContext.Provider value={this.state.generation}>
+        <Fragment key={this.state.attempt}>{this.props.children}</Fragment>
+      </RetryGenerationContext.Provider>
+    );
   }
 }

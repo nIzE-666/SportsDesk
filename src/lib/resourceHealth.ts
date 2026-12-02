@@ -196,6 +196,17 @@ export function recordFreshSuccess(source: string, path: string, fetchedAt: stri
   clearTimer();
   scheduleRetry();
 }
+export function clearResourceFailure(source: string, path: string) {
+  const s = states.get(resourceKey(source, path));
+  if (!s || !s.failed) return;
+  s.failed = false;
+  s.failure = null;
+  s.attempt = 0;
+  s.nextAt = 0;
+  clearTimer();
+  emit();
+  scheduleRetry();
+}
 export function recordStale(source: string, path: string, fetchedAt: string, failure?: ApiFailure) {
   const s = ensure(source, path);
   s.failed = true;

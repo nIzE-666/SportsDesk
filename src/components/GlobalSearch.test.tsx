@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, useRef } from 'react';
+import { StrictMode, act, useRef } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
 import { GlobalSearch } from './GlobalSearch';
@@ -199,6 +199,64 @@ it('toggles closed on a second Ctrl+K and scrolls the active result into view on
       ),
     );
     expect(host.querySelector('[role=dialog]')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    localStorage.clear();
+  }
+});
+
+it('keeps focus on the search input rather than the close button on first Ctrl+K when .app-root mounts inside React and under StrictMode', async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  localStorage.clear();
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    // Render .app-root inside React so document.querySelector('.app-root') is null on the first render pass,
+    // matching the real AppShell boot sequence under React.StrictMode.
+    await act(async () =>
+      root.render(
+        <StrictMode>
+          <div className="app-root">
+            <GlobalSearch onNavigate={() => {}} />
+          </div>
+        </StrictMode>,
+      ),
+    );
+    const trigger = host.querySelector<HTMLButtonElement>('button[aria-label="Поиск · Ctrl+K"]')!;
+    trigger.focus();
+
+    await act(async () =>
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }),
+      ),
+    );
+
+    const dialog = host.querySelector('.app-root [role="dialog"]');
+    expect(dialog).not.toBeNull();
+    const input = dialog!.querySelector<HTMLInputElement>('input[role="combobox"]')!;
+    const closeBtn = dialog!.querySelector<HTMLButtonElement>(
+      'button[aria-label="Закрыть поиск"]',
+    )!;
+    expect(document.activeElement).toBe(input);
+    expect(document.activeElement).not.toBe(closeBtn);
+
+    // Focus escaping outside the dialog is pulled back to the input, not the close button.
+    const outside = document.createElement('button');
+    document.body.append(outside);
+    try {
+      await act(async () => outside.focus());
+      expect(document.activeElement).toBe(input);
+    } finally {
+      outside.remove();
+    }
+
+    await act(async () =>
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })),
+    );
+    expect(host.querySelector('[role="dialog"]')).toBeNull();
     expect(document.activeElement).toBe(trigger);
   } finally {
     await act(async () => root.unmount());

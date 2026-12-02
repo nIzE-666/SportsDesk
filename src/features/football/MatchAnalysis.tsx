@@ -61,9 +61,12 @@ function useAnalysis(matchId: string, liveTick: number, refreshToken: number) {
     let active = true;
     const manualRefresh = retry !== lastRetry.current || refreshToken !== lastRefreshToken.current;
     const automatic = liveTick !== lastTick.current && !manualRefresh;
-    lastRetry.current = retry;
-    lastTick.current = liveTick;
-    lastRefreshToken.current = refreshToken;
+    queueMicrotask(() => {
+      if (!active) return;
+      lastRetry.current = retry;
+      lastTick.current = liveTick;
+      lastRefreshToken.current = refreshToken;
+    });
     async function load<T>(
       suffix: string,
       parse: (v: unknown, id: string) => T,

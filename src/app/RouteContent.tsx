@@ -1,7 +1,7 @@
-import { Suspense, lazy, useEffect } from 'react';
+import { Suspense, useEffect } from 'react';
 import ConnectivityBanner from '../components/ConnectivityBanner';
 import { PageFrame } from '../components/PageFrame';
-import { SectionBoundary } from '../components/SectionBoundary';
+import { SectionBoundary, retryableLazy } from '../components/SectionBoundary';
 import { LoadingBlock } from '../components/StateViews';
 import { UpdateNotice } from '../features/settings/Updates';
 import { useUserTimezone } from '../features/football/storage';
@@ -27,35 +27,39 @@ import type { Navigate } from './frame';
 import { viewState } from '../lib/viewState';
 import { resolveMyTab } from '../features/my/myTabs';
 
-const FootballView = lazy(() =>
+const FootballView = retryableLazy(() =>
   import('../features/football/FootballView').then((m) => ({ default: m.FootballView })),
 );
-const TournamentView = lazy(() =>
+const TournamentView = retryableLazy(() =>
   import('../features/ucl/TournamentView').then((m) => ({ default: m.TournamentView })),
 );
-const F1View = lazy(() => import('../features/f1/F1View').then((m) => ({ default: m.F1View })));
-const SettingsView = lazy(() =>
+const F1View = retryableLazy(() =>
+  import('../features/f1/F1View').then((m) => ({ default: m.F1View })),
+);
+const SettingsView = retryableLazy(() =>
   import('../features/settings/SettingsView').then((m) => ({ default: m.SettingsView })),
 );
-const ChampionsView = lazy(() =>
+const ChampionsView = retryableLazy(() =>
   import('../features/ucl/ChampionsView').then((m) => ({ default: m.ChampionsView })),
 );
-const CupsView = lazy(() =>
+const CupsView = retryableLazy(() =>
   import('../features/ucl/CupsView').then((m) => ({ default: m.CupsView })),
 );
-const WatchView = lazy(() =>
+const WatchView = retryableLazy(() =>
   import('../features/watch/WatchView').then((m) => ({ default: m.WatchView })),
 );
-const TodayView = lazy(() =>
+const TodayView = retryableLazy(() =>
   import('../features/today/TodayView').then((m) => ({ default: m.TodayView })),
 );
-const HomeView = lazy(() =>
+const HomeView = retryableLazy(() =>
   import('../features/home/HomeView').then((m) => ({ default: m.HomeView })),
 );
-const EventCenter = lazy(() =>
+const EventCenter = retryableLazy(() =>
   import('../features/events/EventCenter').then((m) => ({ default: m.EventCenter })),
 );
-const MyView = lazy(() => import('../features/my/MyView').then((m) => ({ default: m.MyView })));
+const MyView = retryableLazy(() =>
+  import('../features/my/MyView').then((m) => ({ default: m.MyView })),
+);
 
 interface RouteContentProps {
   route: ShellRoute;

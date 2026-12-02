@@ -1,6 +1,13 @@
-import { expect, it } from 'vitest';
-import { mergeSquad, squadPositionGroups, type SquadMember } from './squad';
+import { beforeEach, expect, it, vi } from 'vitest';
+import { api } from '../../lib/bridge';
+import { loadSquad, mergeSquad, squadPositionGroups, type SquadMember } from './squad';
 import type { LineupsPayload } from './types';
+
+vi.mock('../../lib/bridge', () => ({ api: vi.fn() }));
+
+beforeEach(() => {
+  vi.mocked(api).mockReset();
+});
 
 const member = (id: string, positionId?: number | null): SquadMember => ({
   id,
@@ -51,4 +58,32 @@ it('keeps the position of a lineup player when the stats entry has none', () => 
   ]);
   expect(squad.find((entry) => entry.id === 'one')?.positionId).toBe(2);
   expect(squad.find((entry) => entry.id === 'two')?.positionId).toBeUndefined();
+});
+
+it('forwards force: true from loadSquad only on manual refresh', async () => {
+  vi.mocked(api).mockResolvedValue({
+    payload: { data: [] },
+    source: 'pitch',
+    fetchedAt: '2026-11-22T12:00:00Z',
+    stale: false,
+  });
+
+  await loadSquad('m-squad-force');
+  expect(api).toHaveBeenCalledWith('pitch', 'matches/m-squad-force/lineups');
+  expect(api).toHaveBeenCalledWith('pitch', 'matches/m-squad-force/players');
+
+  vi.mocked(api).mockClear();
+  await loadSquad('m-squad-force', { refresh: true, force: false });
+  expect(api).toHaveBeenCalledWith('pitch', 'matches/m-squad-force/lineups');
+  expect(api).toHaveBeenCalledWith('pitch', 'matches/m-squad-force/players');
+  expect(
+    vi
+      .mocked(api)
+      .mock.calls.some(([, , opts]) => (opts as { force?: boolean } | undefined)?.force === true),
+  ).toBe(false);
+
+  vi.mocked(api).mockClear();
+  await loadSquad('m-squad-force', true);
+  expect(api).toHaveBeenCalledWith('pitch', 'matches/m-squad-force/lineups', { force: true });
+  expect(api).toHaveBeenCalledWith('pitch', 'matches/m-squad-force/players', { force: true });
 });

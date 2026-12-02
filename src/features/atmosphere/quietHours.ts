@@ -19,6 +19,7 @@ export function clockMinutes(clock: string): number | null {
 
 /** Минуты от начала суток в выбранном часовом поясе. */
 export function localMinutes(now: number, timezone: string): number | null {
+  if (!Number.isFinite(now)) return null;
   const fmt = tryGetDateTimeFormatter('en-GB', {
     timeZone: timezone,
     hour: '2-digit',

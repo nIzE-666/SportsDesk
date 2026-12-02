@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import f1Contracts from '../../shared/f1Contracts.json';
-import { calendarMonth, grandPrixTitle } from './calendarModel';
+import { calendarMonth, countryLabel, grandPrixTitle } from './calendarModel';
 import type { JolpicaRace } from './types';
 
 const makeRace = (date: string, time?: string): JolpicaRace => ({
@@ -37,6 +37,12 @@ describe('grandPrixTitle', () => {
       country: 'MC',
       flag: '🇲🇨',
     });
+    expect(grandPrixTitle('Bahrain Grand Prix in Malaysia')).toEqual({
+      title: 'Гран-при Бахрейна в Малайзии',
+      country: 'MY',
+      flag: '🇲🇾',
+    });
+    expect(countryLabel('Malaysia')).toBe('Малайзия');
   });
 
   it('keeps unknown or blank names with a fallback flag', () => {

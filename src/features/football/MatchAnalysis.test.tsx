@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from 'react';
+import { StrictMode, act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { MatchAnalysis } from './MatchAnalysis';
@@ -309,4 +309,24 @@ it('loads analytics only on the selected tab and only after revealing a hidden r
   ).toBe(false);
   await click('Показать результат');
   expect(host.querySelectorAll('.analysis-shot')).toHaveLength(2);
+});
+
+it('preserves force: true on manual refresh under React.StrictMode', async () => {
+  await act(async () =>
+    root.render(
+      <StrictMode>
+        <MatchAnalysis key={detail.id} detail={detail} />
+      </StrictMode>,
+    ),
+  );
+  transport.api.mockClear();
+  await click('Обновить разбор');
+  expect(transport.api).toHaveBeenCalledWith('pitch', 'matches/fixture/shots', {
+    automatic: false,
+    force: true,
+  });
+  expect(transport.api).toHaveBeenCalledWith('pitch', 'matches/fixture/momentum', {
+    automatic: false,
+    force: true,
+  });
 });

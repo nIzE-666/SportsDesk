@@ -1,4 +1,5 @@
 import { api } from '../../lib/bridge';
+import { clearResourceFailure } from '../../lib/resourceHealth';
 import { classifyMatchStatus } from '../../lib/sportsIdentity';
 import type { MatchSummary } from './types';
 
@@ -317,7 +318,9 @@ export async function fetchCompetitionStandings(
         }
       : undefined;
 
+  const ssPath = sportScoreStandingsPath(config.sportScoreSlug);
   let liveError: unknown = null;
+  let staleLiveResult: StandingsResult | null = null;
   if (config.liveScorePath) {
     try {
       const reply = apiOptions
@@ -325,7 +328,7 @@ export async function fetchCompetitionStandings(
         : await api('livescore', config.liveScorePath);
       const parsed = parseLiveScoreStandings(reply.payload);
       if (parsed) {
-        return {
+        const result: StandingsResult = {
           competition: parsed.competition,
           groups: parsed.groups,
           source: 'livescore',
@@ -334,6 +337,11 @@ export async function fetchCompetitionStandings(
           stale: Boolean(reply.stale),
           hasLive: parsed.hasLive,
         };
+        if (!result.stale) {
+          clearResourceFailure('sportscore', ssPath);
+          return result;
+        }
+        staleLiveResult = result;
       }
     } catch (error) {
       liveError = error;
@@ -343,23 +351,33 @@ export async function fetchCompetitionStandings(
     }
   }
 
-  const ssPath = sportScoreStandingsPath(config.sportScoreSlug);
-  const reply = apiOptions
-    ? await api('sportscore', ssPath, apiOptions)
-    : await api('sportscore', ssPath);
-  const parsed = parseSportScoreStandings(reply.payload);
-  if (!parsed) {
-    throw new Error('Источник не вернул таблицу для этой лиги');
+  try {
+    const reply = apiOptions
+      ? await api('sportscore', ssPath, apiOptions)
+      : await api('sportscore', ssPath);
+    const parsed = parseSportScoreStandings(reply.payload);
+    if (!parsed) {
+      throw new Error('Источник не вернул таблицу для этой лиги');
+    }
+    const ssResult: StandingsResult = {
+      competition: parsed.competition,
+      groups: parsed.groups,
+      source: 'sportscore',
+      path: ssPath,
+      fetchedAt: reply.fetchedAt ?? null,
+      stale: Boolean(reply.stale),
+      hasLive: false,
+    };
+    if (staleLiveResult && ssResult.stale) {
+      return staleLiveResult;
+    }
+    return ssResult;
+  } catch (error) {
+    if (staleLiveResult) {
+      return staleLiveResult;
+    }
+    throw error;
   }
-  return {
-    competition: parsed.competition,
-    groups: parsed.groups,
-    source: 'sportscore',
-    path: ssPath,
-    fetchedAt: reply.fetchedAt ?? null,
-    stale: Boolean(reply.stale),
-    hasLive: false,
-  };
 }
 
 /**
@@ -403,6 +421,17 @@ export function nextHiddenKickoffDelayMs(
     }
   }
   return soonest;
+}
+
+/**
+ * Milliseconds until the earliest upcoming non-terminal fixture kicks off (within 24h),
+ * so standings can wake 30s live polling and re-evaluate spoiler gating at kickoff.
+ */
+export function nextUpcomingKickoffDelayMs(
+  matches: readonly MatchSummary[],
+  nowMs = Date.now(),
+): number | null {
+  return nextHiddenKickoffDelayMs(matches, () => true, nowMs);
 }
 
 /**

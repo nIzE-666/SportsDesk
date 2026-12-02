@@ -4,6 +4,7 @@
     "Chinese Grand Prix": ["Гран-при Китая", "CN"],
     "Japanese Grand Prix": ["Гран-при Японии", "JP"],
     "Bahrain Grand Prix": ["Гран-при Бахрейна", "BH"],
+    "Bahrain Grand Prix in Malaysia": ["Гран-при Бахрейна в Малайзии", "MY"],
     "Saudi Arabian Grand Prix": ["Гран-при Саудовской Аравии", "SA"],
     "Miami Grand Prix": ["Гран-при Майами", "US"],
     "Canadian Grand Prix": ["Гран-при Канады", "CA"],
@@ -37,6 +38,10 @@
     { "input": "Sao Paulo Grand Prix", "expected": "Гран-при Сан-Паулу" },
     { "input": "Madrid Grand Prix", "expected": "Гран-при Мадрида" },
     { "input": "Emilia Romagna Grand Prix", "expected": "Гран-при Эмилии-Романьи" },
+    {
+      "input": "Bahrain Grand Prix in Malaysia",
+      "expected": "Гран-при Бахрейна в Малайзии"
+    },
     { "input": "Abu Dhabi Grand Prix", "expected": "Гран-при Абу-Даби" },
     { "input": "Las Vegas Grand Prix", "expected": "Гран-при Лас-Вегаса" },
     { "input": "Гран-при Бразилии", "expected": "Гран-при Бразилии" },

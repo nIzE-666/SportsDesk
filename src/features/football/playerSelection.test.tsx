@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from 'react';
+import { StrictMode, act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { FavoritesProvider } from './FavoritesProvider';
@@ -467,4 +467,31 @@ it('says once that the source returned no figures instead of a summary full of z
   expect(host.textContent).toContain('В этих матчах показателей игрока нет.');
   expect(host.querySelectorAll('.player-season__metrics .ui-stat')).toHaveLength(0);
   expect(host.textContent).not.toContain('по 0 матч');
+});
+
+it('forwards force: true from ClubPlayers only on manual refresh click (including under StrictMode)', async () => {
+  const freshMatch = { ...match, id: 'force-squad-match' };
+  await render(
+    <StrictMode>
+      <FavoritesProvider>
+        <ClubPlayers team={team} matches={[freshMatch]} onOpenMatch={() => {}} />
+      </FavoritesProvider>
+    </StrictMode>,
+  );
+  expect(transport.api).toHaveBeenCalledWith('pitch', 'matches/force-squad-match/lineups');
+  expect(transport.api).toHaveBeenCalledWith('pitch', 'matches/force-squad-match/players');
+  expect(
+    transport.api.mock.calls.some(
+      ([, , opts]) => (opts as { force?: boolean } | undefined)?.force === true,
+    ),
+  ).toBe(false);
+
+  transport.api.mockClear();
+  await click('Обновить состав');
+  expect(transport.api).toHaveBeenCalledWith('pitch', 'matches/force-squad-match/lineups', {
+    force: true,
+  });
+  expect(transport.api).toHaveBeenCalledWith('pitch', 'matches/force-squad-match/players', {
+    force: true,
+  });
 });

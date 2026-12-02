@@ -1,5 +1,5 @@
 import { X } from 'lucide-react';
-import { useId, useRef, type ReactNode } from 'react';
+import { useId, useRef, type ReactNode, type RefObject } from 'react';
 import { useModalFocus } from '../lib/useModalFocus';
 import { IconButton } from './Button';
 import { cx } from './classes';
@@ -13,6 +13,8 @@ export interface DialogProps {
   footer?: ReactNode;
   closeLabel?: string;
   className?: string;
+  /** Optional element to focus instead of the first tabbable control (close button). */
+  initialFocusRef?: RefObject<HTMLElement | null>;
 }
 
 /**
@@ -27,10 +29,11 @@ export function Dialog({
   footer,
   closeLabel = 'Закрыть',
   className,
+  initialFocusRef,
 }: DialogProps) {
   const panel = useRef<HTMLDivElement>(null);
   const titleId = useId();
-  useModalFocus(panel, open, onClose);
+  useModalFocus(panel, open, onClose, initialFocusRef);
 
   if (!open) return null;
   return (

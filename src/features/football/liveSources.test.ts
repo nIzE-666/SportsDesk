@@ -291,6 +291,26 @@ describe('LiveScore statuses and minutes', () => {
       score: { home: null, away: null },
     });
   });
+
+  it('maps Postp., Canc., Aband. and AW to postponed or cancelled without a minute or score', () => {
+    const cases: Array<[string, LiveState]> = [
+      ['Postp.', 'postponed'],
+      ['Canc.', 'cancelled'],
+      ['Aband.', 'cancelled'],
+      ['AW', 'cancelled'],
+    ];
+    for (const [label, expected] of cases) {
+      const [match] = parseLiveScore(
+        liveScoreJson([liveScoreEvent({ Eps: label, Tr1: '1', Tr2: '0' })]),
+        0,
+      );
+      expect(match, label).toMatchObject({
+        state: expected,
+        minute: null,
+        score: { home: null, away: null },
+      });
+    }
+  });
 });
 
 describe('ESPN fixtures', () => {

@@ -87,13 +87,16 @@ export function ClubPlayers({
     error?: string;
     note?: string | null;
   } | null>(null);
-  const [retry, setRetry] = useState(0);
+  const [autoRetry, setAutoRetry] = useState(0);
+  const [manualRetry, setManualRetry] = useState(0);
+  const autoRetryRef = useRef(0);
+  const manualRetryRef = useRef(0);
   useDataRecovery(
     (key) =>
       !!match &&
       (key === `pitch:matches/${encodeURIComponent(match.id)}/lineups` ||
         key === `pitch:matches/${encodeURIComponent(match.id)}/players`),
-    () => setRetry((n) => n + 1),
+    () => setAutoRetry((n) => n + 1),
   );
   const [selectedId, setSelectedId] = useViewState<string | null>(
     `squad.${requestKey}.player`,
@@ -103,8 +106,18 @@ export function ClubPlayers({
   useEffect(() => {
     if (!match) return;
     let active = true;
+    const force = manualRetry > manualRetryRef.current;
+    const refresh = force || autoRetry > autoRetryRef.current;
+    queueMicrotask(() => {
+      if (!active) return;
+      manualRetryRef.current = manualRetry;
+      autoRetryRef.current = autoRetry;
+    });
     setResult(null);
-    void loadSquad(match.id, retry > 0)
+    void loadSquad(
+      match.id,
+      force ? { refresh: true, force: true } : refresh ? { refresh: true, force: false } : false,
+    )
       .then((data) => {
         if (active)
           setResult({
@@ -120,7 +133,7 @@ export function ClubPlayers({
     return () => {
       active = false;
     };
-  }, [requestKey, retry, match, team.id]);
+  }, [requestKey, autoRetry, manualRetry, match, team.id]);
   const current = result?.key === requestKey ? result : null;
   const selected = current?.members.find((p) => p.id === selectedId);
   const detailOpen = !!(selected && match);
@@ -270,7 +283,11 @@ export function ClubPlayers({
         }
         action={
           match ? (
-            <Button variant="quiet" disabled={!current} onClick={() => setRetry((n) => n + 1)}>
+            <Button
+              variant="quiet"
+              disabled={!current}
+              onClick={() => setManualRetry((n) => n + 1)}
+            >
               Обновить состав
             </Button>
           ) : undefined
@@ -299,7 +316,7 @@ export function ClubPlayers({
           tone="error"
           title="Состав недоступен"
           message={current.error}
-          action={<Button onClick={() => setRetry((n) => n + 1)}>Повторить</Button>}
+          action={<Button onClick={() => setManualRetry((n) => n + 1)}>Повторить</Button>}
         />
       )}
       {current?.note && (

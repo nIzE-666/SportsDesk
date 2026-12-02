@@ -199,4 +199,53 @@ describe('bridge response memo and search-index deduplication', () => {
     expect((await api('jolpica', '2026.json')).payload).toEqual({ v: 2 });
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
+
+  it('never overwrites responseCache or searchIndex with a slower reply that has an older fetchedAt', async () => {
+    const indexSpy = vi.spyOn(searchIndex, 'indexSportsPayload');
+    let resolveSlow!: (response: Response) => void;
+    let resolveFast!: (response: Response) => void;
+    const slowPromise = new Promise<Response>((resolve) => {
+      resolveSlow = resolve;
+    });
+    const fastPromise = new Promise<Response>((resolve) => {
+      resolveFast = resolve;
+    });
+    const fetchMock = vi.fn().mockImplementation((input: string) => {
+      if (String(input).includes('force=1')) return fastPromise;
+      return slowPromise;
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    // Start slow passive request, then fast forced refresh concurrently.
+    const slowReq = api('jolpica', 'race-order.json');
+    const fastReq = api('jolpica', 'race-order.json', { force: true });
+
+    // Newer forced reply settles first.
+    resolveFast(
+      jsonResponse({
+        payload: { v: 'newer' },
+        source: 'jolpica',
+        fetchedAt: '2026-11-16T12:00:10Z',
+        stale: false,
+      }),
+    );
+    expect((await fastReq).payload).toEqual({ v: 'newer' });
+    expect(indexSpy).toHaveBeenCalledTimes(1);
+
+    // Older slow reply settles second -> must NOT overwrite responseCache or re-index searchIndex.
+    resolveSlow(
+      jsonResponse({
+        payload: { v: 'older' },
+        source: 'jolpica',
+        fetchedAt: '2026-11-16T12:00:01Z',
+        stale: false,
+      }),
+    );
+    expect((await slowReq).payload).toEqual({ v: 'older' });
+    expect(indexSpy).toHaveBeenCalledTimes(1);
+
+    // Next passive read within 5s must return the newer reply, not the older slow one.
+    expect((await api('jolpica', 'race-order.json')).payload).toEqual({ v: 'newer' });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
 });

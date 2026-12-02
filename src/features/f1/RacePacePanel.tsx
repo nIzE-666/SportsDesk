@@ -216,7 +216,7 @@ export function RacePacePanel({
         <Button
           variant="primary"
           disabled={busy || !available || !a || !b}
-          onClick={() => void load(!!raw)}
+          onClick={() => void load(!!raw || !!error)}
           icon={<ArrowLeftRight size={15} />}
         >
           {busy ? 'Загружаем круги…' : raw ? 'Обновить сравнение' : 'Сравнить темп'}

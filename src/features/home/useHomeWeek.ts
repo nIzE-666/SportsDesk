@@ -147,8 +147,10 @@ export function useHomeWeek(now: number, weekStart?: string, enabled = true): Ho
   // requests at once.
   useEffect(() => {
     const force = retry !== lastDayRetryRef.current;
-    lastDayRetryRef.current = retry;
     const { alive, load, dispose } = weekRequests(queue, force);
+    queueMicrotask(() => {
+      if (alive()) lastDayRetryRef.current = retry;
+    });
     const followed = new Set(followedIds);
     const matchesById = new Map<string, WeekMatch>();
 
@@ -292,8 +294,10 @@ export function useHomeWeek(now: number, weekStart?: string, enabled = true): Ho
   // Keep prior seasons visible during refresh and account for their own freshness.
   useEffect(() => {
     const force = retry !== lastSeasonRetryRef.current;
-    lastSeasonRetryRef.current = retry;
     const { alive, load, dispose } = weekRequests(queue, force);
+    queueMicrotask(() => {
+      if (alive()) lastSeasonRetryRef.current = retry;
+    });
     setState((prev) => ({
       ...prev,
       seasons: Object.fromEntries(
