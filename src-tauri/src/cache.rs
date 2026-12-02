@@ -33,6 +33,7 @@ impl Cache {
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "temp_store", "MEMORY")?;
         conn.pragma_update(None, "wal_autocheckpoint", 1000)?;
+        conn.pragma_update(None, "journal_size_limit", 1_048_576)?;
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS api_cache (
                  source TEXT NOT NULL,
@@ -48,7 +49,7 @@ impl Cache {
              CREATE TABLE IF NOT EXISTS sync_cursor (source TEXT PRIMARY KEY, covered_until INTEGER NOT NULL, updated_at INTEGER NOT NULL);
              CREATE TABLE IF NOT EXISTS catchup_summary (id INTEGER PRIMARY KEY CHECK (id = 1), payload TEXT NOT NULL, updated_at INTEGER NOT NULL);",
         )?;
-        let _ = conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
+        let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -300,7 +301,7 @@ impl Cache {
                 "DELETE FROM event_center WHERE occurred_at < ?1",
                 params![older_than_ms],
             );
-            let _ = conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
+            let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
         }
     }
 
@@ -368,11 +369,15 @@ mod tests {
             let autockpt: i64 = conn
                 .query_row("PRAGMA wal_autocheckpoint", [], |r| r.get(0))
                 .unwrap();
+            let journal_limit: i64 = conn
+                .query_row("PRAGMA journal_size_limit", [], |r| r.get(0))
+                .unwrap();
             assert_eq!(journal.to_ascii_lowercase(), "wal");
             assert_eq!(sync_mode, 1); // NORMAL
             assert_eq!(busy, 5000);
             assert_eq!(temp_store, 2); // MEMORY
             assert_eq!(autockpt, 1000);
+            assert_eq!(journal_limit, 1_048_576);
 
             let has_source_fetched_idx: bool = conn
                 .query_row(
@@ -443,6 +448,37 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM event_center", [], |r| r.get(0))
             .unwrap();
         assert_eq!(raw_count_after_prune, 0);
+    }
+
+    #[test]
+    fn wal_checkpoint_truncate_shrinks_wal_file_to_zero_bytes() {
+        let dir = temp_dir();
+        let wal_path = dir.join("cache.sqlite3-wal");
+        let cache = Cache::open(&dir).unwrap();
+        let big = serde_json::json!({ "blob": "x".repeat(8192) });
+        for i in 0..40 {
+            cache
+                .put("pitch", &format!("batch/{i}"), &big, 1_000 + i)
+                .unwrap();
+        }
+        let wal_before = std::fs::metadata(&wal_path).map(|m| m.len()).unwrap_or(0);
+        assert!(
+            wal_before > 0,
+            "expected batch writes to grow WAL before checkpoint, got {wal_before}"
+        );
+
+        cache.prune(0);
+        let wal_after = std::fs::metadata(&wal_path).map(|m| m.len()).unwrap_or(0);
+        assert_eq!(
+            wal_after, 0,
+            "wal_checkpoint(TRUNCATE) must shrink -wal file to 0 bytes"
+        );
+        assert_eq!(
+            cache.get("pitch", "batch/39").unwrap().payload["blob"],
+            big["blob"]
+        );
+        drop(cache);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

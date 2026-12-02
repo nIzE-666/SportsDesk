@@ -483,6 +483,7 @@ async fn history_team_matches(
 }
 
 pub fn run() {
+    bridge::ensure_rustls_provider();
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
@@ -501,7 +502,7 @@ pub fn run() {
             let cache = cache::Cache::open(&data_dir)
                 .map_err(|e| format!("Не удалось открыть кеш: {e}"))?;
             let state = Arc::new(AppStateInner {
-                client: bridge::http_client(),
+                client: bridge::http_client()?,
                 cache,
                 concurrency: bridge::Concurrency::new(),
             });

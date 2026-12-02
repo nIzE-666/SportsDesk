@@ -23,9 +23,7 @@ struct RawContract {
 struct Contract {
     team_aliases: HashMap<String, String>,
     statuses: HashMap<String, HashSet<String>>,
-    #[allow(dead_code)]
     club_form_words: HashSet<String>,
-    #[allow(dead_code)]
     club_aliases: HashMap<String, String>,
 }
 
@@ -126,7 +124,6 @@ fn strip_club_name(
 /// Normalizes a football club name using the shared `sportsContracts.json` rules
 /// (diacritics, numeric club tokens, legal form prefixes/suffixes, and explicit club aliases).
 /// Kept public in `sports` so Rust matchers can reuse the exact same key as TS `clubKey()`.
-#[allow(dead_code)]
 pub fn club_key(name: &str) -> String {
     let c = contract();
     let key = strip_club_name(name, &c.team_aliases, &c.club_form_words);

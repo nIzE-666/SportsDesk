@@ -19,7 +19,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::{AppHandle, Emitter, State};
-use tokio::time::sleep;
+use tokio::time::timeout;
 
 use crate::bridge::{fetch_with_cache, AppState, AppStateInner};
 use crate::cache::{iso_utc_ms, now_ms, Cache};
@@ -568,11 +568,12 @@ async fn run_pass(
 /// Точка входа из lib.rs.
 pub fn start(app: AppHandle, poller: Arc<Poller>, state: Arc<AppStateInner>) {
     tauri::async_runtime::spawn(async move {
-        sleep(STARTUP_DELAY).await;
+        let wake = poller.catchup_wake();
+        let _ = timeout(STARTUP_DELAY, wake.notified()).await;
         let mut backoff = Backoff::default();
         loop {
             run_pass(&app, &poller, &state, &mut backoff, now_ms()).await;
-            sleep(TICK).await;
+            let _ = timeout(TICK, wake.notified()).await;
         }
     });
 }

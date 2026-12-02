@@ -205,7 +205,7 @@ impl History {
         }
         tx.commit()
             .map_err(|_| "Не удалось завершить восстановление.")?;
-        let _ = conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
+        let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
         self.generation
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Ok(())
@@ -213,15 +213,16 @@ impl History {
     pub fn open(dir: &std::path::Path) -> Result<Self, Box<dyn std::error::Error>> {
         let path = dir.join("history.sqlite3");
         let mut conn = rusqlite::Connection::open(path)?;
+        conn.pragma_update(None, "busy_timeout", 5000)?;
         let schema: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if schema > HISTORY_SCHEMA_VERSION {
             return Err("История создана новой версией SportsDesk. Обновите приложение.".into());
         }
-        conn.pragma_update(None, "busy_timeout", 5000)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "temp_store", "MEMORY")?;
         conn.pragma_update(None, "wal_autocheckpoint", 1000)?;
+        conn.pragma_update(None, "journal_size_limit", 1_048_576)?;
         let tx = conn.transaction()?;
         tx.execute_batch(
             "CREATE TABLE IF NOT EXISTS history_matches (
@@ -241,8 +242,8 @@ impl History {
                  stored_at INTEGER NOT NULL,
                  PRIMARY KEY (league_id, season, id)
              );
-             CREATE INDEX IF NOT EXISTS idx_history_home ON history_matches (home_id);
-             CREATE INDEX IF NOT EXISTS idx_history_away ON history_matches (away_id);
+             DROP INDEX IF EXISTS idx_history_home;
+             DROP INDEX IF EXISTS idx_history_away;
              CREATE INDEX IF NOT EXISTS idx_history_date ON history_matches (date);
              CREATE INDEX IF NOT EXISTS idx_history_home_date ON history_matches (home_id, date DESC, id DESC);
              CREATE INDEX IF NOT EXISTS idx_history_away_date ON history_matches (away_id, date DESC, id DESC);
@@ -254,7 +255,7 @@ impl History {
             tx.pragma_update(None, "user_version", HISTORY_SCHEMA_VERSION)?;
         }
         tx.commit()?;
-        let _ = conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
+        let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
         Ok(Self {
             conn: std::sync::Mutex::new(conn),
             generation: std::sync::atomic::AtomicU64::new(0),
@@ -319,7 +320,7 @@ impl History {
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             + 1;
         if stored >= 50 || gen.is_multiple_of(20) {
-            let _ = conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
+            let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
         }
         Ok(stored)
     }
@@ -362,13 +363,23 @@ impl History {
             "SELECT id, league_id, season, home_id, home_name, away_id, away_name,
                     home_score, away_score, status, date, round
              FROM history_matches
-             WHERE (home_id = ?1 OR away_id = ?1) AND home_score >= 0 AND away_score >= 0
+             WHERE home_id = ?1 AND home_score >= 0 AND away_score >= 0
+             UNION ALL
+             SELECT id, league_id, season, home_id, home_name, away_id, away_name,
+                    home_score, away_score, status, date, round
+             FROM history_matches
+             WHERE away_id = ?1 AND home_id != ?1 AND home_score >= 0 AND away_score >= 0
              ORDER BY date DESC, id DESC"
         } else {
             "SELECT id, league_id, season, home_id, home_name, away_id, away_name,
                     home_score, away_score, status, date, round
              FROM history_matches
-             WHERE (home_id = ?1 OR away_id = ?1)
+             WHERE home_id = ?1
+             UNION ALL
+             SELECT id, league_id, season, home_id, home_name, away_id, away_name,
+                    home_score, away_score, status, date, round
+             FROM history_matches
+             WHERE away_id = ?1 AND home_id != ?1
              ORDER BY date DESC, id DESC"
         };
         let mut stmt = conn.prepare_cached(sql).map_err(|e| e.to_string())?;
@@ -618,11 +629,15 @@ mod tests {
             let autockpt: i64 = conn
                 .query_row("PRAGMA wal_autocheckpoint", [], |r| r.get(0))
                 .unwrap();
+            let journal_limit: i64 = conn
+                .query_row("PRAGMA journal_size_limit", [], |r| r.get(0))
+                .unwrap();
             assert_eq!(journal.to_ascii_lowercase(), "wal");
             assert_eq!(sync_mode, 1); // NORMAL
             assert_eq!(busy, 5000);
             assert_eq!(temp_store, 2); // MEMORY
             assert_eq!(autockpt, 1000);
+            assert_eq!(journal_limit, 1_048_576);
 
             for idx in [
                 "idx_history_home_date",
@@ -638,6 +653,55 @@ mod tests {
                     .unwrap();
                 assert!(exists, "missing index {idx}");
             }
+            for redundant in ["idx_history_home", "idx_history_away"] {
+                let exists: bool = conn
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND name=?1)",
+                        [redundant],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                assert!(!exists, "redundant index {redundant} should be absent");
+            }
+        }
+        // Opening a database that previously had legacy single-column indexes drops them cleanly.
+        {
+            static LEGACY_SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let dir = std::env::temp_dir().join(format!(
+                "sd-history-legacy-idx-{}-{}",
+                std::process::id(),
+                LEGACY_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            let opened = History::open(&dir).unwrap();
+            opened
+                .conn
+                .lock()
+                .unwrap()
+                .execute_batch(
+                    "CREATE INDEX idx_history_home ON history_matches (home_id);
+                     CREATE INDEX idx_history_away ON history_matches (away_id);",
+                )
+                .unwrap();
+            drop(opened);
+            let reopened = History::open(&dir).unwrap();
+            let conn = reopened.conn.lock().unwrap();
+            for redundant in ["idx_history_home", "idx_history_away"] {
+                let exists: bool = conn
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND name=?1)",
+                        [redundant],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                assert!(
+                    !exists,
+                    "reopen must drop legacy redundant index {redundant}"
+                );
+            }
+            drop(conn);
+            drop(reopened);
+            let _ = std::fs::remove_dir_all(dir);
         }
 
         let bulk: Vec<_> = (0..60)
@@ -665,5 +729,175 @@ mod tests {
             )
             .unwrap();
         assert_eq!(distinct_timestamps, 1);
+    }
+
+    fn query_plan(
+        conn: &rusqlite::Connection,
+        sql: &str,
+        params: &[&dyn rusqlite::ToSql],
+    ) -> Vec<String> {
+        let explain = format!("EXPLAIN QUERY PLAN {sql}");
+        let mut stmt = conn.prepare(&explain).unwrap();
+        stmt.query_map(params, |r| r.get::<_, String>(3))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+    }
+
+    #[test]
+    fn history_queries_use_composite_indexes_without_temp_btree_for_team_matches() {
+        let h = temp_history();
+        let bulk: Vec<_> = (0..60)
+            .map(|i| {
+                m(
+                    &format!("m-{i}"),
+                    if i % 2 == 0 { "T1" } else { "T2" },
+                    if i % 2 == 0 { "T2" } else { "T1" },
+                    i % 4,
+                    (i + 1) % 3,
+                    &format!("2026-01-{:02}", (i % 28) + 1),
+                )
+            })
+            .collect();
+        h.upsert_season(&batch("l_plan", "2026", bulk)).unwrap();
+        // Rare self-match must appear at most once in team_matches.
+        h.upsert_season(&batch(
+            "l_plan",
+            "2026",
+            vec![m("self-1", "T1", "T1", 1, 1, "2026-02-01")],
+        ))
+        .unwrap();
+        let t1_matches = h.team_matches("T1", true).unwrap();
+        assert_eq!(
+            t1_matches.iter().filter(|row| row.id == "self-1").count(),
+            1
+        );
+        assert_eq!(t1_matches[0].id, "self-1");
+
+        let conn = h.conn.lock().unwrap();
+        let team_finished = query_plan(
+            &conn,
+            "SELECT id, league_id, season, home_id, home_name, away_id, away_name,
+                    home_score, away_score, status, date, round
+             FROM history_matches
+             WHERE home_id = ?1 AND home_score >= 0 AND away_score >= 0
+             UNION ALL
+             SELECT id, league_id, season, home_id, home_name, away_id, away_name,
+                    home_score, away_score, status, date, round
+             FROM history_matches
+             WHERE away_id = ?1 AND home_id != ?1 AND home_score >= 0 AND away_score >= 0
+             ORDER BY date DESC, id DESC",
+            &[&"T1"],
+        );
+        let team_all = query_plan(
+            &conn,
+            "SELECT id, league_id, season, home_id, home_name, away_id, away_name,
+                    home_score, away_score, status, date, round
+             FROM history_matches
+             WHERE home_id = ?1
+             UNION ALL
+             SELECT id, league_id, season, home_id, home_name, away_id, away_name,
+                    home_score, away_score, status, date, round
+             FROM history_matches
+             WHERE away_id = ?1 AND home_id != ?1
+             ORDER BY date DESC, id DESC",
+            &[&"T1"],
+        );
+        let h2h = query_plan(
+            &conn,
+            "SELECT id, league_id, season, home_id, home_name, away_id, away_name,
+                    home_score, away_score, status, date, round
+             FROM history_matches
+             WHERE (home_id = ?1 AND away_id = ?2) OR (home_id = ?2 AND away_id = ?1)
+             ORDER BY date DESC, id DESC
+             LIMIT 200",
+            &[&"T1", &"T2"],
+        );
+        let seasons = query_plan(
+            &conn,
+            "SELECT league_id, MAX(league_name), season, COUNT(*) AS n
+             FROM history_matches
+             GROUP BY league_id, season
+             ORDER BY season DESC, league_name",
+            &[],
+        );
+        let season_rows = query_plan(
+            &conn,
+            "SELECT id, league_id, season, home_id, home_name, away_id, away_name,
+                    home_score, away_score, status, date, round
+             FROM history_matches
+             WHERE league_id = ?1 AND season = ?2
+             ORDER BY date ASC, id ASC",
+            &[&"l_plan", &"2026"],
+        );
+        for plan in [&team_finished, &team_all] {
+            let joined = plan.join(" | ");
+            assert!(joined.contains("MERGE (UNION ALL)"), "{joined}");
+            assert!(joined.contains("idx_history_home_date"), "{joined}");
+            assert!(joined.contains("idx_history_away_date"), "{joined}");
+            assert!(!joined.contains("TEMP B-TREE"), "{joined}");
+        }
+        let h2h_joined = h2h.join(" | ");
+        assert!(h2h_joined.contains("idx_history_h2h"), "{h2h_joined}");
+        let seasons_joined = seasons.join(" | ");
+        assert!(
+            seasons_joined.contains("sqlite_autoindex_history_matches_1"),
+            "{seasons_joined}"
+        );
+        let season_joined = season_rows.join(" | ");
+        assert!(
+            season_joined
+                .contains("SEARCH history_matches USING INDEX sqlite_autoindex_history_matches_1"),
+            "{season_joined}"
+        );
+    }
+
+    #[test]
+    fn batch_upsert_checkpoints_wal_with_truncate_to_zero_bytes() {
+        static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "sd-history-wal-test-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let wal_path = dir.join("history.sqlite3-wal");
+        let h = History::open(&dir).unwrap();
+
+        // Small write grows the WAL without triggering the batch checkpoint.
+        h.upsert_season(&batch(
+            "l_wal",
+            "2026",
+            vec![m("seed-1", "A", "B", 1, 0, "2026-01-01")],
+        ))
+        .unwrap();
+        let wal_before = std::fs::metadata(&wal_path).map(|m| m.len()).unwrap_or(0);
+        assert!(
+            wal_before > 0,
+            "expected write to populate -wal before TRUNCATE checkpoint"
+        );
+
+        // Batch write (>= 50 rows) runs PRAGMA wal_checkpoint(TRUNCATE) and shrinks -wal to 0 bytes.
+        let bulk: Vec<_> = (0..60)
+            .map(|i| {
+                m(
+                    &format!("wal-{i}"),
+                    "T1",
+                    "T2",
+                    i % 3,
+                    i % 2,
+                    &format!("2026-01-{:02}", (i % 28) + 1),
+                )
+            })
+            .collect();
+        h.upsert_season(&batch("l_wal", "2026", bulk)).unwrap();
+        let wal_after = std::fs::metadata(&wal_path).map(|m| m.len()).unwrap_or(0);
+        assert_eq!(
+            wal_after, 0,
+            "wal_checkpoint(TRUNCATE) must shrink history -wal to 0 bytes"
+        );
+        assert_eq!(h.season_matches("l_wal", "2026").unwrap().len(), 61);
+        drop(h);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

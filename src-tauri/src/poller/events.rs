@@ -203,6 +203,8 @@ pub(super) struct NotificationQueue {
     pub(super) sent: HashSet<String>,
     pub(super) score_sent: HashMap<String, ScoreReceipt>,
     pub(super) last_sequence: u64,
+    // Keys reserved for synchronous OS delivery outside the queue mutex.
+    pub(super) in_flight: HashSet<String>,
 }
 
 impl NotificationQueue {
@@ -243,6 +245,7 @@ impl NotificationQueue {
             sent: HashSet::new(),
             score_sent: HashMap::new(),
             last_sequence,
+            in_flight: HashSet::new(),
         }
     }
 
@@ -290,8 +293,118 @@ impl NotificationQueue {
         self.persist(cache);
     }
 
+    fn sort_pending(items: &mut [PendingNotification]) {
+        items.sort_by(|a, b| match (a.sequence, b.sequence) {
+            (Some(a_seq), Some(b_seq)) => a_seq
+                .cmp(&b_seq)
+                .then_with(|| a.created_at.cmp(&b.created_at))
+                .then_with(|| a.key.cmp(&b.key)),
+            (None, None) => a
+                .created_at
+                .cmp(&b.created_at)
+                .then_with(|| a.key.cmp(&b.key)),
+            (None, Some(_)) => std::cmp::Ordering::Less,
+            (Some(_), None) => std::cmp::Ordering::Greater,
+        });
+    }
+
+    fn is_discardable(
+        &self,
+        cache: &crate::cache::Cache,
+        item: &PendingNotification,
+        allowed: bool,
+    ) -> bool {
+        let store = DedupStore { cache };
+        !allowed
+            || item.created_at < now_ms() - DEDUP_TTL_MS
+            || self.sent.contains(&item.key)
+            || self.score_sent.contains_key(&item.key)
+            || store.seen(&item.key)
+            || item
+                .score_dedup
+                .as_ref()
+                .is_some_and(|score| !self.score_allows(cache, score, item.score_batch.as_deref()))
+    }
+
+    fn record_delivery(&mut self, cache: &crate::cache::Cache, item: &PendingNotification) {
+        let store = DedupStore { cache };
+        if item.key.starts_with("score|") {
+            if store.mark_score(&item.key, &ScoreReceipt::Score).is_err() {
+                self.score_sent
+                    .insert(item.key.clone(), ScoreReceipt::Score);
+                self.sent.insert(item.key.clone());
+            }
+        } else if store.mark(&item.key).is_err() {
+            self.sent.insert(item.key.clone());
+        }
+        if let Some(score_key) = &item.score_dedup {
+            let receipt = ScoreReceipt::Named {
+                batch: item.score_batch.clone(),
+            };
+            if store.mark_score(score_key, &receipt).is_err() {
+                self.score_sent.insert(score_key.clone(), receipt);
+            }
+        }
+        self.pending.remove(&item.key);
+        self.persist(cache);
+    }
+
+    /// Selects and reserves the next available item in enqueue order so the
+    /// caller can release the queue mutex before performing synchronous OS
+    /// notification delivery.
+    pub(super) fn take_next_for_delivery(
+        &mut self,
+        cache: &crate::cache::Cache,
+        available: impl Fn(&PendingNotification) -> bool,
+        mut allowed: impl FnMut(&PendingNotification) -> bool,
+    ) -> Option<PendingNotification> {
+        let mut items: Vec<_> = self
+            .pending
+            .values()
+            .filter(|item| available(item))
+            .cloned()
+            .collect();
+        Self::sort_pending(&mut items);
+        for item in items {
+            if self.in_flight.contains(&item.key) {
+                return None;
+            }
+            if self.is_discardable(cache, &item, allowed(&item)) {
+                self.pending.remove(&item.key);
+                self.persist(cache);
+                continue;
+            }
+            self.in_flight.insert(item.key.clone());
+            return Some(item);
+        }
+        None
+    }
+
+    /// Completes an out-of-lock delivery attempt reserved by `take_next_for_delivery`.
+    pub(super) fn finish_delivery(
+        &mut self,
+        cache: &crate::cache::Cache,
+        item: &PendingNotification,
+        sent_ok: bool,
+        discard: bool,
+    ) -> bool {
+        self.in_flight.remove(&item.key);
+        if discard {
+            if self.pending.remove(&item.key).is_some() {
+                self.persist(cache);
+            }
+            return false;
+        }
+        if !sent_ok {
+            return false;
+        }
+        self.record_delivery(cache, item);
+        true
+    }
+
     /// Process the actual queue in enqueue order. Legacy entries predate
     /// sequenced ones and use a deterministic timestamp/key fallback.
+    #[cfg(test)]
     pub(super) fn process(
         &mut self,
         cache: &crate::cache::Cache,
@@ -305,18 +418,7 @@ impl NotificationQueue {
             .filter(|item| available(item))
             .cloned()
             .collect();
-        items.sort_by(|a, b| match (a.sequence, b.sequence) {
-            (Some(a_seq), Some(b_seq)) => a_seq
-                .cmp(&b_seq)
-                .then_with(|| a.created_at.cmp(&b.created_at))
-                .then_with(|| a.key.cmp(&b.key)),
-            (None, None) => a
-                .created_at
-                .cmp(&b.created_at)
-                .then_with(|| a.key.cmp(&b.key)),
-            (None, Some(_)) => std::cmp::Ordering::Less,
-            (Some(_), None) => std::cmp::Ordering::Greater,
-        });
+        Self::sort_pending(&mut items);
         let mut delivered = Vec::new();
         for item in items {
             let permit = allowed(&item);
@@ -333,6 +435,7 @@ impl NotificationQueue {
 
     /// A denied, expired, or already delivered item is discarded. An OS
     /// failure keeps it queued, and only a successful send writes the dedup key.
+    #[cfg(test)]
     pub(super) fn attempt(
         &mut self,
         cache: &crate::cache::Cache,
@@ -340,21 +443,10 @@ impl NotificationQueue {
         allowed: bool,
         send: impl FnOnce() -> bool,
     ) -> bool {
-        let Some(item) = self.pending.get(key) else {
+        let Some(item) = self.pending.get(key).cloned() else {
             return false;
         };
-        let score_dedup = item.score_dedup.clone();
-        let score_batch = item.score_batch.clone();
-        let store = DedupStore { cache };
-        if !allowed
-            || item.created_at < now_ms() - DEDUP_TTL_MS
-            || self.sent.contains(key)
-            || self.score_sent.contains_key(key)
-            || store.seen(key)
-            || score_dedup
-                .as_ref()
-                .is_some_and(|score| !self.score_allows(cache, score, score_batch.as_deref()))
-        {
+        if self.is_discardable(cache, &item, allowed) {
             self.pending.remove(key);
             self.persist(cache);
             return false;
@@ -362,22 +454,7 @@ impl NotificationQueue {
         if !send() {
             return false;
         }
-        if key.starts_with("score|") {
-            if store.mark_score(key, &ScoreReceipt::Score).is_err() {
-                self.score_sent.insert(key.to_string(), ScoreReceipt::Score);
-                self.sent.insert(key.to_string());
-            }
-        } else if store.mark(key).is_err() {
-            self.sent.insert(key.to_string());
-        }
-        if let Some(score_key) = score_dedup {
-            let receipt = ScoreReceipt::Named { batch: score_batch };
-            if store.mark_score(&score_key, &receipt).is_err() {
-                self.score_sent.insert(score_key, receipt);
-            }
-        }
-        self.pending.remove(key);
-        self.persist(cache);
+        self.record_delivery(cache, &item);
         true
     }
 }

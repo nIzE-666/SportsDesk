@@ -282,11 +282,10 @@ pub(super) fn parse_livescore_goal_events(
     out
 }
 
-fn teams_match_overlay(pitch_name: &str, live_name: &str) -> bool {
-    let live_slice = [live_name.to_string()];
-    let pitch_slice = [pitch_name.to_string()];
-    crate::sports::favorite_name(pitch_name, &live_slice)
-        || crate::sports::favorite_name(live_name, &pitch_slice)
+pub(super) fn teams_match_overlay(pitch_name: &str, live_name: &str) -> bool {
+    let pitch_key = crate::sports::club_key(pitch_name);
+    let live_key = crate::sports::club_key(live_name);
+    !pitch_key.is_empty() && pitch_key == live_key
 }
 
 pub(super) fn match_in_live_window(m: &FlatMatch, now: i64) -> bool {

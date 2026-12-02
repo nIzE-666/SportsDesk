@@ -593,7 +593,7 @@ pub(crate) fn ensure_rustls_provider() {
     }
 }
 
-pub fn http_client() -> reqwest::Client {
+pub fn http_client() -> Result<reqwest::Client, String> {
     ensure_rustls_provider();
     reqwest::Client::builder()
         .timeout(REQUEST_TIMEOUT)
@@ -602,7 +602,7 @@ pub fn http_client() -> reqwest::Client {
         .redirect(reqwest::redirect::Policy::none())
         .user_agent(USER_AGENT)
         .build()
-        .expect("failed to build reqwest client")
+        .map_err(|e| format!("Не удалось инициализировать HTTP-клиент: {e}"))
 }
 
 async fn fetch_upstream(
@@ -928,7 +928,7 @@ mod runtime_tests {
 
     fn test_state() -> Arc<AppStateInner> {
         Arc::new(AppStateInner {
-            client: http_client(),
+            client: http_client().expect("test http client"),
             cache: Cache::open_in_memory(),
             concurrency: Concurrency::new(),
         })
@@ -1864,7 +1864,7 @@ mod acceptance_tests {
             .join("acceptance-cache");
         std::fs::create_dir_all(&dir).unwrap();
         let state = Arc::new(AppStateInner {
-            client: http_client(),
+            client: http_client().expect("test http client"),
             cache: Cache::open(&dir).unwrap(),
             concurrency: Concurrency::new(),
         });

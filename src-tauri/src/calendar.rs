@@ -204,7 +204,7 @@ mod tests {
             time: "2026-10-21 18:00:00".into(),
         }];
         let state = Arc::new(crate::bridge::AppStateInner {
-            client: crate::bridge::http_client(),
+            client: crate::bridge::http_client().unwrap(),
             cache: crate::cache::Cache::open_in_memory(),
             concurrency: crate::bridge::Concurrency::new(),
         });
@@ -219,7 +219,7 @@ mod tests {
     #[test]
     fn date_only_fixtures_are_all_day_and_invalid_dates_are_skipped() {
         let state = Arc::new(crate::bridge::AppStateInner {
-            client: crate::bridge::http_client(),
+            client: crate::bridge::http_client().unwrap(),
             cache: crate::cache::Cache::open_in_memory(),
             concurrency: crate::bridge::Concurrency::new(),
         });

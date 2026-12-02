@@ -58,12 +58,14 @@ use matching::{
     selected_fixture_start, DailyBatch,
 };
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct LiveSnapshot {
     live: bool,
     finished: bool,
     home_score: String,
     away_score: String,
+    status: Option<String>,
+    status_text: Option<String>,
 }
 
 pub struct Poller {
@@ -80,6 +82,10 @@ pub struct Poller {
     watch: std::sync::Mutex<Option<Watch>>,
     /// Monotonic watch generation counter: never resets across unwatch/re-watch.
     watch_gen: AtomicU64,
+    /// Wall-clock timestamp of the last observed poller tick for sleep/wake gap detection.
+    last_tick_ms: std::sync::Mutex<Option<i64>>,
+    /// Shared wake signal that triggers `catchup` immediately after a sleep/wake gap.
+    catchup_wake: Arc<tokio::sync::Notify>,
 }
 
 impl Poller {
@@ -97,6 +103,46 @@ impl Poller {
             score_tracker: Default::default(),
             watch: std::sync::Mutex::new(None),
             watch_gen: AtomicU64::new(0),
+            last_tick_ms: std::sync::Mutex::new(None),
+            catchup_wake: Arc::new(tokio::sync::Notify::new()),
+        }
+    }
+
+    pub fn catchup_wake(&self) -> Arc<tokio::sync::Notify> {
+        Arc::clone(&self.catchup_wake)
+    }
+
+    /// Detects a wall-clock sleep/wake gap (`>= catchup::GAP_MS`) since `last_tick_ms`.
+    /// Clears stale pre-sleep `snapshots` (forcing a silent re-baseline so live diffs
+    /// never emit stale alerts or insert `football|end|{id}` ahead of `catchup`),
+    /// updates `last_tick_ms`, marks the cached live feed stale, and wakes `catchup`.
+    pub(crate) fn check_wake_gap(&self, now: i64) -> bool {
+        let gap_detected = if let Ok(mut last) = self.last_tick_ms.lock() {
+            match *last {
+                Some(prev) if now.saturating_sub(prev) >= crate::catchup::GAP_MS => {
+                    *last = Some(now);
+                    true
+                }
+                _ => false,
+            }
+        } else {
+            false
+        };
+        if gap_detected {
+            if let Ok(mut snapshots) = self.snapshots.lock() {
+                snapshots.clear();
+            }
+            if let Ok(mut feed) = self.feed.lock() {
+                feed.stale = true;
+            }
+            self.catchup_wake.notify_one();
+        }
+        gap_detected
+    }
+
+    fn record_tick_time(&self, now: i64) {
+        if let Ok(mut last) = self.last_tick_ms.lock() {
+            *last = Some(now);
         }
     }
 
@@ -272,42 +318,77 @@ impl Poller {
         pending_allowed(item, &cfg, watch.as_ref(), now_ms())
     }
 
+    fn retry_notifications_with(
+        &self,
+        due_fixtures: Option<&HashMap<&str, i64>>,
+        mut send: impl FnMut(&PendingNotification) -> bool,
+    ) -> Vec<PendingNotification> {
+        if !self.config_initialized.load(Ordering::Relaxed) {
+            return Vec::new();
+        }
+        {
+            let Ok(mut queue) = self.notifications.lock() else {
+                return Vec::new();
+            };
+            let now = now_ms();
+            let pending = queue.pending.len();
+            queue.pending.retain(|_, item| {
+                !matches!(item.target, NotificationTarget::Fixture { start, .. } if start <= now)
+            });
+            if pending != queue.pending.len() {
+                queue.persist(&self.state.cache);
+            }
+        }
+        let mut delivered = Vec::new();
+        loop {
+            let next = {
+                let Ok(mut queue) = self.notifications.lock() else {
+                    break;
+                };
+                queue.take_next_for_delivery(
+                    &self.state.cache,
+                    |item| match &item.target {
+                        NotificationTarget::Fixture { match_id, start } => {
+                            due_fixtures.and_then(|due| due.get(match_id.as_str())) == Some(start)
+                        }
+                        _ => true,
+                    },
+                    |item| self.notification_allowed_now(item),
+                )
+            };
+            let Some(item) = next else {
+                break;
+            };
+            // `self.notifications` is released before invoking synchronous OS delivery.
+            let still_allowed = self.notification_allowed_now(&item);
+            let sent_ok = still_allowed && send(&item);
+            let completed = {
+                let Ok(mut queue) = self.notifications.lock() else {
+                    break;
+                };
+                queue.finish_delivery(&self.state.cache, &item, sent_ok, !still_allowed)
+            };
+            if completed {
+                delivered.push(item);
+            } else if still_allowed {
+                // Failed OS delivery stays at the head so later alerts keep enqueue order.
+                break;
+            }
+        }
+        delivered
+    }
+
     /// Score alerts retry independently of the source. A queued fixture reminder
     /// requires a fresh schedule confirming it is still due at the same time.
     fn retry_notifications(&self, app: &AppHandle, due_fixtures: Option<&HashMap<&str, i64>>) {
-        if !self.config_initialized.load(Ordering::Relaxed) {
-            return;
-        }
-        let Ok(mut queue) = self.notifications.lock() else {
-            return;
-        };
-        let now = now_ms();
-        let pending = queue.pending.len();
-        queue.pending.retain(|_, item| {
-            !matches!(item.target, NotificationTarget::Fixture { start, .. } if start <= now)
+        let delivered = self.retry_notifications_with(due_fixtures, |item| {
+            app.notification()
+                .builder()
+                .title(&item.title)
+                .body(&item.body)
+                .show()
+                .is_ok()
         });
-        if pending != queue.pending.len() {
-            queue.persist(&self.state.cache);
-        }
-        let delivered = queue.process(
-            &self.state.cache,
-            |item| match &item.target {
-                NotificationTarget::Fixture { match_id, start } => {
-                    due_fixtures.and_then(|due| due.get(match_id.as_str())) == Some(start)
-                }
-                _ => true,
-            },
-            |item| self.notification_allowed_now(item),
-            |item| {
-                app.notification()
-                    .builder()
-                    .title(&item.title)
-                    .body(&item.body)
-                    .show()
-                    .is_ok()
-            },
-        );
-        drop(queue);
         for item in delivered {
             if matches!(item.target, NotificationTarget::Favorite) {
                 let _ = app.emit(
@@ -415,7 +496,11 @@ impl Poller {
         if self.revision() != revision {
             return Ok(());
         }
+        self.check_wake_gap(now_ms());
         self.ingest(app, &matches, &batch.fetched_at, batch.failure.is_none());
+        if batch.fresh_days > 0 {
+            self.record_tick_time(now_ms());
+        }
         self.remind_selected_fixtures(app, &batch);
         // Retain the last displayed rows when any day is unavailable, but
         // never use those saved rows to detect new match events.
@@ -433,6 +518,7 @@ impl Poller {
             }
         }
         let mut all: Vec<_> = future.into_values().collect();
+        self.preserve_live_in_feed(&mut all);
         all.sort_by_key(|m| m.time.clone().unwrap_or_default());
         let feed = LiveFeed {
             matches: all,
@@ -523,15 +609,49 @@ impl Poller {
         self.retry_notifications(app, Some(&due));
     }
 
-    fn ingest(
+    /// Preserves the last known live/finished score and status in `LiveFeed` rows
+    /// across a transient LiveScore drop while PitchAPI still reports `scheduled`/`not_started`.
+    fn preserve_live_in_feed(&self, matches: &mut [FlatMatch]) {
+        let Ok(snapshots) = self.snapshots.lock() else {
+            return;
+        };
+        for m in matches {
+            let (_, _, scheduled) = canonical_status(m);
+            if !scheduled {
+                continue;
+            }
+            let Some(prev) = snapshots.get(&m.id) else {
+                continue;
+            };
+            if !prev.live && !prev.finished {
+                continue;
+            }
+            m.status = prev.status.clone().or_else(|| {
+                Some(if prev.finished {
+                    "finished".into()
+                } else {
+                    "inprogress".into()
+                })
+            });
+            m.status_text = prev.status_text.clone();
+            if let (Ok(home), Ok(away)) = (
+                prev.home_score.parse::<i64>(),
+                prev.away_score.parse::<i64>(),
+            ) {
+                m.home_score = Some(Value::from(home));
+                m.away_score = Some(Value::from(away));
+            }
+        }
+    }
+
+    fn diff_snapshots(
         &self,
-        app: &AppHandle,
         matches: &[FlatMatch],
         fetched_at: &HashMap<String, i64>,
         prune_missing: bool,
-    ) {
+        now: i64,
+    ) -> Vec<(String, String, String, String, Vec<String>)> {
         let cfg = self.config();
-        let now = now_ms();
         let mut events: Vec<(String, String, String, String, Vec<String>)> = Vec::new();
         if let Ok(mut snapshots) = self.snapshots.lock() {
             // Keep a missing row briefly: provider day-boundary gaps must not reset a live baseline.
@@ -544,6 +664,16 @@ impl Poller {
                 // Unknown status and partial scores must not replace a valid
                 // baseline and later manufacture start/score transitions.
                 if !live && !finished && !scheduled {
+                    continue;
+                }
+                // Keep the latest live/finished snapshot across a transient LiveScore
+                // drop while PitchAPI still reports scheduled/not_started; final PitchAPI
+                // scores always take precedence once published.
+                let preserve_live_across_gap = scheduled
+                    && snapshots
+                        .get(&key)
+                        .is_some_and(|prev| prev.live || prev.finished);
+                if preserve_live_across_gap {
                     continue;
                 }
                 let score_epoch = match (home.parse::<i64>(), away.parse::<i64>()) {
@@ -613,6 +743,8 @@ impl Poller {
                         finished,
                         home_score: snapshot_home,
                         away_score: snapshot_away,
+                        status: m.status.clone(),
+                        status_text: m.status_text.clone(),
                     },
                 );
                 if scheduled && !cfg.football_reminders.contains_key(&key) {
@@ -640,6 +772,18 @@ impl Poller {
                 snapshots.retain(|k, _| keys.contains(k));
             }
         }
+        events
+    }
+
+    fn ingest(
+        &self,
+        app: &AppHandle,
+        matches: &[FlatMatch],
+        fetched_at: &HashMap<String, i64>,
+        prune_missing: bool,
+    ) {
+        let now = now_ms();
+        let events = self.diff_snapshots(matches, fetched_at, prune_missing, now);
         let store = DedupStore {
             cache: &self.state.cache,
         };
@@ -727,6 +871,7 @@ pub fn start(app: AppHandle, poller: Arc<Poller>) {
         sleep(Duration::from_secs(8)).await;
         let mut pause = BASE_TICK;
         loop {
+            poller.check_wake_gap(now_ms());
             let revision = poller.revision.load(Ordering::Relaxed);
             match poller.tick(&app).await {
                 Ok(()) => {
@@ -755,12 +900,15 @@ pub fn start(app: AppHandle, poller: Arc<Poller>) {
                     );
                 }
             }
-            // Configuration/key changes wake the loop within two seconds.
+            // Configuration/key changes and OS sleep/wake gaps wake the loop within two seconds.
             let until = tokio::time::Instant::now() + pause;
             while tokio::time::Instant::now() < until
                 && poller.revision.load(Ordering::Relaxed) == revision
             {
                 sleep(Duration::from_secs(2)).await;
+                if poller.check_wake_gap(now_ms()) {
+                    break;
+                }
             }
         }
     });

@@ -144,6 +144,8 @@ fn snapshot_diff_emits_start_score_and_finish() {
         finished: false,
         home_score: "0".into(),
         away_score: "0".into(),
+        status: Some("inprogress".into()),
+        status_text: None,
     };
     let (nlive, nfinished, _) = canonical_status(&next);
     // Live -> finished while the score moved from 0:0 to 2:1.
@@ -400,7 +402,7 @@ fn denied_delivery_discards_pending_item_without_sending() {
 #[test]
 fn settings_and_key_changes_keep_only_still_eligible_pending_notifications() {
     let poller = Poller::new(Arc::new(AppStateInner {
-        client: crate::bridge::http_client(),
+        client: crate::bridge::http_client().unwrap(),
         cache: crate::cache::Cache::open_in_memory(),
         concurrency: crate::bridge::Concurrency::new(),
     }));
@@ -871,7 +873,7 @@ fn score_epoch_survives_restart_and_old_source_cannot_undo_a_correction() {
 #[test]
 fn complete_score_correction_cancels_only_removed_watch_goals() {
     let poller = Poller::new(Arc::new(AppStateInner {
-        client: crate::bridge::http_client(),
+        client: crate::bridge::http_client().unwrap(),
         cache: crate::cache::Cache::open_in_memory(),
         concurrency: crate::bridge::Concurrency::new(),
     }));
@@ -928,7 +930,7 @@ fn distinct_added_time_goals_have_distinct_keys() {
 #[test]
 fn generation_survives_unwatch_rewatch() {
     let poller = Poller::new(Arc::new(AppStateInner {
-        client: crate::bridge::http_client(),
+        client: crate::bridge::http_client().unwrap(),
         cache: crate::cache::Cache::open_in_memory(),
         concurrency: crate::bridge::Concurrency::new(),
     }));
@@ -1278,4 +1280,437 @@ fn live_feed_fetched_at_never_fabricates_now_when_stale() {
         resolve_feed_fetched_at(1, None, Some("2026-10-27T09:00:00Z")),
         Some("2026-10-27T09:00:00Z".into())
     );
+}
+
+#[test]
+fn livescore_overlay_matches_contract_club_keys_for_aliases_and_forms() {
+    let pairs = [
+        ("AFC Bournemouth", "Bournemouth"),
+        ("Bayern München", "FC Bayern Munich"),
+        ("Inter", "Inter Milan"),
+        ("Bayer 04 Leverkusen", "Bayer Leverkusen"),
+        ("LOSC Lille", "Lille"),
+        ("1. FSV Mainz 05", "Mainz 05"),
+        ("VfB Stuttgart", "Stuttgart"),
+    ];
+    for (pitch, live) in pairs {
+        assert!(
+            teams_match_overlay(pitch, live),
+            "expected overlay match: {pitch} == {live}"
+        );
+        assert!(
+            teams_match_overlay(live, pitch),
+            "expected symmetric overlay match: {live} == {pitch}"
+        );
+    }
+    assert!(!teams_match_overlay("", ""));
+    assert!(!teams_match_overlay("...", "---"));
+    assert!(!teams_match_overlay("Inter", "Inter Miami"));
+
+    // End-to-end overlay match where a favourite team plays a club with different form/alias.
+    let now = parse_time_ms("2026-10-27T19:15:00Z").unwrap();
+    let payload = serde_json::json!({
+        "Stages": [
+            {
+                "CompD": "England",
+                "CompN": "Premier League",
+                "Events": [{
+                    "Eid": "3001",
+                    "Esd": 20261027180000_i64,
+                    "Eps": "33'",
+                    "T1": [{ "Nm": "Arsenal" }],
+                    "T2": [{ "Nm": "Bournemouth" }],
+                    "Tr1": "1",
+                    "Tr2": "0"
+                }]
+            },
+            {
+                "CompD": "Germany",
+                "CompN": "Bundesliga",
+                "Events": [
+                    {
+                        "Eid": "3002",
+                        "Esd": 20261027180000_i64,
+                        "Eps": "51'",
+                        "T1": [{ "Nm": "FC Bayern Munich" }],
+                        "T2": [{ "Nm": "Bayer Leverkusen" }],
+                        "Tr1": "2",
+                        "Tr2": "1"
+                    },
+                    {
+                        "Eid": "3003",
+                        "Esd": 20261027180000_i64,
+                        "Eps": "70'",
+                        "T1": [{ "Nm": "Mainz 05" }],
+                        "T2": [{ "Nm": "Stuttgart" }],
+                        "Tr1": "0",
+                        "Tr2": "2"
+                    }
+                ]
+            },
+            {
+                "CompD": "Italy",
+                "CompN": "Serie A",
+                "Events": [{
+                    "Eid": "3004",
+                    "Esd": 20261027180000_i64,
+                    "Eps": "HT",
+                    "T1": [{ "Nm": "Inter Milan" }],
+                    "T2": [{ "Nm": "AC Milan" }],
+                    "Tr1": "1",
+                    "Tr2": "1"
+                }]
+            },
+            {
+                "CompD": "France",
+                "CompN": "Ligue 1",
+                "Events": [{
+                    "Eid": "3005",
+                    "Esd": 20261027180000_i64,
+                    "Eps": "88'",
+                    "T1": [{ "Nm": "Lille" }],
+                    "T2": [{ "Nm": "PSG" }],
+                    "Tr1": "2",
+                    "Tr2": "2"
+                }]
+            }
+        ]
+    });
+    let rows = parse_livescore_live_snapshot(&payload);
+    let mut matches = vec![
+        FlatMatch {
+            id: "m_pl".into(),
+            home: Some("Arsenal".into()),
+            away: Some("AFC Bournemouth".into()),
+            status: Some("not_started".into()),
+            time: Some("2026-10-27T18:00:00Z".into()),
+            league_id: Some("l_4WFCIZ".into()),
+            ..FlatMatch::default()
+        },
+        FlatMatch {
+            id: "m_bl1".into(),
+            home: Some("Bayern München".into()),
+            away: Some("Bayer 04 Leverkusen".into()),
+            status: Some("not_started".into()),
+            time: Some("2026-10-27T18:00:00Z".into()),
+            league_id: Some("l_1Isor4".into()),
+            ..FlatMatch::default()
+        },
+        FlatMatch {
+            id: "m_bl2".into(),
+            home: Some("1. FSV Mainz 05".into()),
+            away: Some("VfB Stuttgart".into()),
+            status: Some("not_started".into()),
+            time: Some("2026-10-27T18:00:00Z".into()),
+            league_id: Some("l_1Isor4".into()),
+            ..FlatMatch::default()
+        },
+        FlatMatch {
+            id: "m_sa".into(),
+            home: Some("Inter".into()),
+            away: Some("Milan".into()),
+            status: Some("not_started".into()),
+            time: Some("2026-10-27T18:00:00Z".into()),
+            league_id: Some("l_0ALvwF".into()),
+            ..FlatMatch::default()
+        },
+        FlatMatch {
+            id: "m_l1".into(),
+            home: Some("LOSC Lille".into()),
+            away: Some("PSG".into()),
+            status: Some("not_started".into()),
+            time: Some("2026-10-27T18:00:00Z".into()),
+            league_id: Some("l_3FJFUl".into()),
+            ..FlatMatch::default()
+        },
+    ];
+    let mut fetched_at = HashMap::new();
+    let updated = overlay_livescore_rows(&mut matches, &rows, &mut fetched_at, 999_000, now);
+    assert_eq!(updated, 5);
+    assert_eq!(matches[0].home_score, Some(Value::from(1)));
+    assert_eq!(matches[1].home_score, Some(Value::from(2)));
+    assert_eq!(matches[2].away_score, Some(Value::from(2)));
+    assert_eq!(matches[3].status_text.as_deref(), Some("HT"));
+    assert_eq!(matches[4].status_text.as_deref(), Some("88'"));
+
+    // Strict favorite_ids matching still excludes youth/women's squads.
+    let cfg = PollConfig {
+        favorites: vec!["Arsenal".into()],
+        ..Default::default()
+    };
+    assert!(favorite_ids(
+        &FlatMatch {
+            home: Some("Arsenal W".into()),
+            ..Default::default()
+        },
+        &cfg
+    )
+    .is_empty());
+}
+
+fn test_poller() -> Poller {
+    let poller = Poller::new(Arc::new(AppStateInner {
+        client: crate::bridge::http_client().unwrap(),
+        cache: crate::cache::Cache::open_in_memory(),
+        concurrency: crate::bridge::Concurrency::new(),
+    }));
+    poller.set_config(PollConfig {
+        enabled: true,
+        favorite_teams: vec![FavoriteTeam {
+            id: "home".into(),
+            name: "Arsenal".into(),
+            league_id: Some("l_4WFCIZ".into()),
+        }],
+        ..Default::default()
+    });
+    poller
+}
+
+#[test]
+fn wake_gap_clears_snapshots_wakes_catchup_and_suppresses_stale_live_and_end_events() {
+    let poller = test_poller();
+    let t0 = parse_time_ms("2026-10-27T18:30:00Z").unwrap();
+
+    // Establish pre-sleep live snapshot (1:0 in progress).
+    let pre_sleep = FlatMatch {
+        id: "m_sleep".into(),
+        home_id: "home".into(),
+        away_id: "away".into(),
+        home: Some("Arsenal".into()),
+        away: Some("Chelsea".into()),
+        home_score: Some(Value::from(1)),
+        away_score: Some(Value::from(0)),
+        status: Some("inprogress".into()),
+        status_text: Some("40'".into()),
+        time: Some("2026-10-27T17:50:00Z".into()),
+        ..Default::default()
+    };
+    let fetched_before = HashMap::from([("m_sleep".into(), t0)]);
+    let initial_events = poller.diff_snapshots(&[pre_sleep], &fetched_before, true, t0);
+    assert!(initial_events.is_empty());
+    poller.record_tick_time(t0);
+    if let Ok(mut feed) = poller.feed.lock() {
+        feed.stale = false;
+        feed.fetched_at = Some(crate::cache::iso_utc_ms(t0));
+    }
+    assert_eq!(poller.snapshots.lock().unwrap().len(), 1);
+
+    // Short tick interval and backward clock jump must not trigger a wake-gap.
+    assert!(!poller.check_wake_gap(t0 + crate::catchup::GAP_MS - 1));
+    assert!(!poller.check_wake_gap(t0 - 60_000));
+    assert_eq!(poller.snapshots.lock().unwrap().len(), 1);
+
+    // Long OS sleep (>= GAP_MS): detects wake-gap, clears snapshots, marks feed stale,
+    // updates last_tick_ms, and notifies catchup immediately.
+    let wake = poller.catchup_wake();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let wake_notified = rt.block_on(async {
+        tokio::time::pause();
+        let waiter = tokio::spawn({
+            let wake = Arc::clone(&wake);
+            async move {
+                tokio::time::timeout(Duration::from_secs(60), wake.notified())
+                    .await
+                    .is_ok()
+            }
+        });
+        tokio::task::yield_now().await;
+        let t_wake = t0 + crate::catchup::GAP_MS + 60_000;
+        assert!(poller.check_wake_gap(t_wake));
+        assert!(poller.snapshots.lock().unwrap().is_empty());
+        assert!(poller.live_feed().stale);
+        assert_eq!(*poller.last_tick_ms.lock().unwrap(), Some(t_wake));
+        waiter.await.unwrap()
+    });
+    assert!(wake_notified, "catchup must wake immediately on wake-gap");
+
+    // First post-wake tick sees the match finished 2:1 -> silent re-baseline (no stale
+    // score/end notifications and no football|end|{id} event stolen from catchup).
+    let t_wake = t0 + crate::catchup::GAP_MS + 60_000;
+    let post_sleep_finished = FlatMatch {
+        id: "m_sleep".into(),
+        home_id: "home".into(),
+        away_id: "away".into(),
+        home: Some("Arsenal".into()),
+        away: Some("Chelsea".into()),
+        home_score: Some(Value::from(2)),
+        away_score: Some(Value::from(1)),
+        status: Some("finished".into()),
+        status_text: Some("FT".into()),
+        time: Some("2026-10-27T17:50:00Z".into()),
+        ..Default::default()
+    };
+    let post_sleep_live = FlatMatch {
+        id: "m_still_live".into(),
+        home_id: "home".into(),
+        away_id: "other".into(),
+        home: Some("Arsenal".into()),
+        away: Some("Fulham".into()),
+        home_score: Some(Value::from(1)),
+        away_score: Some(Value::from(0)),
+        status: Some("inprogress".into()),
+        status_text: Some("62'".into()),
+        time: Some("2026-10-27T18:00:00Z".into()),
+        ..Default::default()
+    };
+    let fetched_after =
+        HashMap::from([("m_sleep".into(), t_wake), ("m_still_live".into(), t_wake)]);
+    let rebaseline_events = poller.diff_snapshots(
+        &[post_sleep_finished, post_sleep_live],
+        &fetched_after,
+        true,
+        t_wake,
+    );
+    assert!(
+        rebaseline_events.is_empty(),
+        "post-wake re-baseline must not emit stale live/end events: {rebaseline_events:?}"
+    );
+    assert_eq!(poller.snapshots.lock().unwrap().len(), 2);
+
+    // Subsequent normal live tick resumes diffs cleanly for matches still playing.
+    let next_goal = FlatMatch {
+        id: "m_still_live".into(),
+        home_id: "home".into(),
+        away_id: "other".into(),
+        home: Some("Arsenal".into()),
+        away: Some("Fulham".into()),
+        home_score: Some(Value::from(2)),
+        away_score: Some(Value::from(0)),
+        status: Some("inprogress".into()),
+        status_text: Some("65'".into()),
+        time: Some("2026-10-27T18:00:00Z".into()),
+        ..Default::default()
+    };
+    let fetched_next = HashMap::from([("m_still_live".into(), t_wake + 20_000)]);
+    let resumed_events = poller.diff_snapshots(&[next_goal], &fetched_next, true, t_wake + 20_000);
+    assert_eq!(resumed_events.len(), 1);
+    assert_eq!(resumed_events[0].0, "goal");
+}
+
+#[test]
+fn transient_livescore_drop_preserves_live_snapshot_and_feed_until_pitch_finishes() {
+    let poller = test_poller();
+    let t0 = parse_time_ms("2026-10-27T18:30:00Z").unwrap();
+    let live_1_0 = FlatMatch {
+        id: "m_gap".into(),
+        home_id: "home".into(),
+        away_id: "away".into(),
+        home: Some("Arsenal".into()),
+        away: Some("Chelsea".into()),
+        home_score: Some(Value::from(1)),
+        away_score: Some(Value::from(0)),
+        status: Some("inprogress".into()),
+        status_text: Some("52'".into()),
+        time: Some("2026-10-27T17:30:00Z".into()),
+        ..Default::default()
+    };
+    let fetched = HashMap::from([("m_gap".into(), t0)]);
+    assert!(poller
+        .diff_snapshots(&[live_1_0], &fetched, true, t0)
+        .is_empty());
+
+    // LiveScore drops transiently: PitchAPI still reports not_started with null scores.
+    let pitch_not_started = FlatMatch {
+        id: "m_gap".into(),
+        home_id: "home".into(),
+        away_id: "away".into(),
+        home: Some("Arsenal".into()),
+        away: Some("Chelsea".into()),
+        home_score: None,
+        away_score: None,
+        status: Some("not_started".into()),
+        status_text: None,
+        time: Some("2026-10-27T17:30:00Z".into()),
+        ..Default::default()
+    };
+    let fetched_gap = HashMap::from([("m_gap".into(), t0 + 20_000)]);
+    let gap_events = poller.diff_snapshots(
+        std::slice::from_ref(&pitch_not_started),
+        &fetched_gap,
+        true,
+        t0 + 20_000,
+    );
+    assert!(gap_events.is_empty());
+    {
+        let snaps = poller.snapshots.lock().unwrap();
+        let snap = &snaps["m_gap"];
+        assert!(snap.live && !snap.finished);
+        assert_eq!(snap.home_score, "1");
+        assert_eq!(snap.away_score, "0");
+        assert_eq!(snap.status_text.as_deref(), Some("52'"));
+    }
+
+    // LiveFeed must preserve the live score/status instead of flashing back to not_started/null.
+    let mut feed_rows = vec![pitch_not_started.clone()];
+    poller.preserve_live_in_feed(&mut feed_rows);
+    assert_eq!(feed_rows[0].status.as_deref(), Some("inprogress"));
+    assert_eq!(feed_rows[0].status_text.as_deref(), Some("52'"));
+    assert_eq!(feed_rows[0].home_score, Some(Value::from(1)));
+    assert_eq!(feed_rows[0].away_score, Some(Value::from(0)));
+
+    // LiveScore recovers with the same score -> no duplicate "match started" or goal alert.
+    let recovered_same = FlatMatch {
+        status: Some("inprogress".into()),
+        status_text: Some("55'".into()),
+        home_score: Some(Value::from(1)),
+        away_score: Some(Value::from(0)),
+        ..pitch_not_started.clone()
+    };
+    let fetched_rec = HashMap::from([("m_gap".into(), t0 + 40_000)]);
+    assert!(poller
+        .diff_snapshots(&[recovered_same], &fetched_rec, true, t0 + 40_000)
+        .is_empty());
+
+    // Final PitchAPI score always takes precedence over preserved live state.
+    let pitch_finished = FlatMatch {
+        status: Some("finished".into()),
+        status_text: None,
+        home_score: Some(Value::from(2)),
+        away_score: Some(Value::from(0)),
+        ..pitch_not_started
+    };
+    let fetched_end = HashMap::from([("m_gap".into(), t0 + 60_000)]);
+    let end_events = poller.diff_snapshots(
+        std::slice::from_ref(&pitch_finished),
+        &fetched_end,
+        true,
+        t0 + 60_000,
+    );
+    let kinds: Vec<&str> = end_events.iter().map(|e| e.0.as_str()).collect();
+    assert_eq!(kinds, vec!["goal", "end"]);
+    let mut finished_feed = vec![pitch_finished];
+    poller.preserve_live_in_feed(&mut finished_feed);
+    assert_eq!(finished_feed[0].status.as_deref(), Some("finished"));
+    assert_eq!(finished_feed[0].home_score, Some(Value::from(2)));
+}
+
+#[test]
+fn retry_notifications_releases_mutex_before_os_delivery() {
+    let poller = test_poller();
+    poller.queue_notification(pending("score|m1|1|0"));
+    poller.queue_notification(pending("score|m1|2|0"));
+
+    let mut lock_free_during_send = Vec::new();
+    let delivered = poller.retry_notifications_with(None, |item| {
+        let can_lock = poller.notifications.try_lock().is_ok();
+        lock_free_during_send.push((item.key.clone(), can_lock));
+        // While item 1 is in flight, a concurrent retry sees it reserved and skips duplicate send.
+        if item.key == "score|m1|1|0" {
+            let concurrent = poller.retry_notifications_with(None, |_| {
+                panic!("in-flight item must not be sent twice")
+            });
+            assert!(concurrent.is_empty());
+        }
+        true
+    });
+    assert_eq!(delivered.len(), 2);
+    assert_eq!(
+        lock_free_during_send,
+        vec![("score|m1|1|0".into(), true), ("score|m1|2|0".into(), true),]
+    );
+    assert!(poller.notifications.lock().unwrap().pending.is_empty());
+    assert!(poller.notifications.lock().unwrap().in_flight.is_empty());
 }

@@ -237,6 +237,8 @@ impl History {
     }
     pub fn offline_put(&self, package: &OfflineSeason) -> Result<Summary, String> {
         package.validate()?;
+        let stored_at = crate::cache::now_ms();
+        let payload = serde_json::to_string(package).map_err(|_| "Пакет не читается.")?;
         let mut conn = self.conn.lock().map_err(|_| "История недоступна.")?;
         let tx = conn
             .transaction()
@@ -251,12 +253,52 @@ impl History {
         if count >= MAX_PACKAGES {
             return Err("Лимит 60 офлайн-сезонов. Открепите и удалите ненужный пакет.".into());
         }
-        tx.execute("INSERT INTO offline_seasons (league_id,season,payload) VALUES (?1,?2,?3) ON CONFLICT(league_id,season) DO UPDATE SET payload=excluded.payload", rusqlite::params![package.league_id,package.season,serde_json::to_string(package).map_err(|_| "Пакет не читается.")?]).map_err(|_| "Не удалось сохранить пакет.")?;
+        tx.execute(
+            "INSERT INTO offline_seasons (league_id,season,payload) VALUES (?1,?2,?3) ON CONFLICT(league_id,season) DO UPDATE SET payload=excluded.payload",
+            rusqlite::params![package.league_id, package.season, payload],
+        )
+        .map_err(|_| "Не удалось сохранить пакет.")?;
         // Update analytics history in the same transaction. Existing extra history is retained.
-        for m in &package.matches {
-            tx.execute("INSERT INTO history_matches VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14) ON CONFLICT(league_id,season,id) DO UPDATE SET league_name=excluded.league_name,home_id=excluded.home_id,home_name=excluded.home_name,away_id=excluded.away_id,away_name=excluded.away_name,home_score=excluded.home_score,away_score=excluded.away_score,status=excluded.status,date=excluded.date,round=excluded.round,stored_at=excluded.stored_at",rusqlite::params![m.id,package.league_id,package.league_name,package.season,m.home_id,m.home_name,m.away_id,m.away_name,m.home_score.unwrap_or(-1),m.away_score.unwrap_or(-1),m.status,m.date,m.round,crate::cache::now_ms()]).map_err(|_| "Не удалось сохранить историю пакета.")?;
+        {
+            let mut stmt = tx
+                .prepare_cached(
+                    "INSERT INTO history_matches VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)
+                     ON CONFLICT(league_id,season,id) DO UPDATE SET
+                         league_name=excluded.league_name,
+                         home_id=excluded.home_id,
+                         home_name=excluded.home_name,
+                         away_id=excluded.away_id,
+                         away_name=excluded.away_name,
+                         home_score=excluded.home_score,
+                         away_score=excluded.away_score,
+                         status=excluded.status,
+                         date=excluded.date,
+                         round=excluded.round,
+                         stored_at=excluded.stored_at",
+                )
+                .map_err(|_| "Не удалось сохранить историю пакета.")?;
+            for m in &package.matches {
+                stmt.execute(rusqlite::params![
+                    m.id,
+                    package.league_id,
+                    package.league_name,
+                    package.season,
+                    m.home_id,
+                    m.home_name,
+                    m.away_id,
+                    m.away_name,
+                    m.home_score.unwrap_or(-1),
+                    m.away_score.unwrap_or(-1),
+                    m.status,
+                    m.date,
+                    m.round,
+                    stored_at
+                ])
+                .map_err(|_| "Не удалось сохранить историю пакета.")?;
+            }
         }
         tx.commit().map_err(|_| "Не удалось сохранить пакет.")?;
+        let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
         self.generation.fetch_add(1, Ordering::Relaxed);
         Ok(package.summary())
     }
@@ -515,5 +557,43 @@ mod tests {
         assert_eq!(p.summary().coverage.state, "partial");
         p.league_id = "l_0eg6C9".into();
         assert_eq!(p.summary().coverage.state, "unverified");
+    }
+
+    #[test]
+    fn offline_put_shares_timestamp_and_truncates_wal_to_zero() {
+        let dir = temp_dir();
+        let wal_path = dir.join("history.sqlite3-wal");
+        let h = History::open(&dir).unwrap();
+        let mut p = package();
+        let template = p.matches[0].clone();
+        p.matches = (0..50)
+            .map(|i| {
+                let mut m = template.clone();
+                m.id = format!("off-{i}");
+                m.home_id = format!("h{}", i % 10);
+                m.away_id = format!("a{}", i % 10);
+                m
+            })
+            .collect();
+        h.offline_put(&p).unwrap();
+
+        let wal_size = std::fs::metadata(&wal_path).map(|m| m.len()).unwrap_or(0);
+        assert_eq!(
+            wal_size, 0,
+            "offline_put must truncate history -wal to 0 bytes"
+        );
+        let distinct_timestamps: i64 = h
+            .conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(DISTINCT stored_at) FROM history_matches WHERE league_id = ?1 AND season = ?2",
+                [&p.league_id, &p.season],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(distinct_timestamps, 1);
+        drop(h);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
