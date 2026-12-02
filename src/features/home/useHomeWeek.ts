@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import '../../kit/showcaseFonts';
 import { api } from '../../lib/bridge';
 import { isCompetitionVisibleWith, useModules } from '../../lib/modules';
@@ -94,7 +94,7 @@ function calendarDay(now: number, timeZone: string): string {
   return localDayKey(now, timeZone);
 }
 
-function weekRequests(queue: ReturnType<typeof createTaskQueue>) {
+function weekRequests(queue: ReturnType<typeof createTaskQueue>, force = false) {
   let active = true;
   const releases: Array<() => void> = [];
   return {
@@ -103,7 +103,7 @@ function weekRequests(queue: ReturnType<typeof createTaskQueue>) {
       queue.run(async () => {
         if (!active) return null;
         releases.push(retainResource('pitch', path));
-        return api('pitch', path);
+        return force ? api('pitch', path, { force: true }) : api('pitch', path);
       }),
     dispose: () => {
       active = false;
@@ -135,6 +135,8 @@ export function useHomeWeek(now: number, weekStart?: string, enabled = true): Ho
   const windowKey = `${window.startMs}:${window.endMs}:${window.days[0] ?? ''}:${followedKey}`;
   const [state, setState] = useState<WeekState>(emptyState);
   const [retry, setRetry] = useState(0);
+  const lastDayRetryRef = useRef(0);
+  const lastSeasonRetryRef = useRef(0);
   const [queue] = useState(() => createTaskQueue(EVENTS_CONCURRENCY));
   const reload = useCallback(() => setRetry((value) => value + 1), []);
 
@@ -144,7 +146,9 @@ export function useHomeWeek(now: number, weekStart?: string, enabled = true): Ho
   // requested through the same pool as details, so the app never exceeds four
   // requests at once.
   useEffect(() => {
-    const { alive, load, dispose } = weekRequests(queue);
+    const force = retry !== lastDayRetryRef.current;
+    lastDayRetryRef.current = retry;
+    const { alive, load, dispose } = weekRequests(queue, force);
     const followed = new Set(followedIds);
     const matchesById = new Map<string, WeekMatch>();
 
@@ -287,7 +291,9 @@ export function useHomeWeek(now: number, weekStart?: string, enabled = true): Ho
 
   // Keep prior seasons visible during refresh and account for their own freshness.
   useEffect(() => {
-    const { alive, load, dispose } = weekRequests(queue);
+    const force = retry !== lastSeasonRetryRef.current;
+    lastSeasonRetryRef.current = retry;
+    const { alive, load, dispose } = weekRequests(queue, force);
     setState((prev) => ({
       ...prev,
       seasons: Object.fromEntries(

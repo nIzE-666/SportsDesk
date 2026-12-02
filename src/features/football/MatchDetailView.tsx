@@ -168,7 +168,7 @@ export function MatchDetailView({
   );
 
   const loadOptional = useCallback(
-    async (key: OptionalKey, automatic = false) => {
+    async (key: OptionalKey, automatic = false, force = false) => {
       const requestId = reqRef.current;
       const map: Record<OptionalKey, string> = {
         players: `matches/${matchId}/players`,
@@ -178,7 +178,9 @@ export function MatchDetailView({
       };
       setOptionalLoading((prev) => ({ ...prev, [key]: true }));
       try {
-        const reply = await api('pitch', map[key], { automatic });
+        const reply = force
+          ? await api('pitch', map[key], { automatic, force: true })
+          : await api('pitch', map[key], { automatic });
         if (!mounted.current || requestId !== reqRef.current) return;
         setSources((prev) => ({
           ...prev,
@@ -389,16 +391,18 @@ export function MatchDetailView({
     const automatic = !manualChanged;
     const currentTab = tabRef.current;
     void refreshLiveCenter(automatic);
-    void loadOptional('events', automatic).catch(() => undefined);
-    if (!automatic || currentTab === 'stats') void loadOptional('stats', automatic);
+    void loadOptional('events', automatic, manualChanged).catch(() => undefined);
+    if (!automatic || currentTab === 'stats') void loadOptional('stats', automatic, manualChanged);
     if (!automatic || currentTab === 'lineups') {
-      void loadOptional('lineups', automatic);
-      void loadOptional('players', automatic);
+      void loadOptional('lineups', automatic, manualChanged);
+      void loadOptional('players', automatic, manualChanged);
     }
     setRefreshingDetail(true);
     void (async () => {
       try {
-        const reply = await api('pitch', `matches/${matchId}`, { automatic });
+        const reply = manualChanged
+          ? await api('pitch', `matches/${matchId}`, { automatic, force: true })
+          : await api('pitch', `matches/${matchId}`, { automatic });
         const detail = (reply.payload?.data ?? reply.payload) as MatchDetail | null;
         if (detail && detail.home_team && detail.away_team) {
           if (!active || !mounted.current || requestId !== reqRef.current) return;

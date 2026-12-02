@@ -168,6 +168,7 @@ it('retains the last successful response on failure and allows a manual retry', 
   await click('Обновить разбор');
   expect(transport.api).toHaveBeenLastCalledWith('pitch', 'matches/fixture/momentum', {
     automatic: false,
+    force: true,
   });
 });
 

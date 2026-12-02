@@ -45,7 +45,7 @@ function ReplayWizardOpen({ pendingRef }: { pendingRef: { current: boolean } }) 
   return null;
 }
 
-export function MainApp() {
+export function MainApp({ onReady }: { onReady?: () => (() => void) | void } = {}) {
   useEffect(startOfflineRunner, []);
   const navigation = useShellNavigation();
   const { cupId, route, leagueId, navigate, back, canBack } = navigation;
@@ -62,6 +62,8 @@ export function MainApp() {
   const wizardMountedRef = useRef(wizardMounted);
   wizardMountedRef.current = wizardMounted;
   const pendingManualWizard = useRef(false);
+  const onReadyRef = useRef(onReady);
+  onReadyRef.current = onReady;
 
   useEffect(() => {
     const onOpenWizard = () => {
@@ -70,7 +72,11 @@ export function MainApp() {
       setWizardMounted(true);
     };
     window.addEventListener(OPEN_ONBOARDING_EVENT, onOpenWizard);
-    return () => window.removeEventListener(OPEN_ONBOARDING_EVENT, onOpenWizard);
+    const detach = onReadyRef.current?.();
+    return () => {
+      detach?.();
+      window.removeEventListener(OPEN_ONBOARDING_EVENT, onOpenWizard);
+    };
   }, []);
 
   useEffect(() => {

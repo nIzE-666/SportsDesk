@@ -171,4 +171,32 @@ describe('bridge response memo and search-index deduplication', () => {
     expect((await api('pitch', 'leagues')).payload).toEqual({ v: 2 });
     expect(secondFetch).toHaveBeenCalledTimes(1);
   });
+
+  it('bypasses the 5s response memo when force: true is requested and refreshes the cached entry', async () => {
+    let version = 1;
+    const fetchMock = vi.fn().mockImplementation(() =>
+      Promise.resolve(
+        jsonResponse({
+          payload: { v: version },
+          source: 'jolpica',
+          fetchedAt: `2026-11-16T12:00:0${version}Z`,
+          stale: false,
+        }),
+      ),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    expect((await api('jolpica', '2026.json')).payload).toEqual({ v: 1 });
+    expect((await api('jolpica', '2026.json')).payload).toEqual({ v: 1 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    version = 2;
+    expect((await api('jolpica', '2026.json', { force: true })).payload).toEqual({ v: 2 });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(String(fetchMock.mock.calls[1]?.[0])).toContain('force=1');
+
+    // Subsequent passive read sees the refreshed entry within TTL.
+    expect((await api('jolpica', '2026.json')).payload).toEqual({ v: 2 });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
 });

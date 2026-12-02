@@ -120,7 +120,7 @@ export function OfflineView({ embedded = false }: { embedded?: boolean } = {}) {
   const refreshCatalogue = async () => {
     setRefreshing(true);
     await attempt(async () => {
-      const reply = await api('pitch', 'leagues');
+      const reply = await api('pitch', 'leagues', { force: true });
       if (reply.stale)
         throw new Error('Список сезонов устарел. Доступны ранее сохранённые сезоны.');
       const data = reply.payload?.data ?? reply.payload;

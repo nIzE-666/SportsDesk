@@ -178,6 +178,7 @@ async function pump() {
     const reply = await api(
       'pitch',
       `leagues/${encodeURIComponent(job.leagueId)}/matches?season=${encodeURIComponent(job.season)}&status=all`,
+      { force: true },
     );
     if (!runners || generation !== epoch || !current(job)) return;
     if (readOfflineQueue().queue.paused) {

@@ -59,10 +59,8 @@ function useAnalysis(matchId: string, liveTick: number, refreshToken: number) {
   }, [matchId]);
   useEffect(() => {
     let active = true;
-    const automatic =
-      liveTick !== lastTick.current &&
-      retry === lastRetry.current &&
-      refreshToken === lastRefreshToken.current;
+    const manualRefresh = retry !== lastRetry.current || refreshToken !== lastRefreshToken.current;
+    const automatic = liveTick !== lastTick.current && !manualRefresh;
     lastRetry.current = retry;
     lastTick.current = liveTick;
     lastRefreshToken.current = refreshToken;
@@ -73,7 +71,9 @@ function useAnalysis(matchId: string, liveTick: number, refreshToken: number) {
     ) {
       set((prev) => ({ ...prev, loading: true }));
       try {
-        const reply = await api('pitch', `matches/${matchId}/${suffix}`, { automatic });
+        const reply = manualRefresh
+          ? await api('pitch', `matches/${matchId}/${suffix}`, { automatic, force: true })
+          : await api('pitch', `matches/${matchId}/${suffix}`, { automatic });
         const data = parse(reply.payload, matchId);
         if (active)
           set({

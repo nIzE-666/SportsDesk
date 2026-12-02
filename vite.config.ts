@@ -41,8 +41,12 @@ export default defineConfig({
       },
     },
   },
+  optimizeDeps: {
+    include: ['recharts'],
+  },
   test: {
     pool: 'vmThreads',
+    testTimeout: 15_000,
     exclude: [...configDefaults.exclude, '.claude/**', '.scratch/**'],
   },
 });

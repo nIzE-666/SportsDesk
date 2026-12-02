@@ -77,8 +77,9 @@ function paginationInt(value: unknown): number | null {
   return Number.isSafeInteger(n) && n >= 0 ? n : null;
 }
 
-async function fetchPage(year: number, offset: number): Promise<Page> {
-  const reply = await api('jolpica', `${year}/results.json?limit=${PAGE_LIMIT}&offset=${offset}`);
+async function fetchPage(year: number, offset: number, force = false): Promise<Page> {
+  const path = `${year}/results.json?limit=${PAGE_LIMIT}&offset=${offset}`;
+  const reply = force ? await api('jolpica', path, { force: true }) : await api('jolpica', path);
   const mr = (reply.payload as { MRData?: Record<string, unknown> } | null)?.MRData;
   if (!mr || typeof mr !== 'object') {
     throw new Error('Источник вернул неполные данные.');
@@ -182,7 +183,7 @@ function mergeRaces(
   return [...byRound.values()].sort((x, y) => (toInt(x.round) ?? 0) - (toInt(y.round) ?? 0));
 }
 
-export async function fetchSeasonResults(year: number): Promise<SeasonResults> {
+export async function fetchSeasonResults(year: number, force = false): Promise<SeasonResults> {
   if (!Number.isInteger(year) || year < MIN_YEAR || year > currentYear() + 1) {
     throw new Error(`Неподдерживаемый сезон ${year}. Допустимо: ${MIN_YEAR}–${currentYear() + 1}.`);
   }
@@ -202,7 +203,7 @@ export async function fetchSeasonResults(year: number): Promise<SeasonResults> {
           `Слишком много результатов (${total}); загрузка ограничена ${MAX_PAGES} страницами.`,
         );
       }
-      const page = await fetchPage(year, offset);
+      const page = await fetchPage(year, offset, force);
       pages += 1;
       if (total === -1) total = page.total;
       else if (page.total !== total) {

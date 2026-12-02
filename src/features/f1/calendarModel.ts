@@ -1,3 +1,4 @@
+import { getDateTimeFormatter } from '../../lib/intlCache';
 import f1Contracts from '../../shared/f1Contracts.json';
 import type { JolpicaRace } from './types';
 import { weekendSchedule } from './weekendSchedule';
@@ -76,28 +77,16 @@ export function orderedCalendar(races: JolpicaRace[]) {
     (a, b) => a.date.localeCompare(b.date) || Number(a.round) - Number(b.round),
   );
 }
-const monthFormatters = new Map<string, Intl.DateTimeFormat>();
-
-function monthFormatter(timeZone: string): Intl.DateTimeFormat {
-  let formatter = monthFormatters.get(timeZone);
-  if (!formatter) {
-    formatter = new Intl.DateTimeFormat('ru-RU', {
-      month: 'long',
-      year: 'numeric',
-      timeZone,
-    });
-    if (monthFormatters.size >= 32) monthFormatters.clear();
-    monthFormatters.set(timeZone, formatter);
-  }
-  return formatter;
-}
-
 export function calendarMonth(race: JolpicaRace, timeZone: string) {
   const exact = raceStart(race);
   const date = exact ?? new Date(`${race.date}T12:00:00Z`);
   if (!Number.isFinite(date.getTime())) return 'Дата уточняется';
   try {
-    return monthFormatter(exact ? timeZone : 'UTC').format(date);
+    return getDateTimeFormatter('ru-RU', {
+      month: 'long',
+      year: 'numeric',
+      timeZone: exact ? timeZone : 'UTC',
+    }).format(date);
   } catch {
     return race.date.slice(0, 7);
   }

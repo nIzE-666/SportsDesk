@@ -107,8 +107,14 @@ function asArray(v: unknown): unknown[] {
   return Array.isArray(v) ? v : [];
 }
 
-async function fetchPage(year: number, source: SourceName, offset: number): Promise<Page> {
-  const reply = await api('jolpica', `${year}/${source}.json?limit=${PAGE_LIMIT}&offset=${offset}`);
+async function fetchPage(
+  year: number,
+  source: SourceName,
+  offset: number,
+  force = false,
+): Promise<Page> {
+  const path = `${year}/${source}.json?limit=${PAGE_LIMIT}&offset=${offset}`;
+  const reply = force ? await api('jolpica', path, { force: true }) : await api('jolpica', path);
   const mr = obj(obj(reply.payload)?.MRData);
   if (!mr) {
     throw new Error('Источник вернул неполные данные.');
@@ -235,6 +241,7 @@ interface SecondaryResult {
 
 async function fetchSprintSeason(
   year: number,
+  force = false,
 ): Promise<{ sprints: JolpicaRaceResultRow[] } & SecondaryResult> {
   let rows: JolpicaRaceResultRow[] = [];
   let total = -1;
@@ -247,7 +254,7 @@ async function fetchSprintSeason(
     if (pages >= MAX_PAGES) {
       throw new Error(`слишком много спринтов (${total})`);
     }
-    const page = await fetchPage(year, 'sprint', offset);
+    const page = await fetchPage(year, 'sprint', offset, force);
     pages += 1;
     if (total === -1) total = page.total;
     else if (page.total !== total) {
@@ -283,6 +290,7 @@ function countQualy(rows: QualifyingRace[]): number {
 
 async function fetchQualifyingSeason(
   year: number,
+  force = false,
 ): Promise<{ qualifying: QualifyingRace[] } & SecondaryResult> {
   let rows: QualifyingRace[] = [];
   let total = -1;
@@ -295,7 +303,7 @@ async function fetchQualifyingSeason(
     if (pages >= MAX_PAGES) {
       throw new Error(`слишком много квалификаций (${total})`);
     }
-    const page = await fetchPage(year, 'qualifying', offset);
+    const page = await fetchPage(year, 'qualifying', offset, force);
     pages += 1;
     if (total === -1) total = page.total;
     else if (page.total !== total) {
@@ -331,16 +339,16 @@ function earliest(a: string, b: string): string {
   return ta <= tb ? a : b;
 }
 
-export async function fetchWeekendSeason(year: number): Promise<WeekendSeason> {
+export async function fetchWeekendSeason(year: number, force = false): Promise<WeekendSeason> {
   if (!Number.isInteger(year) || year < MIN_YEAR || year > currentYear() + 1) {
     throw new Error(`Неподдерживаемый сезон ${year}. Допустимо: ${MIN_YEAR}–${currentYear() + 1}.`);
   }
 
-  const base = await fetchSeasonResults(year);
+  const base = await fetchSeasonResults(year, force);
 
   const [sprintResult, qualyResult] = await Promise.allSettled([
-    fetchSprintSeason(year),
-    fetchQualifyingSeason(year),
+    fetchSprintSeason(year, force),
+    fetchQualifyingSeason(year, force),
   ] as const);
 
   const issues: string[] = [];
