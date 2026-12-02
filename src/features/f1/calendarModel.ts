@@ -1,36 +1,13 @@
+import f1Contracts from '../../shared/f1Contracts.json';
 import type { JolpicaRace } from './types';
 import { weekendSchedule } from './weekendSchedule';
 
-const TITLES: Record<string, [string, string]> = {
-  'Australian Grand Prix': ['Гран-при Австралии', 'AU'],
-  'Chinese Grand Prix': ['Гран-при Китая', 'CN'],
-  'Japanese Grand Prix': ['Гран-при Японии', 'JP'],
-  'Bahrain Grand Prix': ['Гран-при Бахрейна', 'BH'],
-  'Saudi Arabian Grand Prix': ['Гран-при Саудовской Аравии', 'SA'],
-  'Miami Grand Prix': ['Гран-при Майами', 'US'],
-  'Canadian Grand Prix': ['Гран-при Канады', 'CA'],
-  'Monaco Grand Prix': ['Гран-при Монако', 'MC'],
-  'Spanish Grand Prix': ['Гран-при Испании', 'ES'],
-  'Barcelona Grand Prix': ['Гран-при Барселоны', 'ES'],
-  'Austrian Grand Prix': ['Гран-при Австрии', 'AT'],
-  'British Grand Prix': ['Гран-при Великобритании', 'GB'],
-  'Belgian Grand Prix': ['Гран-при Бельгии', 'BE'],
-  'Hungarian Grand Prix': ['Гран-при Венгрии', 'HU'],
-  'Dutch Grand Prix': ['Гран-при Нидерландов', 'NL'],
-  'Italian Grand Prix': ['Гран-при Италии', 'IT'],
-  'Azerbaijan Grand Prix': ['Гран-при Азербайджана', 'AZ'],
-  'Singapore Grand Prix': ['Гран-при Сингапура', 'SG'],
-  'United States Grand Prix': ['Гран-при США', 'US'],
-  'Mexico City Grand Prix': ['Гран-при Мехико', 'MX'],
-  'Mexican Grand Prix': ['Гран-при Мексики', 'MX'],
-  'São Paulo Grand Prix': ['Гран-при Сан-Паулу', 'BR'],
-  'Sao Paulo Grand Prix': ['Гран-при Сан-Паулу', 'BR'],
-  'Brazilian Grand Prix': ['Гран-при Бразилии', 'BR'],
-  'Las Vegas Grand Prix': ['Гран-при Лас-Вегаса', 'US'],
-  'Qatar Grand Prix': ['Гран-при Катара', 'QA'],
-  'Abu Dhabi Grand Prix': ['Гран-при Абу-Даби', 'AE'],
-  'Emilia Romagna Grand Prix': ['Гран-при Эмилии-Романьи', 'IT'],
-};
+const TITLES = new Map<string, readonly [string, string]>(
+  Object.entries(f1Contracts.races).map(([name, entry]) => [
+    name,
+    [entry[0] ?? name, entry[1] ?? ''] as const,
+  ]),
+);
 const COUNTRIES_RU: Record<string, string> = {
   Australia: 'Австралия',
   Austria: 'Австрия',
@@ -70,7 +47,7 @@ export function countryLabel(country?: string | null): string {
 
 /** Русское название Гран-при и флаг страны по английскому названию из Jolpica. */
 export function grandPrixTitle(raceName: string) {
-  const [title, country] = TITLES[raceName] ?? [raceName, ''];
+  const [title, country] = TITLES.get(raceName) ?? TITLES.get(raceName.trim()) ?? [raceName, ''];
   const flag = country
     ? [...country].map((c) => String.fromCodePoint(127397 + c.charCodeAt(0))).join('')
     : '🏁';
@@ -99,16 +76,28 @@ export function orderedCalendar(races: JolpicaRace[]) {
     (a, b) => a.date.localeCompare(b.date) || Number(a.round) - Number(b.round),
   );
 }
+const monthFormatters = new Map<string, Intl.DateTimeFormat>();
+
+function monthFormatter(timeZone: string): Intl.DateTimeFormat {
+  let formatter = monthFormatters.get(timeZone);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat('ru-RU', {
+      month: 'long',
+      year: 'numeric',
+      timeZone,
+    });
+    if (monthFormatters.size >= 32) monthFormatters.clear();
+    monthFormatters.set(timeZone, formatter);
+  }
+  return formatter;
+}
+
 export function calendarMonth(race: JolpicaRace, timeZone: string) {
   const exact = raceStart(race);
   const date = exact ?? new Date(`${race.date}T12:00:00Z`);
   if (!Number.isFinite(date.getTime())) return 'Дата уточняется';
   try {
-    return new Intl.DateTimeFormat('ru-RU', {
-      month: 'long',
-      year: 'numeric',
-      timeZone: exact ? timeZone : 'UTC',
-    }).format(date);
+    return monthFormatter(exact ? timeZone : 'UTC').format(date);
   } catch {
     return race.date.slice(0, 7);
   }

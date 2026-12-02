@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import contract from '../../shared/sportsContracts.json';
 import { clubKey } from './clubNames';
 
 /**
@@ -314,5 +315,11 @@ describe('clubKey', () => {
   it('never turns a name into nothing', () => {
     expect(clubKey('FC')).toBe('fc');
     expect(clubKey('1860')).toBe('1860');
+  });
+
+  it('matches every shared clubKey contract case', () => {
+    for (const c of contract.clubKeyCases) {
+      expect(clubKey(c.input), JSON.stringify(c)).toBe(c.expected);
+    }
   });
 });

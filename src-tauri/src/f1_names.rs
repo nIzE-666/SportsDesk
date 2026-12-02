@@ -1,42 +1,35 @@
 //! Локализованные русские названия этапов Формулы 1 для уведомлений,
-//! трея и центра событий. Таблица синхронизирована с `src/features/f1/calendarModel.ts`.
+//! трея и центра событий. Общий контракт с TS: `src/shared/f1Contracts.json`.
+
+use serde::Deserialize;
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
+#[derive(Deserialize)]
+struct F1Contract {
+    races: HashMap<String, (String, String)>,
+}
+
+fn titles() -> &'static HashMap<String, String> {
+    static VALUE: OnceLock<HashMap<String, String>> = OnceLock::new();
+    VALUE.get_or_init(|| {
+        let contract: F1Contract =
+            serde_json::from_str(include_str!("../../src/shared/f1Contracts.json"))
+                .expect("f1 contract must be valid");
+        contract
+            .races
+            .into_iter()
+            .map(|(name, (title, _country))| (name, title))
+            .collect()
+    })
+}
 
 pub fn grand_prix_title(race_name: &str) -> &str {
     let trimmed = race_name.trim();
     if trimmed.is_empty() {
         return "Гран-при";
     }
-    match trimmed {
-        "Australian Grand Prix" => "Гран-при Австралии",
-        "Chinese Grand Prix" => "Гран-при Китая",
-        "Japanese Grand Prix" => "Гран-при Японии",
-        "Bahrain Grand Prix" => "Гран-при Бахрейна",
-        "Saudi Arabian Grand Prix" => "Гран-при Саудовской Аравии",
-        "Miami Grand Prix" => "Гран-при Майами",
-        "Canadian Grand Prix" => "Гран-при Канады",
-        "Monaco Grand Prix" => "Гран-при Монако",
-        "Spanish Grand Prix" => "Гран-при Испании",
-        "Barcelona Grand Prix" => "Гран-при Барселоны",
-        "Madrid Grand Prix" => "Гран-при Мадрида",
-        "Austrian Grand Prix" => "Гран-при Австрии",
-        "British Grand Prix" => "Гран-при Великобритании",
-        "Belgian Grand Prix" => "Гран-при Бельгии",
-        "Hungarian Grand Prix" => "Гран-при Венгрии",
-        "Dutch Grand Prix" => "Гран-при Нидерландов",
-        "Italian Grand Prix" => "Гран-при Италии",
-        "Azerbaijan Grand Prix" => "Гран-при Азербайджана",
-        "Singapore Grand Prix" => "Гран-при Сингапура",
-        "United States Grand Prix" => "Гран-при США",
-        "Mexico City Grand Prix" => "Гран-при Мехико",
-        "Mexican Grand Prix" => "Гран-при Мексики",
-        "São Paulo Grand Prix" | "Sao Paulo Grand Prix" => "Гран-при Сан-Паулу",
-        "Brazilian Grand Prix" => "Гран-при Бразилии",
-        "Las Vegas Grand Prix" => "Гран-при Лас-Вегаса",
-        "Qatar Grand Prix" => "Гран-при Катара",
-        "Abu Dhabi Grand Prix" => "Гран-при Абу-Даби",
-        "Emilia Romagna Grand Prix" => "Гран-при Эмилии-Романьи",
-        other => other,
-    }
+    titles().get(trimmed).map(String::as_str).unwrap_or(trimmed)
 }
 
 #[cfg(test)]
@@ -57,5 +50,22 @@ mod tests {
         assert_eq!(grand_prix_title("Гран-при Бразилии"), "Гран-при Бразилии");
         assert_eq!(grand_prix_title("   "), "Гран-при");
         assert_eq!(grand_prix_title("Custom Prix"), "Custom Prix");
+    }
+
+    #[test]
+    fn shared_f1_title_cases_match() {
+        let value: serde_json::Value =
+            serde_json::from_str(include_str!("../../src/shared/f1Contracts.json")).unwrap();
+        for case in value["titleCases"].as_array().unwrap() {
+            assert_eq!(
+                grand_prix_title(case["input"].as_str().unwrap()),
+                case["expected"].as_str().unwrap(),
+                "{case}"
+            );
+        }
+        for (race_name, entry) in value["races"].as_object().unwrap() {
+            let expected = entry.as_array().unwrap()[0].as_str().unwrap();
+            assert_eq!(grand_prix_title(race_name), expected, "{race_name}");
+        }
     }
 }

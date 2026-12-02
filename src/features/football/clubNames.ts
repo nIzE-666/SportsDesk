@@ -1,3 +1,4 @@
+import contract from '../../shared/sportsContracts.json';
 import { canonicalTeamName } from '../../lib/sportsIdentity';
 
 /**
@@ -9,52 +10,7 @@ import { canonicalTeamName } from '../../lib/sportsIdentity';
  */
 
 /** Legal forms and prefixes that sources add or drop; the club is the words around them. */
-const FORM_WORDS = new Set([
-  'fc',
-  'cf',
-  'afc',
-  'sc',
-  'sv',
-  'vfb',
-  'vfl',
-  'tsg',
-  'fsv',
-  'rc',
-  'rcd',
-  'ca',
-  'ac',
-  'as',
-  'ogc',
-  'losc',
-  'aj',
-  'sco',
-  'ssc',
-  'ss',
-  'us',
-  'ud',
-  'cd',
-  'football',
-  'club',
-]);
-
-/**
- * The same club under names the rules above cannot join. The first name is the catalogue's,
- * the rest are how the standings source writes it (checked against both sources on 2026-11-12).
- */
-const SAME_CLUB: ReadonlyArray<readonly [string, ...string[]]> = [
-  ['Inter', 'Inter Milan'],
-  ['Bayern München', 'FC Bayern Munich'],
-  ['Brest', 'Stade Brestois 29'],
-  ['Rennes', 'Stade Rennais FC'],
-  ['Strasbourg', 'RC Strasbourg Alsace'],
-  ['Le Havre', 'Havre Athletic Club'],
-  ['Deportivo A Coruña', 'RC Deportivo'],
-  ['Celta Vigo', 'RC Celta'],
-  ['Espanyol', 'RCD Espanyol de Barcelona'],
-  ['Red Bull New York', 'New York Red Bulls'],
-  ['CF Montréal', 'Montreal Impact'],
-  ['LA Galaxy', 'Los Angeles Galaxy'],
-];
+const FORM_WORDS = new Set<string>(contract.clubFormWords);
 
 function strip(name: string): string {
   const words = canonicalTeamName(name)
@@ -66,8 +22,11 @@ function strip(name: string): string {
 }
 
 const ALIASES = new Map<string, string>();
-for (const [catalogue, ...others] of SAME_CLUB)
-  for (const other of others) ALIASES.set(strip(other), strip(catalogue));
+for (const [catalogue, ...others] of contract.clubAliases) {
+  if (!catalogue) continue;
+  const canonical = strip(catalogue);
+  for (const other of others) ALIASES.set(strip(other), canonical);
+}
 
 export function clubKey(name: string): string {
   const key = strip(name);
