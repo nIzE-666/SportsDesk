@@ -1714,3 +1714,34 @@ fn retry_notifications_releases_mutex_before_os_delivery() {
     assert!(poller.notifications.lock().unwrap().pending.is_empty());
     assert!(poller.notifications.lock().unwrap().in_flight.is_empty());
 }
+
+#[test]
+fn livescore_overlay_matches_221_bundesliga_and_european_club_aliases() {
+    let pairs = [
+        ("FC Cologne", "FC Köln"),
+        ("1. FC Köln", "FC Cologne"),
+        ("Borussia M'gladbach", "Borussia Monchengladbach"),
+        ("Borussia Mönchengladbach", "Borussia M'gladbach"),
+        ("FK Bodo/Glimt", "Bodø/Glimt"),
+        ("FK Bodo/Glimt", "Bodoe/Glimt"),
+        ("SK Slavia Praha", "Slavia Prague"),
+        ("Red Bull Salzburg", "FC Salzburg"),
+        ("Ferencvaros", "Ferencvarosi TC"),
+        ("Hearts", "Heart of Midlothian F.C."),
+    ];
+    for (left, right) in pairs {
+        assert_eq!(
+            crate::sports::club_key(left),
+            crate::sports::club_key(right),
+            "expected shared club_key match: {left} == {right}"
+        );
+        assert!(
+            teams_match_overlay(left, right),
+            "expected overlay match: {left} == {right}"
+        );
+        assert!(
+            teams_match_overlay(right, left),
+            "expected symmetric overlay match: {right} == {left}"
+        );
+    }
+}
