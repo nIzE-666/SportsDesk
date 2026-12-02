@@ -326,4 +326,15 @@ describe('WhatsNewDialog', () => {
     expect(dialog?.textContent).toContain('Пять разделов');
     expect(dialog?.textContent).toContain('четыре вкладки');
   });
+
+  it('shows the 2.2.0 entry in plain Russian without internal terms', async () => {
+    appInfo.version = '2.2.0';
+    const dialog = await renderDialog();
+    expect(dialog?.classList.contains('ui-dialog')).toBe(true);
+    expect(dialog?.textContent).toContain('SportsDesk 2.2.0');
+    expect(dialog?.textContent).toContain('Турнирные таблицы');
+    expect(dialog?.textContent).not.toMatch(
+      /PitchAPI|KinoPub|Jolpica|OpenF1|SportScore|LiveScore|Rust|SQLite|DPAPI|localStorage|бандл|кеш|токен|провайдер|мастер/i,
+    );
+  });
 });

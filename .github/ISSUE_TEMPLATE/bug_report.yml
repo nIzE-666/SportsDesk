@@ -1,0 +1,49 @@
+name: Сообщить об ошибке
+description: Сообщить о проблеме в работе SportsDesk
+labels:
+  - bug
+body:
+  - type: input
+    id: app-version
+    attributes:
+      label: Версия SportsDesk
+      description: Указана в настройках или в имени установщика.
+      placeholder: '2.2.0'
+    validations:
+      required: true
+
+  - type: input
+    id: windows-version
+    attributes:
+      label: Версия Windows
+      placeholder: 'Windows 11 24H2 (x64)'
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Что произошло и как воспроизвести
+      description: Опишите шаги, раздел приложения и фактическое поведение.
+      placeholder: |
+        1. Открыть раздел «...»
+        2. Нажать «...»
+        3. Происходит «...»
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Ожидаемое поведение
+      description: Что должно было произойти вместо ошибки.
+    validations:
+      required: true
+
+  - type: textarea
+    id: screenshots
+    attributes:
+      label: Скриншоты и дополнительный контекст
+      description: Приложите скриншоты или текст ошибки из «Настройки → Диагностика» (без личных ключей).
+    validations:
+      required: false
