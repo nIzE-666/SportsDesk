@@ -1,5 +1,10 @@
 import { api } from '../../lib/bridge';
 import { CUP_COMPETITIONS, type CupCompetition } from './cupMetadata';
+import {
+  fetchCompetitionStandings,
+  type StandingRow,
+  type StandingsSource,
+} from '../football/standingsData';
 import type { MatchSummary, TeamRef } from '../football/types';
 
 export { CUP_COMPETITIONS, type CupCompetition } from './cupMetadata';
@@ -12,7 +17,6 @@ export { CUP_COMPETITIONS, type CupCompetition } from './cupMetadata';
 
 const CATALOG_TTL_MS = 10 * 60 * 1000;
 const PITCH = 'pitch' as const;
-const SPORTSCORE = 'sportscore' as const;
 
 export function findCup(id: string): CupCompetition | undefined {
   return CUP_COMPETITIONS.find((c) => c.id === id);
@@ -182,7 +186,11 @@ function parseMatch(raw: unknown): MatchSummary | undefined {
   return match;
 }
 
-export async function fetchCupSeason(leagueId: string, season: string): Promise<CupSeasonData> {
+export async function fetchCupSeason(
+  leagueId: string,
+  season: string,
+  options: { force?: boolean } = {},
+): Promise<CupSeasonData> {
   const requested = season.trim();
   if (!requested) throw new Error('Сезон не выбран.');
 
@@ -192,7 +200,7 @@ export async function fetchCupSeason(leagueId: string, season: string): Promise<
   }
 
   const path = `leagues/${leagueId}/matches?season=${encodeURIComponent(requested)}&status=all`;
-  const reply = await api(PITCH, path);
+  const reply = options.force ? await api(PITCH, path, { force: true }) : await api(PITCH, path);
 
   const payload = reply.payload;
   const data = isRecord(payload) && isRecord(payload.data) ? payload.data : undefined;
@@ -213,7 +221,7 @@ export async function fetchCupSeason(leagueId: string, season: string): Promise<
 }
 
 // -----
-// Standings (SportScore, current season only)
+// Standings (LiveScore primary with SportScore fallback, current season only)
 // -----
 
 export type CupTableRow = {
@@ -229,56 +237,54 @@ export type CupTableRow = {
   ga: number | null;
   gd: number | null;
   points: number | null;
+  live?: boolean;
 };
 
-function parseTableRow(raw: unknown): CupTableRow | undefined {
-  if (!isRecord(raw)) return undefined;
-  const team = asString(raw.team);
-  const position = asInt(raw.pos);
-  if (!team || position === null) return undefined;
+function mapStandingRow(row: StandingRow): CupTableRow {
   return {
-    position,
-    team,
-    logo: asString(raw.team_logo),
-    slug: asString(raw.team_slug),
-    played: asInt(raw.p),
-    wins: asInt(raw.w),
-    draws: asInt(raw.d),
-    losses: asInt(raw.l),
-    gf: asInt(raw.gf),
-    ga: asInt(raw.ga),
-    gd: asInt(raw.gd),
-    points: asInt(raw.pts),
+    position: row.position,
+    team: row.team,
+    logo: row.logo,
+    slug: row.slug,
+    played: row.played,
+    wins: row.wins,
+    draws: row.draws,
+    losses: row.losses,
+    gf: row.goalsFor,
+    ga: row.goalsAgainst,
+    gd: row.goalDifference,
+    points: row.points,
+    live: row.live,
   };
 }
 
-export async function fetchCupStandings(slug: string): Promise<{
+export async function fetchCupStandings(
+  slug: string,
+  options: { force?: boolean; signal?: AbortSignal } = {},
+): Promise<{
   groups: Array<{ name?: string; rows: CupTableRow[] }>;
   fetchedAt: string;
   stale: boolean;
+  source: StandingsSource;
+  path: string;
+  hasLive: boolean;
 }> {
-  const reply = await api(SPORTSCORE, `standings/?sport=football&slug=${encodeURIComponent(slug)}`);
-
-  const payload = reply.payload;
-  if (!isRecord(payload)) throw new Error('Источник вернул неожиданный формат таблицы.');
-
-  const tables = asArray(payload.tables).filter(isRecord);
-  if (tables.length === 0) throw new Error('Таблица пока недоступна.');
-
-  const groups: Array<{ name?: string; rows: CupTableRow[] }> = [];
-  for (const table of tables) {
-    const rows: CupTableRow[] = [];
-    for (const rawRow of asArray(table.rows)) {
-      const row = parseTableRow(rawRow);
-      if (row) rows.push(row);
-    }
-    rows.sort((a, b) => a.position - b.position);
-    groups.push({ name: typeof table.group === 'string' ? table.group : undefined, rows });
-  }
+  const result = await fetchCompetitionStandings(slug, {
+    force: options.force,
+    signal: options.signal,
+    fallbackSlug: slug,
+  });
+  if (result.groups.length === 0) throw new Error('Таблица пока недоступна.');
 
   return {
-    groups,
-    fetchedAt: reply.fetchedAt,
-    stale: Boolean(reply.stale),
+    groups: result.groups.map((group) => ({
+      name: group.name,
+      rows: group.rows.map(mapStandingRow),
+    })),
+    fetchedAt: result.fetchedAt ?? '',
+    stale: result.stale,
+    source: result.source,
+    path: result.path,
+    hasLive: result.hasLive,
   };
 }

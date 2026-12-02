@@ -30,7 +30,7 @@ pub mod native {
         pub ok: bool,
     }
 
-    pub use crate::bridge::fetch_with_cache;
+    pub use crate::bridge::fetch_with_cache_opts;
 }
 
 use std::collections::HashMap;
@@ -61,6 +61,8 @@ pub struct AppState {
 
 const MAX_RESPONSE_BYTES: usize = 12 * 1024 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+/// Minimum cached age before a manual `force` refresh bypasses the TTL cache.
+const FORCE_MIN_AGE_MS: i64 = 5_000;
 
 /// OpenF1 free tier: max 3 requests/second and 30 requests/minute.
 const OPENF1_MIN_INTERVAL: Duration = Duration::from_millis(500);
@@ -202,8 +204,17 @@ fn valid_livescore_event_id(value: &str) -> bool {
     !value.is_empty() && value.len() <= 24 && value.bytes().all(|byte| byte.is_ascii_digit())
 }
 
-/// LiveScore's public app API is consumed only through its date/live lists and
-/// numeric soccer match-detail endpoints (scoreboard, incidents, statistics, lineups).
+fn valid_livescore_slug(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+}
+
+/// LiveScore's public app API is consumed only through its date/live lists,
+/// league/cup stage standings, and numeric soccer match-detail endpoints
+/// (scoreboard, incidents, statistics, lineups).
 fn valid_livescore_path(path: &str) -> bool {
     if let Some(rest) = path.strip_suffix("?MD=1") {
         let parts: Vec<&str> = rest.split('/').collect();
@@ -212,6 +223,9 @@ fn valid_livescore_path(path: &str) -> bool {
                 valid_compact_date(date) && valid_livescore_offset(offset)
             }
             ["live", "soccer", offset] => valid_livescore_offset(offset),
+            ["stage", "soccer", country, stage, "0"] => {
+                valid_livescore_slug(country) && valid_livescore_slug(stage)
+            }
             _ => false,
         };
     }
@@ -434,8 +448,49 @@ fn pitch_date_ttl(path: &str, payload: &Value, now: i64) -> i64 {
     }
 }
 
+fn livescore_stage_has_live(payload: &Value) -> bool {
+    let Some(stages) = payload.get("Stages").and_then(Value::as_array) else {
+        return false;
+    };
+    stages.iter().any(|stage| {
+        stage
+            .get("LeagueTable")
+            .and_then(|table| table.get("L"))
+            .and_then(Value::as_array)
+            .is_some_and(|lists| {
+                lists.iter().any(|entry| {
+                    entry
+                        .get("Tables")
+                        .and_then(Value::as_array)
+                        .is_some_and(|tables| {
+                            tables.iter().any(|table| {
+                                table
+                                    .get("team")
+                                    .and_then(Value::as_array)
+                                    .is_some_and(|teams| {
+                                        teams.iter().any(|team| {
+                                            matches!(
+                                                team.get("Ipr"),
+                                                Some(Value::Number(n)) if n.as_i64() == Some(1)
+                                            ) || matches!(team.get("Ipr"), Some(Value::Bool(true)))
+                                        })
+                                    })
+                            })
+                        })
+                })
+            })
+    })
+}
+
 fn ttl_ms(source: &str, path: &str, payload: &Value) -> i64 {
     if source == "livescore" {
+        if path.starts_with("stage/") {
+            return if livescore_stage_has_live(payload) {
+                25_000
+            } else {
+                2 * 60 * 1000
+            };
+        }
         return if path.starts_with("live/")
             || path.starts_with("scoreboard/")
             || path.starts_with("incidents/")
@@ -465,10 +520,12 @@ fn ttl_ms(source: &str, path: &str, payload: &Value) -> i64 {
     {
         return 2 * 60 * 1000;
     }
-    if p.contains("standing") {
-        return 15 * 60 * 1000;
+    if source == "sportscore"
+        && (p.contains("standing") || p.contains("premier-league") || p.contains("spanish-la-liga"))
+    {
+        return 2 * 60 * 1000;
     }
-    if source == "sportscore" && (p.contains("premier-league") || p.contains("spanish-la-liga")) {
+    if p.contains("standing") {
         return 15 * 60 * 1000;
     }
     if source == "espn" && p.contains("/summary") {
@@ -616,7 +673,7 @@ async fn fetch_upstream(
 
 type FetchResult = Result<native::ApiReply, BridgeError>;
 type FetchFuture = Pin<Box<dyn Future<Output = FetchResult> + Send>>;
-type RequestKey = (String, String);
+type RequestKey = (String, String, bool);
 
 #[derive(Default)]
 struct FlightRegistry {
@@ -693,9 +750,22 @@ pub async fn fetch_with_cache(
     source: String,
     path: String,
 ) -> Result<native::ApiReply, BridgeError> {
-    fetch_with_cache_using(state, source, path, |state, source, path| async move {
-        fetch_upstream(&state, &source, &path).await
-    })
+    fetch_with_cache_opts(state, source, path, false).await
+}
+
+pub async fn fetch_with_cache_opts(
+    state: Arc<AppStateInner>,
+    source: String,
+    path: String,
+    force: bool,
+) -> Result<native::ApiReply, BridgeError> {
+    fetch_with_cache_using(
+        state,
+        source,
+        path,
+        force,
+        |state, source, path| async move { fetch_upstream(&state, &source, &path).await },
+    )
     .await
 }
 
@@ -705,6 +775,7 @@ async fn fetch_with_cache_using<F, Fut>(
     state: Arc<AppStateInner>,
     source: String,
     path: String,
+    force: bool,
     fetch: F,
 ) -> FetchResult
 where
@@ -719,7 +790,7 @@ where
     }
 
     let registry = Arc::clone(&state.concurrency.flights);
-    let key = (source.clone(), path.clone());
+    let key = (source.clone(), path.clone(), force);
     let flight = registry.join_or_create(key, || {
         Box::pin(async move {
             let cached = {
@@ -732,8 +803,9 @@ where
                     .flatten()
             };
             if let Some(row) = cached {
+                let age = now_ms() - row.fetched_at_ms;
                 let ttl = ttl_ms(&source, &path, &row.payload);
-                if now_ms() - row.fetched_at_ms < ttl {
+                if (!force || age < FORCE_MIN_AGE_MS) && age < ttl {
                     return Ok(native::ApiReply {
                         payload: row.payload,
                         source,
@@ -867,7 +939,7 @@ mod runtime_tests {
     }
 
     async fn wait_for_callers(state: &AppStateInner, source: &str, path: &str, count: usize) {
-        let key = (source.to_string(), path.to_string());
+        let key = (source.to_string(), path.to_string(), false);
         tokio::time::timeout(Duration::from_secs(2), async {
             loop {
                 let callers = state
@@ -900,6 +972,7 @@ mod runtime_tests {
                 state.clone(),
                 "pitch".into(),
                 "leagues".into(),
+                false,
                 move |_, _, _| async move {
                     first_calls.fetch_add(1, Ordering::Relaxed);
                     started_tx.send(()).unwrap();
@@ -914,6 +987,7 @@ mod runtime_tests {
                 state.clone(),
                 "pitch".into(),
                 "leagues".into(),
+                false,
                 move |_, _, _| async move {
                     second_calls.fetch_add(1, Ordering::Relaxed);
                     Ok(serde_json::json!({"version": 2}))
@@ -930,6 +1004,7 @@ mod runtime_tests {
                         state.clone(),
                         source.into(),
                         path.into(),
+                        false,
                         |_, _, _| async { Ok(serde_json::json!({"independent": true})) },
                     ),
                 )
@@ -961,6 +1036,7 @@ mod runtime_tests {
                 state.clone(),
                 "pitch".into(),
                 "leagues".into(),
+                false,
                 |_, _, _| async { panic!("fresh cache must be checked before fetch") },
             )
             .await
@@ -984,6 +1060,7 @@ mod runtime_tests {
                 state.clone(),
                 "openf1".into(),
                 "sessions".into(),
+                false,
                 move |state, source, _| async move {
                     let _permit = state.concurrency.acquire_request(&source).await?;
                     started_tx.send(()).unwrap();
@@ -996,6 +1073,7 @@ mod runtime_tests {
                 state.clone(),
                 "openf1".into(),
                 "sessions".into(),
+                false,
                 move |state, source, _| async move {
                     let _permit = state.concurrency.acquire_request(&source).await?;
                     Ok(serde_json::json!({"session": 2}))
@@ -1030,6 +1108,7 @@ mod runtime_tests {
                     state.clone(),
                     "pitch".into(),
                     "leagues".into(),
+                    false,
                     move |_, _, _| async move {
                         first_calls.fetch_add(1, Ordering::Relaxed);
                         started_tx.send(()).unwrap();
@@ -1045,6 +1124,7 @@ mod runtime_tests {
                         state.clone(),
                         "pitch".into(),
                         "leagues".into(),
+                        false,
                         move |_, _, _| async move {
                             calls.fetch_add(1, Ordering::Relaxed);
                             Ok(serde_json::json!({"shared": false}))
@@ -1080,6 +1160,7 @@ mod runtime_tests {
                 state.clone(),
                 "pitch".into(),
                 "leagues".into(),
+                false,
                 move |state, source, _| async move {
                     let _permit = state.concurrency.acquire_request(&source).await?;
                     first_calls.fetch_add(1, Ordering::Relaxed);
@@ -1094,6 +1175,7 @@ mod runtime_tests {
                 state.clone(),
                 "pitch".into(),
                 "leagues".into(),
+                false,
                 move |_, _, _| async move {
                     second_calls.fetch_add(1, Ordering::Relaxed);
                     Err(BridgeError::Unauthorized)
@@ -1121,6 +1203,7 @@ mod runtime_tests {
                 state.clone(),
                 "pitch".into(),
                 "missing".into(),
+                false,
                 move |_, _, _| async move {
                     first_calls.fetch_add(1, Ordering::Relaxed);
                     started_tx.send(()).unwrap();
@@ -1134,6 +1217,7 @@ mod runtime_tests {
                 state.clone(),
                 "pitch".into(),
                 "missing".into(),
+                false,
                 move |_, _, _| async move {
                     second_calls.fetch_add(1, Ordering::Relaxed);
                     Err(BridgeError::Timeout)
@@ -1150,6 +1234,7 @@ mod runtime_tests {
                 state.clone(),
                 "pitch".into(),
                 "missing".into(),
+                false,
                 |_, _, _| async { Ok(serde_json::json!({"retried": true})) },
             )
             .await
@@ -1171,6 +1256,7 @@ mod runtime_tests {
                 state.clone(),
                 "pitch".into(),
                 "leagues".into(),
+                false,
                 move |state, source, _| async move {
                     let _permit = state.concurrency.acquire_request(&source).await?;
                     first_calls.fetch_add(1, Ordering::Relaxed);
@@ -1185,6 +1271,7 @@ mod runtime_tests {
                 state.clone(),
                 "pitch".into(),
                 "leagues".into(),
+                false,
                 move |_, _, _| async move {
                     second_calls.fetch_add(1, Ordering::Relaxed);
                     Ok(serde_json::json!({"unexpected": true}))
@@ -1207,6 +1294,7 @@ mod runtime_tests {
                 state.clone(),
                 "pitch".into(),
                 "teams".into(),
+                false,
                 move |state, source, _| async move {
                     let _permit = state.concurrency.acquire_request(&source).await?;
                     started_tx.send(()).unwrap();
@@ -1224,6 +1312,7 @@ mod runtime_tests {
                 state.clone(),
                 "pitch".into(),
                 "teams".into(),
+                false,
                 |_, _, _| async { Ok(serde_json::json!({"retried": true})) },
             )
             .await
@@ -1244,6 +1333,7 @@ mod runtime_tests {
                 first_state.clone(),
                 "pitch".into(),
                 "leagues".into(),
+                false,
                 move |_, _, _| async move {
                     started_tx.send(()).unwrap();
                     release_rx.await.unwrap();
@@ -1257,6 +1347,7 @@ mod runtime_tests {
                     second_state.clone(),
                     "pitch".into(),
                     "leagues".into(),
+                    false,
                     |_, _, _| async { Ok(serde_json::json!({"state": 2})) },
                 ),
             )
@@ -1272,6 +1363,7 @@ mod runtime_tests {
                     first_state.clone(),
                     "pitch".into(),
                     format!("key/{index}"),
+                    false,
                     |_, _, _| async { Ok(serde_json::json!({"ok": true})) },
                 )
                 .await
@@ -1279,6 +1371,128 @@ mod runtime_tests {
                 assert_eq!(registry_len(&first_state), 0);
             }
             assert_eq!(registry_len(&second_state), 0);
+        });
+    }
+
+    #[test]
+    fn force_bypasses_ttl_after_floor_obeys_anti_spam_floor_and_falls_back_stale() {
+        run(async {
+            let state = test_state();
+            let path = "standings/?sport=football&slug=english-premier-league";
+            let initial_at = now_ms() - 10_000;
+            state
+                .cache
+                .put(
+                    "sportscore",
+                    path,
+                    &serde_json::json!({"version": 1}),
+                    initial_at,
+                )
+                .unwrap();
+
+            // Non-force request serves cached value while within 2-minute TTL.
+            let cached = fetch_with_cache_using(
+                state.clone(),
+                "sportscore".into(),
+                path.into(),
+                false,
+                |_, _, _| async { panic!("non-force must respect TTL") },
+            )
+            .await
+            .unwrap();
+            assert_eq!(cached.payload["version"], 1);
+            assert!(!cached.stale);
+
+            // Force request with cached age >= 5s bypasses TTL and fetches upstream.
+            let forced = fetch_with_cache_using(
+                state.clone(),
+                "sportscore".into(),
+                path.into(),
+                true,
+                |_, _, _| async { Ok(serde_json::json!({"version": 2})) },
+            )
+            .await
+            .unwrap();
+            assert_eq!(forced.payload["version"], 2);
+            assert!(!forced.stale);
+
+            // Immediate second force request obeys the 5-second anti-spam floor.
+            let throttled = fetch_with_cache_using(
+                state.clone(),
+                "sportscore".into(),
+                path.into(),
+                true,
+                |_, _, _| async { panic!("force within 5s anti-spam floor must serve cache") },
+            )
+            .await
+            .unwrap();
+            assert_eq!(throttled.payload["version"], 2);
+            assert!(!throttled.stale);
+
+            // When age >= 5s and upstream errors, force falls back to stale cache with failure.
+            let older_at = now_ms() - 12_000;
+            state
+                .cache
+                .put(
+                    "sportscore",
+                    path,
+                    &serde_json::json!({"version": 2}),
+                    older_at,
+                )
+                .unwrap();
+            let fallback = fetch_with_cache_using(
+                state.clone(),
+                "sportscore".into(),
+                path.into(),
+                true,
+                |_, _, _| async { Err(BridgeError::Timeout) },
+            )
+            .await
+            .unwrap();
+            assert_eq!(fallback.payload["version"], 2);
+            assert!(fallback.stale);
+            assert_eq!(fallback.failure.unwrap().code, "Timeout");
+        });
+    }
+
+    #[test]
+    fn force_request_uses_separate_flight_from_non_force() {
+        run(async {
+            let state = test_state();
+            let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+            let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+            let normal = tokio::spawn(fetch_with_cache_using(
+                state.clone(),
+                "pitch".into(),
+                "leagues".into(),
+                false,
+                move |_, _, _| async move {
+                    started_tx.send(()).unwrap();
+                    release_rx.await.unwrap();
+                    Ok(serde_json::json!({"origin": "normal"}))
+                },
+            ));
+            started_rx.await.unwrap();
+
+            let forced = tokio::time::timeout(
+                Duration::from_secs(2),
+                fetch_with_cache_using(
+                    state.clone(),
+                    "pitch".into(),
+                    "leagues".into(),
+                    true,
+                    |_, _, _| async { Ok(serde_json::json!({"origin": "forced"})) },
+                ),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert_eq!(forced.payload["origin"], "forced");
+            assert!(!normal.is_finished());
+
+            release_tx.send(()).unwrap();
+            assert_eq!(normal.await.unwrap().unwrap().payload["origin"], "normal");
+            assert_eq!(registry_len(&state), 0);
         });
     }
     #[test]
@@ -1496,6 +1710,14 @@ mod acceptance_tests {
             "incidents/soccer/1873661",
             "statistics/soccer/1873661",
             "lineups/soccer/1873661",
+            "stage/soccer/england/premier-league/0?MD=1",
+            "stage/soccer/spain/laliga/0?MD=1",
+            "stage/soccer/italy/serie-a/0?MD=1",
+            "stage/soccer/germany/bundesliga/0?MD=1",
+            "stage/soccer/france/ligue-1/0?MD=1",
+            "stage/soccer/champions-league/league-stage/0?MD=1",
+            "stage/soccer/europa-league/league-stage/0?MD=1",
+            "stage/soccer/conference-league/league-stage/0?MD=1",
         ] {
             assert!(build_url("livescore", path).is_ok(), "{path}");
         }
@@ -1505,6 +1727,7 @@ mod acceptance_tests {
                 .as_str(),
             "https://prod-public-api.livescore.com/v1/api/app/date/soccer/20261108/9?MD=1"
         );
+        let too_long = format!("stage/soccer/{}/premier-league/0?MD=1", "a".repeat(65));
         for path in [
             "date/soccer/20261108/15?MD=1",
             "date/soccer/20261108/-13?MD=1",
@@ -1527,6 +1750,19 @@ mod acceptance_tests {
             "incidents/soccer/1873661?foo=1",
             "incidents/rugby/1873661",
             "statistics/soccer/",
+            "stage/soccer/England/premier-league/0?MD=1",
+            "stage/soccer/england/Premier-League/0?MD=1",
+            "stage/soccer//premier-league/0?MD=1",
+            "stage/soccer/england//0?MD=1",
+            "stage/soccer/../premier-league/0?MD=1",
+            "stage/soccer/england/premier-league/1?MD=1",
+            "stage/soccer/england/premier-league/0",
+            "stage/soccer/england/premier-league/0?MD=2",
+            "stage/soccer/england/premier-league/0?MD=1&x=1",
+            "stage/soccer/england/premier-league/extra/0?MD=1",
+            "stage/rugby/england/premier-league/0?MD=1",
+            "stage/soccer/eng_land/premier-league/0?MD=1",
+            too_long.as_str(),
         ] {
             assert!(build_url("livescore", path).is_err(), "{path}");
         }
@@ -1551,6 +1787,40 @@ mod acceptance_tests {
         assert_eq!(
             ttl_ms("livescore", "lineups/soccer/1873661", &empty),
             60_000
+        );
+        let stage_path = "stage/soccer/england/premier-league/0?MD=1";
+        let live_num = serde_json::json!({
+            "Stages": [{ "LeagueTable": { "L": [{ "Tables": [{ "team": [{ "Ipr": 0 }, { "Ipr": 1 }] }] }] } }]
+        });
+        let live_bool = serde_json::json!({
+            "Stages": [{ "LeagueTable": { "L": [{ "Tables": [{ "team": [{ "Ipr": true }] }] }] } }]
+        });
+        let idle = serde_json::json!({
+            "Stages": [{ "LeagueTable": { "L": [{ "Tables": [{ "team": [{ "Ipr": 0 }, { "Ipr": false }] }] }] } }]
+        });
+        assert_eq!(ttl_ms("livescore", stage_path, &live_num), 25_000);
+        assert_eq!(ttl_ms("livescore", stage_path, &live_bool), 25_000);
+        assert_eq!(ttl_ms("livescore", stage_path, &idle), 120_000);
+        assert_eq!(ttl_ms("livescore", stage_path, &empty), 120_000);
+        assert_eq!(
+            ttl_ms(
+                "sportscore",
+                "standings/?sport=football&slug=english-premier-league",
+                &empty
+            ),
+            120_000
+        );
+        assert_eq!(
+            ttl_ms(
+                "sportscore",
+                "standings/?sport=football&slug=united-states-major-league-soccer",
+                &empty
+            ),
+            120_000
+        );
+        assert_eq!(
+            ttl_ms("jolpica", "2026/driverStandings.json", &empty),
+            15 * 60_000
         );
         assert_eq!(
             ttl_ms("espn", "eng.1/scoreboard?dates=20261108", &empty),

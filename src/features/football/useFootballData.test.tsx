@@ -182,3 +182,22 @@ it('notifies the storage mirror about catalogue and season changes', async () =>
     window.removeEventListener('sportsdesk-storage-changed', listener);
   }
 });
+
+it('passes force: true only on manual reload and not on initial load', async () => {
+  await act(async () => root.render(<Probe />));
+  expect(
+    vi
+      .mocked(api)
+      .mock.calls.some(
+        ([, , options]) => (options as { force?: boolean } | undefined)?.force === true,
+      ),
+  ).toBe(false);
+
+  vi.mocked(api).mockClear();
+  await act(async () => current.reload());
+  expect(api).toHaveBeenCalledWith(
+    'pitch',
+    `leagues/${EPL}/matches?season=2032%2F2033&status=all`,
+    { force: true },
+  );
+});

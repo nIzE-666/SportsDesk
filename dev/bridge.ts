@@ -31,6 +31,7 @@ const BASES: Record<string, string> = {
 const ALLOWED_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
 const MAX_BODY = 12 * 1024 * 1024;
 const FETCH_TIMEOUT = 15000;
+const FORCE_MIN_AGE_MS = 5_000;
 const OPENF1_MIN_INTERVAL_MS = 500;
 const OPENF1_PER_MINUTE = 30;
 const OPENF1_MAX_WAIT_MS = 90_000;
@@ -147,8 +148,40 @@ function reserveOpenF1(): Promise<void> {
   });
 }
 
+function liveScoreStageHasLive(payload: unknown): boolean {
+  if (!payload || typeof payload !== 'object') return false;
+  const stages = (payload as Record<string, unknown>).Stages;
+  if (!Array.isArray(stages)) return false;
+  for (const stage of stages) {
+    if (!stage || typeof stage !== 'object') continue;
+    const leagueTable = (stage as Record<string, unknown>).LeagueTable;
+    if (!leagueTable || typeof leagueTable !== 'object') continue;
+    const lists = (leagueTable as Record<string, unknown>).L;
+    if (!Array.isArray(lists)) continue;
+    for (const entry of lists) {
+      if (!entry || typeof entry !== 'object') continue;
+      const tables = (entry as Record<string, unknown>).Tables;
+      if (!Array.isArray(tables)) continue;
+      for (const table of tables) {
+        if (!table || typeof table !== 'object') continue;
+        const teams = (table as Record<string, unknown>).team;
+        if (!Array.isArray(teams)) continue;
+        for (const team of teams) {
+          if (!team || typeof team !== 'object') continue;
+          const ipr = (team as Record<string, unknown>).Ipr;
+          if (ipr === 1 || ipr === true) return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
 export function ttlFor(source: string, path: string, payload: unknown): number {
   if (source === 'livescore') {
+    if (path.startsWith('stage/')) {
+      return liveScoreStageHasLive(payload) ? 25_000 : 2 * 60 * 1000;
+    }
     if (
       path.startsWith('live/') ||
       path.startsWith('scoreboard/') ||
@@ -164,10 +197,13 @@ export function ttlFor(source: string, path: string, payload: unknown): number {
   if (source === 'pitch' && p.startsWith('date/')) return pitchDateCacheTtl(path, payload);
   if (source === 'pitch' && p.startsWith('matches/')) return 60_000;
   if (source === 'openf1') return 24 * 60 * 60 * 1000;
-  if (p.includes('standing')) return 15 * 60 * 1000;
-  if (source === 'sportscore' && (p.includes('premier-league') || p.includes('spanish-la-liga'))) {
-    return 15 * 60 * 1000;
+  if (
+    source === 'sportscore' &&
+    (p.includes('standing') || p.includes('premier-league') || p.includes('spanish-la-liga'))
+  ) {
+    return 2 * 60 * 1000;
   }
+  if (p.includes('standing')) return 15 * 60 * 1000;
   if (source === 'espn' && p.includes('/summary')) {
     return 15 * 1000;
   }
@@ -248,13 +284,16 @@ function validLiveScoreOffset(value: string): boolean {
 }
 
 /** Mirrors `valid_livescore_path` in `src-tauri/src/bridge.rs`. */
-function validLiveScorePath(path: string): boolean {
+export function validLiveScorePath(path: string): boolean {
   const listMatch = /^(?:date\/soccer\/(\d{8})\/(-?\d+)|live\/soccer\/(-?\d+))\?MD=1$/.exec(path);
   if (listMatch) {
     const date = listMatch[1];
     return (
       (!date || validCompactDate(date)) && validLiveScoreOffset((listMatch[3] ?? listMatch[2])!)
     );
+  }
+  if (/^stage\/soccer\/[a-z0-9-]{1,64}\/[a-z0-9-]{1,64}\/0\?MD=1$/.test(path)) {
+    return true;
   }
   return /^(?:scoreboard|incidents|statistics|lineups)\/soccer\/\d{1,24}$/.test(path);
 }
@@ -390,9 +429,18 @@ async function fetchUpstream(
   }
 }
 
-async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
+export function __resetApiCacheForTest(): void {
+  cache.clear();
+}
+
+export async function handleApi(
+  _req: IncomingMessage,
+  res: ServerResponse,
+  url: URL,
+): Promise<void> {
   const source = url.searchParams.get('source') || '';
   const path = url.searchParams.get('path') || '';
+  const force = url.searchParams.get('force') === '1';
   if (!source || !path)
     return json(res, 400, {
       error: new DataError('InvalidPath', 'Не указан источник или путь.').failure(),
@@ -410,8 +458,9 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
   const now = Date.now();
   const entry = cache.get(key);
   if (entry) {
+    const age = now - entry.fetchedAt;
     const ttl = ttlFor(source, path, entry.payload);
-    if (now - entry.fetchedAt < ttl) {
+    if ((!force || age < FORCE_MIN_AGE_MS) && age < ttl) {
       return json(res, 200, {
         payload: entry.payload,
         source,

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpRight, ChevronRight, EyeOff, GitBranch, Search, X } from 'lucide-react';
 import { useViewState } from '../../lib/useViewState';
 import { usePageScroll } from '../../lib/usePageScroll';
@@ -18,6 +18,13 @@ import {
 import { SourceLine } from '../../components/SourceLine';
 import { MatchDetailView } from '../football/MatchDetailView';
 import { MatchList } from '../football/MatchList';
+import { clubKey } from '../football/clubNames';
+import {
+  shouldAutoRefreshStandings,
+  standingsPrimaryResource,
+  standingsResourcesFor,
+  type StandingsSource,
+} from '../football/standingsData';
 import {
   StandingsTable,
   type StandingsTableRow,
@@ -50,12 +57,15 @@ import {
 } from './cups';
 import type { MatchSummary } from '../football/types';
 import { openExternal } from '../../lib/bridge';
+import { resourceKey, retainResource } from '../../lib/resourceHealth';
 import { useDataRecovery } from '../../lib/useDataRecovery';
 import { classifyMatchStatus } from '../../lib/sportsIdentity';
 import { CHAMPIONS_LEAGUE_ID } from '../../lib/navigation';
 import { UclError, UclLoading } from './uclStates';
 import { UclMatchRow } from './UclMatchRow';
 import './ucl.css';
+
+const LIVE_TABLE_POLL_MS = 30_000;
 
 export type TournamentTab = 'matches' | 'table' | 'bracket' | 'clubs' | 'players';
 export type UclTab = TournamentTab;
@@ -93,6 +103,7 @@ function tableRow(row: UclTableRow | CupTableRow): StandingsTableRow {
     goalsAgainst: row.ga,
     goalDifference: row.gd,
     points: row.points,
+    live: row.live,
   };
 }
 
@@ -134,19 +145,47 @@ export function TournamentView({
     stale: boolean;
   } | null>(null);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [refresh, setRefresh] = useState(0);
+  const [autoSeq, setAutoSeq] = useState(0);
+  const [manualSeq, setManualSeq] = useState(0);
+  const [tableAutoTick, setTableAutoTick] = useState(0);
+  const triggerManualRefresh = useCallback(() => setManualSeq((value) => value + 1), []);
+  const seasonManualRef = useRef(0);
+  const tableManualRef = useRef(0);
+  const scorersManualRef = useRef(0);
+  const loadedSeasonScopeRef = useRef<string | null>(null);
+  const loadedTableScopeRef = useRef<string | null>(null);
+
+  const primaryTableResource = useMemo(
+    () =>
+      sportscoreSlug
+        ? (standingsPrimaryResource(competitionId) ?? standingsPrimaryResource(sportscoreSlug))
+        : null,
+    [competitionId, sportscoreSlug],
+  );
+
   useDataRecovery(
     (key) =>
       key === 'pitch:leagues' ||
       key.startsWith(`pitch:leagues/${competitionId}/`) ||
-      (key.startsWith('sportscore:') && !!sportscoreSlug && key.includes(`slug=${sportscoreSlug}`)),
-    () => setRefresh((value) => value + 1),
+      (key.startsWith('sportscore:') &&
+        !!sportscoreSlug &&
+        key.includes(`slug=${sportscoreSlug}`)) ||
+      standingsResourcesFor(competitionId).some(
+        (resource) => key === resourceKey(resource.source, resource.path),
+      ),
+    () => setAutoSeq((value) => value + 1),
   );
 
   const [tableGroups, setTableGroups] = useState<TableGroup[] | null>(null);
   const [tableBusy, setTableBusy] = useState(false);
   const [tableError, setTableError] = useState<string | null>(null);
+  const [tableSource, setTableSource] = useState<StandingsSource | null>(null);
+  const [tablePath, setTablePath] = useState<string | null>(null);
+  const [tableFetchedAt, setTableFetchedAt] = useState<string | null>(null);
+  const [tableStale, setTableStale] = useState(false);
+  const [tableHasLive, setTableHasLive] = useState(false);
   const [bracket, setBracket] = useState<BracketData | null>(null);
   const [bracketBusy, setBracketBusy] = useState(false);
   const [bracketError, setBracketError] = useState<string | null>(null);
@@ -176,6 +215,21 @@ export function TournamentView({
   const [revealedTableScope, setRevealedTableScope] = useState<string | null>(null);
   const [revealedPlayersScope, setRevealedPlayersScope] = useState<string | null>(null);
   const activeMatch = matchId !== undefined ? matchId : selectedMatch;
+
+  const retainedTableSource = tableSource ?? primaryTableResource?.source ?? null;
+  const retainedTablePath = tablePath ?? primaryTableResource?.path ?? null;
+  useEffect(() => {
+    if (
+      tab !== 'table' ||
+      !season ||
+      season !== currentSeason ||
+      !retainedTableSource ||
+      !retainedTablePath
+    ) {
+      return undefined;
+    }
+    return retainResource(retainedTableSource, retainedTablePath);
+  }, [tab, season, currentSeason, retainedTableSource, retainedTablePath]);
 
   usePageScroll(`${viewScope}.${season}.${activeMatch ? `match.${activeMatch}` : tab}`);
   const previousContext = useRef(`${tab}.${season}`);
@@ -217,82 +271,162 @@ export function TournamentView({
     return () => {
       active = false;
     };
-  }, [isUcl, competitionId, refresh]);
+  }, [isUcl, competitionId, autoSeq, manualSeq]);
 
   useEffect(() => {
     if (!season || !currentSeason) return;
     let active = true;
-    setLoading(true);
-    setError(null);
-    setData(null);
-    setBracket(null);
-    setTableGroups(null);
+    const force = manualSeq > seasonManualRef.current;
+    queueMicrotask(() => {
+      if (active) seasonManualRef.current = manualSeq;
+    });
+    const scope = `${competitionId}:${season}`;
+    const sameScope = loadedSeasonScopeRef.current === scope;
+    if (sameScope) {
+      setRefreshing(true);
+    } else {
+      setLoading(true);
+      setError(null);
+      setData(null);
+      setBracket(null);
+      setTableGroups(null);
+      setTableSource(null);
+      setTablePath(null);
+      setTableFetchedAt(null);
+      setTableStale(false);
+      setTableHasLive(false);
+      setTableError(null);
+      loadedTableScopeRef.current = null;
+    }
     setString(seasonKey, season);
     const request: Promise<UclSeasonData> = isUcl
-      ? fetchUclSeason(season)
-      : fetchCupSeason(competitionId, season);
+      ? fetchUclSeason(season, force ? { force: true } : undefined)
+      : fetchCupSeason(competitionId, season, force ? { force: true } : undefined);
     request
       .then((result) => {
         if (!active) return;
+        loadedSeasonScopeRef.current = scope;
         setData({
           matches: result.matches,
           fetchedAt: result.fetchedAt,
           stale: result.stale,
         });
         setSeasons(result.seasons);
+        setError(null);
       })
       .catch((reason) => {
-        if (active)
+        if (!active) return;
+        if (sameScope) {
+          setData((prev) => (prev ? { ...prev, stale: true } : prev));
+        } else {
           setError(reason instanceof Error ? reason.message : 'Не удалось загрузить турнир.');
+        }
       })
       .finally(() => {
-        if (active) setLoading(false);
+        if (!active) return;
+        setLoading(false);
+        setRefreshing(false);
       });
     return () => {
       active = false;
     };
-  }, [season, currentSeason, competitionId, isUcl, seasonKey, refresh]);
+  }, [season, currentSeason, competitionId, isUcl, seasonKey, autoSeq, manualSeq]);
 
   useEffect(() => {
-    if (tab !== 'table' || !sportscoreSlug) return;
+    if (tab !== 'table' || !sportscoreSlug) {
+      tableManualRef.current = manualSeq;
+      return;
+    }
+    if (!season || !currentSeason) return;
     if (season !== currentSeason) {
+      tableManualRef.current = manualSeq;
       setTableGroups(null);
       setTableError(null);
+      setTableSource(null);
+      setTablePath(null);
+      setTableFetchedAt(null);
+      setTableStale(false);
+      setTableHasLive(false);
+      loadedTableScopeRef.current = null;
       return;
     }
     let active = true;
+    const force = manualSeq > tableManualRef.current;
+    queueMicrotask(() => {
+      if (active) tableManualRef.current = manualSeq;
+    });
+    const scope = `${competitionId}:${season}`;
+    const sameTableScope = loadedTableScopeRef.current === scope;
+    if (!sameTableScope) {
+      setTableGroups(null);
+      setTableSource(null);
+      setTablePath(null);
+      setTableFetchedAt(null);
+      setTableStale(false);
+      setTableHasLive(false);
+    }
+    const controller = new AbortController();
     setTableBusy(true);
     setTableError(null);
-    const request = isUcl ? fetchUclStandings() : fetchCupStandings(sportscoreSlug);
+    const options = force
+      ? { force: true, signal: controller.signal }
+      : { signal: controller.signal };
+    const request = isUcl ? fetchUclStandings(options) : fetchCupStandings(sportscoreSlug, options);
     request
       .then((result) => {
         if (!active) return;
+        loadedTableScopeRef.current = scope;
         setTableGroups(
           result.groups.map((group) => ({
             name: group.name,
             rows: group.rows.map(tableRow),
           })),
         );
+        setTableSource(result.source ?? 'sportscore');
+        setTablePath(result.path ?? null);
+        setTableFetchedAt(result.fetchedAt || null);
+        setTableStale(Boolean(result.stale));
+        setTableHasLive(Boolean(result.hasLive));
+        setTableError(null);
       })
       .catch((reason) => {
-        if (active)
-          setTableError(reason instanceof Error ? reason.message : 'Не удалось загрузить таблицу.');
+        if (!active) return;
+        setTableError(reason instanceof Error ? reason.message : 'Не удалось загрузить таблицу.');
+        setTableStale(true);
       })
       .finally(() => {
         if (active) setTableBusy(false);
       });
     return () => {
       active = false;
+      controller.abort();
     };
-  }, [tab, sportscoreSlug, season, currentSeason, isUcl, refresh]);
+  }, [
+    tab,
+    sportscoreSlug,
+    season,
+    currentSeason,
+    competitionId,
+    isUcl,
+    autoSeq,
+    manualSeq,
+    tableAutoTick,
+  ]);
 
   useEffect(() => {
-    if (tab !== 'players' || !isUcl || season !== currentSeason) return;
+    if (tab !== 'players' || !isUcl || season !== currentSeason) {
+      scorersManualRef.current = manualSeq;
+      return;
+    }
     let active = true;
+    const force = manualSeq > scorersManualRef.current;
+    queueMicrotask(() => {
+      if (active) scorersManualRef.current = manualSeq;
+    });
     setScorers([]);
     setScorerError(null);
     setScorersBusy(true);
-    fetchUclScorers(ranking)
+    fetchUclScorers(ranking, force ? { force: true } : undefined)
       .then((result) => {
         if (active) setScorers(result.players);
       })
@@ -308,7 +442,7 @@ export function TournamentView({
     return () => {
       active = false;
     };
-  }, [tab, isUcl, season, currentSeason, ranking, refresh]);
+  }, [tab, isUcl, season, currentSeason, ranking, autoSeq, manualSeq]);
 
   useEffect(() => {
     if (tab !== 'bracket' || !data || !season) return;
@@ -355,6 +489,52 @@ export function TournamentView({
   const timezone = useUserTimezone();
   const spoilers = useSpoilerSet();
   const matches = data?.matches ?? [];
+  const shouldPollTable =
+    tab === 'table' &&
+    !!sportscoreSlug &&
+    season !== '' &&
+    season === currentSeason &&
+    shouldAutoRefreshStandings(tableHasLive, matches);
+
+  useEffect(() => {
+    if (!shouldPollTable) return;
+    let timer: ReturnType<typeof setInterval> | null = null;
+    const tick = () => setTableAutoTick((value) => value + 1);
+    const start = () => {
+      if (timer !== null) return;
+      timer = setInterval(() => {
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+        tick();
+      }, LIVE_TABLE_POLL_MS);
+    };
+    const stop = () => {
+      if (timer !== null) {
+        clearInterval(timer);
+        timer = null;
+      }
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        stop();
+      } else {
+        tick();
+        start();
+      }
+    };
+    if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
+      start();
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }
+    return () => {
+      stop();
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
+    };
+  }, [shouldPollTable]);
+
   const finishedMatches = matches.filter(
     (match) => classifyMatchStatus(match.status, match.status_text) === 'finished',
   );
@@ -362,12 +542,25 @@ export function TournamentView({
     .filter((match) => spoilers.has(spoilerKey('football', match.id)))
     .map((match) => match.id)
     .sort();
-  const spoilerScope =
+  const hiddenStandingsIds = matches
+    .filter((match) => {
+      const state = classifyMatchStatus(match.status, match.status_text);
+      return (
+        (state === 'finished' || state === 'live') && spoilers.has(spoilerKey('football', match.id))
+      );
+    })
+    .map((match) => match.id)
+    .sort();
+  const tableSpoilerScope =
+    hiddenStandingsIds.length > 0
+      ? `${competitionId}:${season}:${hiddenStandingsIds.join(',')}`
+      : null;
+  const playersSpoilerScope =
     hiddenFinishedIds.length > 0
       ? `${competitionId}:${season}:${hiddenFinishedIds.join(',')}`
       : null;
-  const tableGated = spoilerScope !== null && revealedTableScope !== spoilerScope;
-  const playersGated = spoilerScope !== null && revealedPlayersScope !== spoilerScope;
+  const tableGated = tableSpoilerScope !== null && revealedTableScope !== tableSpoilerScope;
+  const playersGated = playersSpoilerScope !== null && revealedPlayersScope !== playersSpoilerScope;
   const played = finishedMatches.filter(
     (match) =>
       !spoilers.has(spoilerKey('football', match.id)) &&
@@ -386,6 +579,21 @@ export function TournamentView({
     }
     return [...map.values()].sort((a, b) => a.name.localeCompare(b.name));
   }, [data]);
+  const teamLogos = useMemo(() => {
+    const grouped = new Map<string, string[]>();
+    for (const team of teams) {
+      if (!team.image_url) continue;
+      const key = clubKey(team.name);
+      const list = grouped.get(key) ?? [];
+      list.push(team.image_url);
+      grouped.set(key, list);
+    }
+    const unique = new Map<string, string>();
+    for (const [key, logos] of grouped) {
+      if (logos.length === 1 && logos[0]) unique.set(key, logos[0]);
+    }
+    return unique;
+  }, [teams]);
   const statTiles = statSummaryTiles({
     teams: teams.length,
     played: played.length,
@@ -470,8 +678,9 @@ export function TournamentView({
         <Button
           small
           variant="quiet"
-          onClick={() => setRefresh((value) => value + 1)}
+          onClick={triggerManualRefresh}
           disabled={loading}
+          busy={refreshing || (tab === 'table' && tableBusy && tableGroups !== null)}
         >
           Обновить
         </Button>
@@ -482,7 +691,7 @@ export function TournamentView({
         <UclError
           title="Турнир временно недоступен"
           message={error}
-          onRetry={() => setRefresh((value) => value + 1)}
+          onRetry={triggerManualRefresh}
         />
       )}
       {data?.stale && (
@@ -585,13 +794,13 @@ export function TournamentView({
         <Panel>
           {season !== currentSeason ? (
             <EmptyState message="Архивная таблица недоступна — таблица есть только для текущего сезона." />
-          ) : tableError ? (
+          ) : tableError && tableGroups === null ? (
             <UclError
               title="Таблица недоступна"
               message={tableError}
-              onRetry={() => setRefresh((value) => value + 1)}
+              onRetry={triggerManualRefresh}
             />
-          ) : tableBusy || tableGroups === null ? (
+          ) : tableGroups === null ? (
             <UclLoading label="Загрузка таблицы…" rows={8} />
           ) : tableGated ? (
             <div className="spoiler-gate" role="region" aria-label="Таблица скрыта">
@@ -602,20 +811,34 @@ export function TournamentView({
                 <strong>Таблица скрыта</strong>
                 <p>В этом сезоне есть скрытые матчи — очки и разница мячей могут раскрыть счёт.</p>
               </div>
-              <Button onClick={() => setRevealedTableScope(spoilerScope)}>Показать таблицу</Button>
+              <Button onClick={() => setRevealedTableScope(tableSpoilerScope)}>
+                Показать таблицу
+              </Button>
             </div>
           ) : hasTableRows ? (
             <>
-              {isUcl && (
+              {tableError && (
+                <div className="standings-refresh-warning" role="status" title={tableError}>
+                  <Badge variant="warning">
+                    Не удалось обновить таблицу · показаны прежние данные
+                  </Badge>
+                </div>
+              )}
+              {(isUcl || tableHasLive) && (
                 <div className="standings-legend">
-                  <span>
-                    <i className="standings-legend__dot standings-legend__dot--direct" />
-                    Места 1–8
-                  </span>
-                  <span>
-                    <i className="standings-legend__dot standings-legend__dot--playoff" />
-                    Места 9–24
-                  </span>
+                  {isUcl && (
+                    <>
+                      <span>
+                        <i className="standings-legend__dot standings-legend__dot--direct" />
+                        Места 1–8
+                      </span>
+                      <span>
+                        <i className="standings-legend__dot standings-legend__dot--playoff" />
+                        Места 9–24
+                      </span>
+                    </>
+                  )}
+                  {tableHasLive && <Badge variant="live">Включая идущие матчи</Badge>}
                 </div>
               )}
               <div className="ucl-table-groups">
@@ -624,7 +847,10 @@ export function TournamentView({
                     {group.name && <h2 className="ui-section-title">{group.name}</h2>}
                     <StandingsTable
                       ariaLabel={group.name ?? 'Турнирная таблица'}
-                      rows={group.rows}
+                      rows={group.rows.map((row) => ({
+                        ...row,
+                        logo: teamLogos.get(clubKey(row.team)) ?? row.logo,
+                      }))}
                       zones={isUcl ? UCL_ZONES : []}
                       onTeam={(row) => teamMatches(row.team)}
                     />
@@ -657,7 +883,7 @@ export function TournamentView({
             <UclError
               title="Не удалось загрузить сетку"
               message={bracketError}
-              onRetry={() => setRefresh((value) => value + 1)}
+              onRetry={triggerManualRefresh}
             />
           )}
           {!bracketBusy && bracket && bracket.ties.length === 0 && (
@@ -737,7 +963,7 @@ export function TournamentView({
                   <strong>Рейтинг скрыт</strong>
                   <p>В этом сезоне есть скрытые матчи — статистика игроков может раскрыть счёт.</p>
                 </div>
-                <Button onClick={() => setRevealedPlayersScope(spoilerScope)}>
+                <Button onClick={() => setRevealedPlayersScope(playersSpoilerScope)}>
                   Показать рейтинг
                 </Button>
               </div>
@@ -745,7 +971,7 @@ export function TournamentView({
               <UclError
                 title="Рейтинг недоступен"
                 message={scorerError}
-                onRetry={() => setRefresh((value) => value + 1)}
+                onRetry={triggerManualRefresh}
               />
             ) : scorersBusy ? (
               <UclLoading label="Загружаем рейтинг игроков…" rows={4} />
@@ -794,8 +1020,30 @@ export function TournamentView({
       )}
 
       <SourceLine
-        sources={sportscoreSlug ? ['pitch', 'sportscore'] : ['pitch']}
-        fetchedAt={data?.fetchedAt}
+        sources={
+          tab === 'table' && season === currentSeason
+            ? (tableSource ??
+              primaryTableResource?.source ??
+              (sportscoreSlug ? 'sportscore' : null))
+              ? [
+                  'pitch',
+                  (tableSource ?? primaryTableResource?.source ?? 'sportscore') as StandingsSource,
+                ]
+              : ['pitch']
+            : sportscoreSlug
+              ? ['pitch', 'sportscore']
+              : ['pitch']
+        }
+        fetchedAt={
+          tab === 'table' && season === currentSeason
+            ? (tableFetchedAt ?? data?.fetchedAt)
+            : data?.fetchedAt
+        }
+        stale={
+          tab === 'table' && season === currentSeason
+            ? (tableStale && tableGroups !== null) || Boolean(data?.stale)
+            : Boolean(data?.stale)
+        }
       />
 
       <Dialog

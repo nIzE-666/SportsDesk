@@ -50,11 +50,25 @@ it('never labels the previous season data as the newly selected season while loa
   expect(host.textContent).toContain('Источник недоступен');
   expect(host.textContent).not.toContain('Сезон 2025');
 });
-it('retains valid same-season data when a manual refresh fails', async () => {
+it('retains valid same-season data when a manual refresh fails and sends force only on manual reload', async () => {
   vi.mocked(api).mockResolvedValueOnce(reply('Сезон 2025'));
   await act(async () => root.render(<Screen path="2025.json" />));
+  expect(api).toHaveBeenNthCalledWith(1, 'jolpica', '2025.json');
+
   vi.mocked(api).mockRejectedValueOnce(new Error('Нет сети'));
   await act(async () => host.querySelector<HTMLButtonElement>('button')!.click());
+  expect(api).toHaveBeenNthCalledWith(2, 'jolpica', '2025.json', { force: true });
   expect(host.textContent).toContain('Сезон 2025');
   expect(host.textContent).toContain('Нет сети');
+
+  // Background recovery reload does NOT send force: true.
+  vi.mocked(api).mockResolvedValueOnce(reply('Сезон 2025 (восстановлен)'));
+  await act(async () => {
+    window.dispatchEvent(
+      new CustomEvent('sportsdesk-data-recovered', { detail: { key: 'jolpica:2025.json' } }),
+    );
+    await new Promise((r) => setTimeout(r, 0));
+  });
+  expect(api).toHaveBeenNthCalledWith(3, 'jolpica', '2025.json');
+  expect(host.textContent).toContain('Сезон 2025 (восстановлен)');
 });

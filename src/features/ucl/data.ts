@@ -1,4 +1,9 @@
 import { api } from '../../lib/bridge';
+import {
+  fetchCompetitionStandings,
+  type StandingRow,
+  type StandingsSource,
+} from '../football/standingsData';
 import type { MatchSummary, TeamRef } from '../football/types';
 
 /**
@@ -170,7 +175,10 @@ export async function uclSeasons(): Promise<string[]> {
   return loadSeasons();
 }
 
-export async function fetchUclSeason(season: string): Promise<UclSeasonData> {
+export async function fetchUclSeason(
+  season: string,
+  options: { force?: boolean } = {},
+): Promise<UclSeasonData> {
   const requested = season.trim();
   if (!requested) {
     throw new Error('Сезон Лиги чемпионов не выбран.');
@@ -182,7 +190,7 @@ export async function fetchUclSeason(season: string): Promise<UclSeasonData> {
   }
 
   const path = `leagues/${UCL_ID}/matches?season=${encodeURIComponent(requested)}&status=all`;
-  const reply = await api(PITCH, path);
+  const reply = options.force ? await api(PITCH, path, { force: true }) : await api(PITCH, path);
 
   const payload = reply.payload;
   const data = isRecord(payload) && isRecord(payload.data) ? payload.data : undefined;
@@ -205,7 +213,7 @@ export async function fetchUclSeason(season: string): Promise<UclSeasonData> {
 }
 
 // -----
-// Standings (SportScore, current season only)
+// Standings (LiveScore primary with SportScore fallback, current season only)
 // -----
 
 export type UclTableRow = {
@@ -221,64 +229,54 @@ export type UclTableRow = {
   ga: number | null;
   gd: number | null;
   points: number | null;
+  live?: boolean;
 };
 
-function parseTableRow(raw: unknown): UclTableRow | undefined {
-  if (!isRecord(raw)) return undefined;
-  const team = asString(raw.team);
-  const position = asInt(raw.pos);
-  if (!team || position === null) return undefined;
+function mapStandingRow(row: StandingRow): UclTableRow {
   return {
-    position,
-    team,
-    logo: asString(raw.team_logo),
-    slug: asString(raw.team_slug),
-    played: asInt(raw.p),
-    wins: asInt(raw.w),
-    draws: asInt(raw.d),
-    losses: asInt(raw.l),
-    gf: asInt(raw.gf),
-    ga: asInt(raw.ga),
-    gd: asInt(raw.gd),
-    points: asInt(raw.pts),
+    position: row.position,
+    team: row.team,
+    logo: row.logo,
+    slug: row.slug,
+    played: row.played,
+    wins: row.wins,
+    draws: row.draws,
+    losses: row.losses,
+    gf: row.goalsFor,
+    ga: row.goalsAgainst,
+    gd: row.goalDifference,
+    points: row.points,
+    live: row.live,
   };
 }
 
-export async function fetchUclStandings(): Promise<{
+export async function fetchUclStandings(
+  options: { force?: boolean; signal?: AbortSignal } = {},
+): Promise<{
   groups: Array<{ name?: string; rows: UclTableRow[] }>;
   fetchedAt: string;
   stale: boolean;
+  source: StandingsSource;
+  path: string;
+  hasLive: boolean;
 }> {
-  const reply = await api(
-    SPORTSCORE,
-    `standings/?sport=football&slug=${encodeURIComponent(SPORTSCORE_UCL_SLUG)}`,
-  );
-
-  const payload = reply.payload;
-  if (!isRecord(payload)) {
-    throw new Error('Источник вернул неожиданный формат таблицы Лиги чемпионов.');
-  }
-
-  const tables = asArray(payload.tables).filter(isRecord);
-  if (tables.length === 0) {
+  const result = await fetchCompetitionStandings(UCL_ID, {
+    force: options.force,
+    signal: options.signal,
+  });
+  if (result.groups.length === 0) {
     throw new Error('Таблица Лиги чемпионов пока недоступна.');
   }
-
-  const groups: Array<{ name?: string; rows: UclTableRow[] }> = [];
-  for (const table of tables) {
-    const rows: UclTableRow[] = [];
-    for (const rawRow of asArray(table.rows)) {
-      const row = parseTableRow(rawRow);
-      if (row) rows.push(row);
-    }
-    rows.sort((a, b) => a.position - b.position);
-    groups.push({ name: typeof table.group === 'string' ? table.group : undefined, rows });
-  }
-
   return {
-    groups,
-    fetchedAt: reply.fetchedAt,
-    stale: Boolean(reply.stale),
+    groups: result.groups.map((group) => ({
+      name: group.name,
+      rows: group.rows.map(mapStandingRow),
+    })),
+    fetchedAt: result.fetchedAt ?? '',
+    stale: result.stale,
+    source: result.source,
+    path: result.path,
+    hasLive: result.hasLive,
   };
 }
 
@@ -321,11 +319,14 @@ function parseScorer(raw: unknown): UclScorer | undefined {
 
 export async function fetchUclScorers(
   stat: 'goals' | 'assists' = 'goals',
+  options: { force?: boolean } = {},
 ): Promise<{ players: UclScorer[]; fetchedAt: string; stale: boolean }> {
   const path =
     `topscorers/?sport=football&slug=${encodeURIComponent(SPORTSCORE_UCL_SLUG)}` +
     `&limit=50&stat=${encodeURIComponent(stat)}`;
-  const reply = await api(SPORTSCORE, path);
+  const reply = options.force
+    ? await api(SPORTSCORE, path, { force: true })
+    : await api(SPORTSCORE, path);
 
   const payload = reply.payload;
   if (!isRecord(payload)) {

@@ -137,14 +137,17 @@ function browserFetch(input: string, init?: RequestInit): Promise<Response> {
 }
 
 /** Raw transport for data requests. Never used for rpc. */
-async function rawApi(source: Source, path: string): Promise<ApiReply> {
-  if (isCacheableRequest(source, path)) {
+async function rawApi(source: Source, path: string, force = false): Promise<ApiReply> {
+  if (force) {
+    responseCache.delete(cacheKey(source, path));
+  } else if (isCacheableRequest(source, path)) {
     const cached = readCachedReply(source, path);
     if (cached) return cached;
   }
   if (isTauri()) {
     try {
-      const reply = await invokeTauri<ApiReply>('api_request', { source, path });
+      const args = force ? { source, path, force: true } : { source, path };
+      const reply = await invokeTauri<ApiReply>('api_request', args);
       maybeIndexSportsPayload(source, path, reply);
       writeCachedReply(source, path, reply);
       return reply;
@@ -155,6 +158,7 @@ async function rawApi(source: Source, path: string): Promise<ApiReply> {
   let res: Response;
   try {
     const q = new URLSearchParams({ source, path });
+    if (force) q.set('force', '1');
     res = await browserFetch(`/bridge/api?${q.toString()}`);
   } catch {
     throw new ApiError('Upstream', 'Нет связи с локальным мостом разработки.');
@@ -192,15 +196,17 @@ async function rawApi(source: Source, path: string): Promise<ApiReply> {
 export async function api(
   source: Source,
   path: string,
-  options: { automatic?: boolean } = {},
+  options: { automatic?: boolean; force?: boolean } = {},
 ): Promise<ApiReply> {
   if (options.automatic) {
     const failure = beginAutomaticRequest(source, path);
     if (failure) throw asApiError(failure);
   }
-  const call = () => rawApi(source, path);
-  registerRetry(source, path, call);
-  return requestResource(source, path, call, options.automatic);
+  const force = Boolean(options.force);
+  const retryCall = () => rawApi(source, path, false);
+  registerRetry(source, path, retryCall);
+  const call = force ? () => rawApi(source, path, true) : retryCall;
+  return requestResource(source, path, call, options.automatic, force);
 }
 
 export async function rpc<T = any>(

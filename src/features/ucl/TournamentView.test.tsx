@@ -1,0 +1,296 @@
+// @vitest-environment jsdom
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { api } from '../../lib/bridge';
+import { viewState } from '../../lib/viewState';
+import { hideResult, revealResult } from '../spoilers/spoilerStore';
+import { ChampionsView } from './ChampionsView';
+import { CupsView } from './CupsView';
+import type { MatchSummary } from '../football/types';
+
+vi.mock('../../lib/bridge', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../lib/bridge')>()),
+  api: vi.fn(),
+}));
+
+const LIVE_UCL_TABLE = {
+  Stages: [
+    {
+      CompN: 'Champions League',
+      LeagueTable: {
+        L: [
+          {
+            Tables: [
+              {
+                LTT: 1,
+                team: [
+                  {
+                    rnk: 1,
+                    Tnm: 'Real Madrid',
+                    pld: 5,
+                    win: 4,
+                    drw: 1,
+                    lst: 0,
+                    gf: 12,
+                    ga: 4,
+                    gd: 8,
+                    pts: 13,
+                    Ipr: 1,
+                  },
+                  {
+                    rnk: 2,
+                    Tnm: 'Bayern Munich',
+                    pld: 5,
+                    win: 4,
+                    drw: 0,
+                    lst: 1,
+                    gf: 11,
+                    ga: 5,
+                    gd: 6,
+                    pts: 12,
+                    Ipr: 0,
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    },
+  ],
+};
+
+const makeMatch = (id: string, status: string): MatchSummary => ({
+  id,
+  status,
+  time_utc: '2026-10-25T19:00:00Z',
+  home_team: { id: 'rm', name: 'Real Madrid', image_url: 'https://example.com/rm.png' },
+  away_team: { id: 'fcb', name: 'Bayern Munich', image_url: 'https://example.com/fcb.png' },
+  score_home: 2,
+  score_away: 1,
+});
+
+let host: HTMLDivElement;
+let root: Root;
+
+beforeEach(() => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-10-25T19:30:00Z'));
+  localStorage.clear();
+  sessionStorage.clear();
+  viewState.reset();
+  vi.mocked(api).mockReset();
+  host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+});
+
+afterEach(async () => {
+  await act(async () => root.unmount());
+  host.remove();
+  vi.useRealTimers();
+});
+
+async function flush() {
+  await act(async () => {
+    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+  });
+}
+
+describe('TournamentView live standings, force refresh & spoiler S1', () => {
+  it('loads UCL live standings from LiveScore, passes force only on manual refresh, keeps table on transient error, and polls every 30s', async () => {
+    let failNextTable = false;
+    vi.mocked(api).mockImplementation(async (source, path) => {
+      if (source === 'pitch' && path === 'leagues') {
+        return {
+          source,
+          fetchedAt: '2026-10-25T19:30:00Z',
+          stale: false,
+          payload: {
+            data: {
+              leagues: [
+                { id: 'l_0bfbkO', seasons: ['2026/2027'] },
+                { id: 'l_38d9HA', seasons: ['2026/2027'] },
+              ],
+            },
+          },
+        };
+      }
+      if (source === 'pitch') {
+        return {
+          source,
+          fetchedAt: '2026-10-25T19:30:00Z',
+          stale: false,
+          payload: { data: { matches: [makeMatch('ucl-live-1', 'live')] } },
+        };
+      }
+      if (failNextTable) throw new Error('temporary outage');
+      if (source === 'livescore') {
+        return {
+          source,
+          fetchedAt: '2026-10-25T19:30:10Z',
+          stale: false,
+          payload: LIVE_UCL_TABLE,
+        };
+      }
+      return {
+        source,
+        fetchedAt: '2026-10-25T19:30:00Z',
+        stale: false,
+        payload: { tables: [{ rows: [] }] },
+      };
+    });
+
+    await act(async () => root.render(<ChampionsView tab="table" onTabChange={() => {}} />));
+    await flush();
+
+    expect(host.textContent).toContain('Real Madrid');
+    expect(host.textContent).toContain('Включая идущие матчи');
+    expect(host.querySelectorAll('.standings-table__live-dot')).toHaveLength(1);
+    expect(host.querySelector('.source-foot')?.textContent).toContain(
+      'Данные: PitchAPI, LiveScore',
+    );
+    expect(host.querySelector('.source-foot')?.textContent).not.toContain('Powered by SportScore');
+
+    // Initial load never sends force: true.
+    expect(
+      vi
+        .mocked(api)
+        .mock.calls.some(([, , opts]) => (opts as { force?: boolean } | undefined)?.force === true),
+    ).toBe(false);
+
+    // Manual «Обновить» sends force: true to season and standings requests.
+    vi.mocked(api).mockClear();
+    const refreshBtn = [...host.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'Обновить',
+    );
+    expect(refreshBtn).toBeDefined();
+    await act(async () => refreshBtn!.click());
+    await flush();
+
+    expect(vi.mocked(api)).toHaveBeenCalledWith(
+      'pitch',
+      'leagues/l_0bfbkO/matches?season=2026%2F2027&status=all',
+      { force: true },
+    );
+    expect(vi.mocked(api)).toHaveBeenCalledWith(
+      'livescore',
+      'stage/soccer/champions-league/league-stage/0?MD=1',
+      { force: true },
+    );
+
+    // 30s live auto-refresh polls ONLY the table without force: true, and keeps table visible on transient error.
+    vi.mocked(api).mockClear();
+    failNextTable = true;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+    await flush();
+
+    expect(vi.mocked(api)).toHaveBeenCalledWith(
+      'livescore',
+      'stage/soccer/champions-league/league-stage/0?MD=1',
+    );
+    expect(
+      vi
+        .mocked(api)
+        .mock.calls.some(([, , opts]) => (opts as { force?: boolean } | undefined)?.force === true),
+    ).toBe(false);
+    expect(host.textContent).toContain('Real Madrid');
+    expect(host.textContent).toContain('Не удалось обновить таблицу');
+  });
+
+  it('falls back to SportScore for Europa League table and preserves Powered by SportScore attribution', async () => {
+    vi.mocked(api).mockImplementation(async (source, path) => {
+      if (source === 'pitch' && path === 'leagues') {
+        return {
+          source,
+          fetchedAt: '2026-10-25T19:30:00Z',
+          stale: false,
+          payload: { data: { leagues: [{ id: 'l_38d9HA', seasons: ['2026/2027'] }] } },
+        };
+      }
+      if (source === 'pitch') {
+        return {
+          source,
+          fetchedAt: '2026-10-25T19:30:00Z',
+          stale: false,
+          payload: { data: { matches: [makeMatch('uel-1', 'finished')] } },
+        };
+      }
+      if (source === 'livescore') {
+        throw new Error('LiveScore down');
+      }
+      return {
+        source,
+        fetchedAt: '2026-10-25T19:30:00Z',
+        stale: false,
+        payload: {
+          tables: [{ rows: [{ pos: 1, team: 'Roma', p: 4, pts: 10 }] }],
+        },
+      };
+    });
+
+    await act(async () =>
+      root.render(<CupsView competitionId="l_38d9HA" tab="table" onTabChange={() => {}} />),
+    );
+    await flush();
+
+    expect(vi.mocked(api)).toHaveBeenCalledWith(
+      'livescore',
+      'stage/soccer/europa-league/league-stage/0?MD=1',
+    );
+    expect(vi.mocked(api)).toHaveBeenCalledWith(
+      'sportscore',
+      'standings/?sport=football&slug=uefa-europa-league',
+    );
+    expect(host.textContent).toContain('Roma');
+    expect(host.querySelector('.source-foot')?.textContent).toContain('Powered by SportScore');
+  });
+
+  it('gates UCL live standings behind spoiler protection when a live match is hidden', async () => {
+    hideResult({ kind: 'football', id: 'ucl-hidden-live' });
+    vi.mocked(api).mockImplementation(async (source, path) => {
+      if (source === 'pitch' && path === 'leagues') {
+        return {
+          source,
+          fetchedAt: '2026-10-25T19:30:00Z',
+          stale: false,
+          payload: { data: { leagues: [{ id: 'l_0bfbkO', seasons: ['2026/2027'] }] } },
+        };
+      }
+      if (source === 'pitch') {
+        return {
+          source,
+          fetchedAt: '2026-10-25T19:30:00Z',
+          stale: false,
+          payload: { data: { matches: [makeMatch('ucl-hidden-live', 'live')] } },
+        };
+      }
+      return {
+        source,
+        fetchedAt: '2026-10-25T19:30:10Z',
+        stale: false,
+        payload: LIVE_UCL_TABLE,
+      };
+    });
+
+    await act(async () => root.render(<ChampionsView tab="table" onTabChange={() => {}} />));
+    await flush();
+
+    expect(host.textContent).toContain('Таблица скрыта');
+    expect(host.textContent).not.toContain('Real Madrid');
+    expect(host.textContent).not.toContain('Включая идущие матчи');
+
+    const reveal = [...host.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Показать таблицу'),
+    );
+    expect(reveal).toBeDefined();
+    await act(async () => reveal!.click());
+    expect(host.textContent).toContain('Real Madrid');
+    expect(host.textContent).toContain('Включая идущие матчи');
+    await act(async () => revealResult('football', 'ucl-hidden-live'));
+  });
+});

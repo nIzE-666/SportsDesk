@@ -29,7 +29,8 @@ interface ResourceState {
   consumers: number;
 }
 const states = new Map<string, ResourceState>(),
-  requests = new Map<string, Promise<Reply>>();
+  requests = new Map<string, Promise<Reply>>(),
+  forcedRequests = new Map<string, Promise<Reply>>();
 const listeners = new Set<() => void>(),
   BACKOFF = [5000, 10000, 20000, 40000, 60000];
 export const MAX_AUTO_RETRIES = 5;
@@ -103,10 +104,9 @@ function emit() {
       }),
     )
     .sort((a, b) => a.key.localeCompare(b.key));
-  const retrying = [...requests.keys()].some((key) => {
-    const s = states.get(key);
-    return s?.failed && visible(s);
-  });
+  const retrying = [...states.values()].some(
+    (s) => s.failed && visible(s) && (requests.has(s.key) || forcedRequests.has(s.key)),
+  );
   const autoRetryPending = [...states.values()].some(eligible);
   if (
     lastFetchedAt === snapshot.lastFetchedAt &&
@@ -134,7 +134,9 @@ function ensure(source: string, path: string) {
     existing = states.get(key);
   if (existing) return existing;
   if (states.size >= 256) {
-    const victim = [...states.values()].find((s) => !s.consumers && !requests.has(s.key));
+    const victim = [...states.values()].find(
+      (s) => !s.consumers && !requests.has(s.key) && !forcedRequests.has(s.key),
+    );
     if (victim) states.delete(victim.key);
   }
   const s: ResourceState = {
@@ -223,9 +225,11 @@ export function requestResource<T extends Reply>(
   path: string,
   call: () => Promise<T>,
   automatic = false,
+  force = false,
 ): Promise<T> {
   const key = resourceKey(source, path),
-    pending = requests.get(key);
+    bucket = force ? forcedRequests : requests,
+    pending = bucket.get(key);
   if (pending) return pending as Promise<T>;
   if (!automatic) {
     const s = ensure(source, path);
@@ -243,11 +247,11 @@ export function requestResource<T extends Reply>(
       throw error;
     })
     .finally(() => {
-      requests.delete(key);
+      bucket.delete(key);
       emit();
       scheduleRetry();
     });
-  requests.set(key, promise);
+  bucket.set(key, promise);
   emit();
   return promise;
 }
@@ -279,6 +283,7 @@ async function runRetryCycle(manual = false, sources?: readonly string[]) {
         s.retry &&
         visible(s) &&
         !requests.has(s.key) &&
+        !forcedRequests.has(s.key) &&
         (!sources || sources.includes(s.key.split(':', 1)[0]!)) &&
         (manual || (eligible(s) && s.nextAt <= Date.now())),
     )
@@ -322,6 +327,7 @@ export function __resetForTest() {
     window.removeEventListener?.('online', onOnline);
   states.clear();
   requests.clear();
+  forcedRequests.clear();
   listeners.clear();
   onlineBound = false;
   cycling = false;

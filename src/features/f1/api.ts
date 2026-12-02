@@ -56,19 +56,25 @@ export function useApiResource<T>(
   const [stale, setStale] = useState(false);
   const [tick, setTick] = useState(0);
   const reqId = useRef(0);
+  const forceNextRef = useRef(false);
   useEffect(
     () => (path && enabled ? retainResource(source, path) : undefined),
     [source, path, enabled],
   );
 
-  const reload = useCallback(() => setTick((t) => t + 1), []);
-  useDataRecovery((key) => enabled && key === `${source}:${path}`, reload);
+  const reload = useCallback(() => {
+    forceNextRef.current = true;
+    setTick((t) => t + 1);
+  }, []);
+  const recover = useCallback(() => setTick((t) => t + 1), []);
+  useDataRecovery((key) => enabled && key === `${source}:${path}`, recover);
 
   const transformRef = useRef(transform);
   transformRef.current = transform;
 
   useEffect(() => {
     if (!path || !enabled) {
+      forceNextRef.current = false;
       setLoading(false);
       setError(null);
       if (!path) {
@@ -79,19 +85,26 @@ export function useApiResource<T>(
       return;
     }
     if (!KNOWN_SOURCES.includes(source)) {
+      forceNextRef.current = false;
       setLoading(false);
       setError('Некорректный источник данных');
       return;
     }
     const id = ++reqId.current;
+    const force = forceNextRef.current;
     setStatusKey(key);
     setLoading(true);
     setError(null);
     let cancelled = false;
+    queueMicrotask(() => {
+      if (!cancelled) forceNextRef.current = false;
+    });
 
     (async () => {
       try {
-        const reply: ApiReply = await api(source, path);
+        const reply: ApiReply = force
+          ? await api(source, path, { force: true })
+          : await api(source, path);
         if (cancelled || id !== reqId.current) return;
         const parsed = transformRef.current(reply.payload);
         setData(parsed);

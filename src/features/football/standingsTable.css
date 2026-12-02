@@ -79,3 +79,40 @@
 .standings-table td:last-child strong {
   color: var(--color-text);
 }
+.standings-table__pos-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+}
+.standings-table__live-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-round);
+  background: var(--color-live);
+  flex-shrink: 0;
+  animation: standings-live-pulse 2s var(--ease) infinite;
+}
+.standings-table__row--live {
+  background: color-mix(in srgb, var(--color-live) 5%, transparent);
+}
+.standings-view .dashboard-head-actions {
+  align-items: center;
+}
+.standings-refresh-warning {
+  display: flex;
+  align-items: center;
+}
+@keyframes standings-live-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .standings-table__live-dot {
+    animation: none;
+  }
+}

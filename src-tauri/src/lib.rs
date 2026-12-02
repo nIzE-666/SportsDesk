@@ -30,10 +30,11 @@ use tauri::Manager;
 async fn api_request(
     source: String,
     path: String,
+    force: Option<bool>,
     state: tauri::State<'_, AppState>,
 ) -> Result<bridge::native::ApiReply, bridge::ApiFailure> {
     let inner = state.inner.clone();
-    bridge::native::fetch_with_cache(inner, source, path)
+    bridge::native::fetch_with_cache_opts(inner, source, path, force.unwrap_or(false))
         .await
         .map_err(|e| e.failure())
 }

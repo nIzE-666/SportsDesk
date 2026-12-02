@@ -361,7 +361,7 @@ export function useFootballData(
     }
   }, []);
 
-  const loadMatches = useCallback(async (leagueId: string, season?: string) => {
+  const loadMatches = useCallback(async (leagueId: string, season?: string, force = false) => {
     if (!leagueId) return;
     const key = datasetKey(leagueId, season);
     const reqId = (requestRef.current[key] ?? 0) + 1;
@@ -382,7 +382,8 @@ export function useFootballData(
     });
     const query = season ? `?season=${encodeURIComponent(season)}&status=all` : '?status=all';
     try {
-      const reply = await api('pitch', `leagues/${leagueId}/matches${query}`);
+      const path = `leagues/${leagueId}/matches${query}`;
+      const reply = force ? await api('pitch', path, { force: true }) : await api('pitch', path);
       if (requestRef.current[key] !== reqId) return;
       const parsed = unwrapLeagueMatches(reply.payload);
       if (!parsed) throw new Error('Неожиданный формат ответа матчей');
@@ -540,7 +541,7 @@ export function useFootballData(
 
   const reload = useCallback(() => {
     if (!selectedLeagueId) return;
-    void loadMatches(selectedLeagueId, selectedSeason);
+    void loadMatches(selectedLeagueId, selectedSeason, true);
   }, [loadMatches, selectedLeagueId, selectedSeason]);
 
   const setSelectedSeason = useCallback(

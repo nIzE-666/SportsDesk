@@ -303,4 +303,31 @@ describe('resourceHealth', () => {
     expect(previous.lastFetchedAt).toBe('2026-01-01T00:00:00Z');
     expect(getHealthSnapshot()).not.toBe(previous);
   });
+
+  it('does not coalesce a forced request onto an in-flight non-forced request', async () => {
+    let resolveNormal!: (reply: { fetchedAt: string; stale: boolean }) => void;
+    const normalCall = vi.fn(
+      () =>
+        new Promise<{ fetchedAt: string; stale: boolean }>((resolve) => {
+          resolveNormal = resolve;
+        }),
+    );
+    const forcedCall = vi.fn(async () => ({
+      fetchedAt: '2026-05-01T00:00:20Z',
+      stale: false,
+    }));
+
+    const normal = requestResource('pitch', 'leagues', normalCall, false, false);
+    const forced = requestResource('pitch', 'leagues', forcedCall, false, true);
+
+    await expect(forced).resolves.toEqual({
+      fetchedAt: '2026-05-01T00:00:20Z',
+      stale: false,
+    });
+    expect(normalCall).toHaveBeenCalledTimes(1);
+    expect(forcedCall).toHaveBeenCalledTimes(1);
+
+    resolveNormal({ fetchedAt: '2026-05-01T00:00:10Z', stale: false });
+    await normal;
+  });
 });
