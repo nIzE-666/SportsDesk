@@ -345,10 +345,6 @@ test('key screens have one h1, a named rail, named controls and a focus ring', a
   await screen('Футбол · матчи · сейчас идут · В игре', '.live-panel');
   await liveFilter.getByRole('radio', { name: /^Все/ }).click();
   await matchFilter.getByRole('radio', { name: 'Все', exact: true }).click();
-  await page.getByRole('button', { name: 'Меню', exact: true }).click();
-  await screen('Футбол · матчи · меню', '.ui-dialog', { trap: '.ui-dialog' });
-  await page.keyboard.press('Escape');
-  await expect(page.getByRole('dialog', { name: 'Матчи' })).toHaveCount(0);
   await tab(page, 'Таблица');
   await screen('Футбол · таблица', '.standings-view');
   await tab(page, 'Игроки');
@@ -610,7 +606,7 @@ test('the signed-in watch catalog, player and logout dialog pass', async ({ page
     .getByRole('button', { name: 'OKKO Football', exact: true })
     .click();
   await screen('Смотреть · плеер', '.watch-player-shell');
-  await page.locator('.watch-topbar').getByRole('button', { name: 'Выйти', exact: true }).click();
+  await page.locator('.watch-infobar').getByRole('button', { name: 'Выйти', exact: true }).click();
   await screen('Смотреть · выход', '.ui-dialog', { trap: '.ui-dialog' });
   await page.keyboard.press('Escape');
   await expect(page.getByRole('dialog')).toHaveCount(0);

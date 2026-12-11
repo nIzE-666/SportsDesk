@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Flag, Plus, Star, Trash2 } from 'lucide-react';
-import { Badge, Button, Field, IconButton } from '../../kit';
+import { Badge, Button, Disclosure, Field, IconButton } from '../../kit';
 import { F1_CATALOG_DRIVERS, F1_CATALOG_TEAMS, f1DriverName, f1TeamName } from '../f1/f1Catalog';
 import { TeamDot } from '../f1/shared';
 import { teamColor } from '../f1/teamColors';
@@ -89,7 +89,7 @@ export function FavoriteF1Editor() {
       </Field>
       {availableDrivers.length === 0 ? (
         <p className="muted small">Все подходящие пилоты уже в избранном.</p>
-      ) : (
+      ) : driverQuery.trim() !== '' ? (
         <div className="fav-f1-chip-grid" role="group" aria-label="Доступные пилоты Формулы 1">
           {availableDrivers.map((driver) => (
             <Button
@@ -106,6 +106,25 @@ export function FavoriteF1Editor() {
             </Button>
           ))}
         </div>
+      ) : (
+        <Disclosure label="Все пилоты сезона">
+          <div className="fav-f1-chip-grid" role="group" aria-label="Доступные пилоты Формулы 1">
+            {availableDrivers.map((driver) => (
+              <Button
+                key={driver.id}
+                small
+                variant="quiet"
+                className="fav-f1-chip"
+                aria-label={`Добавить ${driver.nameRu}`}
+                onClick={() => toggleDriver(driver.id)}
+              >
+                <TeamDot color={teamColor(driver.teamId)} />
+                <span>{driver.nameRu}</span>
+                <Plus size={12} aria-hidden="true" />
+              </Button>
+            ))}
+          </div>
+        </Disclosure>
       )}
     </div>
   );

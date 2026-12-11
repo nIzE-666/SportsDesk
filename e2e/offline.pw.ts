@@ -159,7 +159,7 @@ for (const scheme of ['dark', 'light'])
       await expect(feature).toContainText('Полнота не проверена · 2');
       const capture = await page.addStyleTag({
         content:
-          '.app-root{height:auto;min-height:100vh;overflow:visible}.shell,.content{overflow:visible}',
+          '.app-root{height:auto;min-height:100vh;overflow:visible}.shell,.content{overflow:visible}.shell-header{position:relative}',
       });
       await expect(feature).toHaveScreenshot(`offline-${scheme}-${width}.png`);
       await capture.evaluate((el) => el.parentNode?.removeChild(el));

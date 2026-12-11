@@ -201,6 +201,7 @@ test('one team pair is rendered in the default, UCL and Ligue 1 themes', async (
   await openMatch(page);
 
   await matchTabs(page).filter({ hasText: 'Составы' }).click();
+  await page.locator('.md-compare-disclosure .ui-disclosure__trigger').click();
   const compare = page.locator('.compare-selects');
   await compare.getByLabel('Первый игрок').fill('Alex');
   await compare.getByRole('option', { name: /Alex Morgan/ }).click();
@@ -235,6 +236,9 @@ test('one team pair is rendered in the default, UCL and Ligue 1 themes', async (
 
       await matchTabs(page).filter({ hasText: 'Составы' }).click();
       await expect(page.locator('.match-lineups')).toBeVisible();
+      if (!(await page.locator('.compare-selects').isVisible())) {
+        await page.locator('.md-compare-disclosure .ui-disclosure__trigger').click();
+      }
       colours = await renderedColours(page, theme, scheme);
       expect(colours.pitchTagHome).toBe(colours.home);
       expect(colours.pitchTagAway).toBe(colours.away);
@@ -339,11 +343,11 @@ test('«Мой прогноз» opens on click for an upcoming match', async ({ 
   await openMatch(page, 'next-match');
   const prediction = page.locator('.md-actions').getByRole('button', { name: 'Мой прогноз' });
   await expect(prediction).toBeVisible();
-  await expect(prediction).toHaveAttribute('aria-expanded', 'false');
+  await expect(prediction).toHaveAttribute('aria-haspopup', 'dialog');
   await prediction.click();
-  await expect(prediction).toHaveAttribute('aria-expanded', 'true');
-  await expect(page.locator('.md-actions')).toContainText('Угадай счёт · мой прогноз');
-  await expect(page.locator('.match-detail .ui-button--primary')).toHaveCount(1);
+  const dialog = page.getByRole('dialog', { name: 'Угадай счёт · мой прогноз' });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.locator('.ui-button--primary')).toHaveCount(1);
 });
 
 test('«Обзор» keeps the summary, the goal timeline and the event feed', async ({ page }) => {
@@ -352,9 +356,10 @@ test('«Обзор» keeps the summary, the goal timeline and the event feed', a
   await openMatch(page);
   await matchTabs(page).filter({ hasText: 'Обзор' }).click();
   await expect(page.getByRole('heading', { name: 'Сводка матча', exact: true })).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'Хронология голов', exact: true })).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'События матча', exact: true })).toBeVisible();
-  await expect(page.locator('.md-events .event-row')).toHaveCount(3);
+  await expect(
+    page.getByRole('heading', { name: 'Хронология событий', exact: true }),
+  ).toBeVisible();
+  await expect(page.locator('.md-events .md-timeline__row')).toHaveCount(3);
   await expect(page.locator('.md-events')).toContainText('Жёлтая');
 });
 
@@ -364,7 +369,8 @@ test('«Составы» holds the pitch, player stats, the comparison and «Н�
   await openMatch(page);
   await matchTabs(page).filter({ hasText: 'Составы' }).click();
   await expect(page.locator('.pitch-card')).toContainText('Поле и оценки');
-  await expect(page.locator('.players-grid .player-card')).toHaveCount(3);
+  await expect(page.locator('.lineup-team-lists .rated-lineup-row')).toHaveCount(3);
+  await page.locator('.md-compare-disclosure .ui-disclosure__trigger').click();
   await expect(page.locator('.compare-panel')).toContainText('Сравнение двух игроков матча');
   await page.getByRole('button', { name: 'На доску', exact: true }).click();
   await expect(page.getByRole('region', { name: 'Тактическая доска', exact: true })).toBeVisible();

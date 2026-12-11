@@ -112,10 +112,12 @@ test('calendar, standings and analysis use the kit and keep the shared choice', 
   await openF1(page);
 
   await tab(page, 'Календарь');
-  await expect(page.locator('.calendar-next.ui-panel')).toBeVisible();
   await page.getByRole('radio', { name: /Все этапы/ }).click();
+  await expect(page.locator('.calendar-next.ui-panel')).toBeVisible();
   await expect(page.locator('.calendar-stage')).toHaveCount(5);
-  await expect(page.locator('.calendar-stage .ui-badge').first()).toContainText('Ближайший');
+  await expect(
+    page.locator('.calendar-stage').filter({ hasText: 'Гран-при Лас-Вегаса' }).locator('.ui-badge'),
+  ).toContainText('Ближайший');
   expect(
     await page.locator('.f1-root').evaluate((element) => element.scrollHeight),
   ).toBeLessThanOrEqual(1800);

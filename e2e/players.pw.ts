@@ -228,7 +228,6 @@ for (const scheme of ['dark', 'light'] as const)
       await profile.getByRole('button', { name: 'Собрать статистику по матчам' }).click();
       await expect(profile.locator('.player-season__metrics .ui-stat').first()).toBeVisible();
       await expect(profile.locator('.player-season__table tbody tr').first()).toBeVisible();
-      await profile.getByRole('button', { name: 'Показать форму игрока' }).click();
       await expect(profile.locator('.player-form__table tbody tr').first()).toBeVisible();
       expect(await profile.locator('.ui-button--primary').count()).toBeLessThanOrEqual(1);
       if (width === 1440) expect(await contentHeight(page, '.players-view')).toBeLessThan(1800);

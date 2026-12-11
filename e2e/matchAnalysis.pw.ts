@@ -223,12 +223,18 @@ for (const scheme of ['dark', 'light'])
       // screenshot at the app's internal scroll viewport otherwise.
       const captureStyle = await page.addStyleTag({
         content:
-          '.app-root { height: auto; min-height: 100vh; overflow: visible; } .shell, .content { overflow: visible; }',
+          '.app-root { height: auto; min-height: 100vh; overflow: visible; } .shell, .content { overflow: visible; } .shell-header { position: relative; }',
       });
       await expect(feature).toHaveScreenshot(`${scheme}-${width}-analysis.png`);
       await captureStyle.evaluate((element) => element.parentNode?.removeChild(element));
-      await page.getByLabel('Команда', { exact: true }).selectOption(home.id);
-      await page.getByLabel('Период', { exact: true }).selectOption('FirstHalf');
+      await page
+        .getByRole('radiogroup', { name: 'Команда', exact: true })
+        .getByRole('radio', { name: home.name, exact: true })
+        .click();
+      await page
+        .getByRole('radiogroup', { name: 'Период', exact: true })
+        .getByRole('radio', { name: '1-й тайм', exact: true })
+        .click();
       await expect(feature.locator('.analysis-shot')).toHaveCount(2);
       await expect(feature.locator('.analysis-shots tbody tr')).toHaveCount(2);
       await expect(feature.locator('.analysis-total.home')).toContainText('0,78');
@@ -239,7 +245,11 @@ for (const scheme of ['dark', 'light'])
       await expect(feature.locator('.analysis-shot.selected')).toHaveCount(1);
       await page.getByRole('tab', { name: 'Обзор', exact: true }).click();
       await page.getByRole('tab', { name: 'Разбор', exact: true }).click();
-      await expect(page.getByLabel('Команда', { exact: true })).toHaveValue(home.id);
+      await expect(
+        page
+          .getByRole('radiogroup', { name: 'Команда', exact: true })
+          .getByRole('radio', { name: home.name, exact: true }),
+      ).toHaveAttribute('aria-checked', 'true');
       await expect(feature.locator('.analysis-shots tbody tr')).toHaveCount(2);
       expect(errors).toEqual([]);
     });

@@ -139,10 +139,10 @@
   border-radius: var(--radius-round);
 }
 .match-stat-row .stat-home {
-  color: color-mix(in srgb, var(--stat-home-color) 75%, var(--color-text-secondary));
+  color: var(--stat-home-color);
 }
 .match-stat-row .stat-away {
-  color: color-mix(in srgb, var(--stat-away-color) 75%, var(--color-text-secondary));
+  color: var(--stat-away-color);
 }
 .match-stat-row .stat-home.is-leading {
   color: var(--stat-home-color);

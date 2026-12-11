@@ -104,7 +104,7 @@ for (const scheme of ['dark', 'light'])
       await expect(feature.locator('.diary-summary')).toContainText('8,5');
       const capture = await page.addStyleTag({
         content:
-          '.app-root{height:auto;min-height:100vh;overflow:visible}.shell,.content{overflow:visible}',
+          '.app-root{height:auto;min-height:100vh;overflow:visible}.shell,.content{overflow:visible}.shell-header{position:relative}',
       });
       await expect(feature).toHaveScreenshot(`${scheme}-${width}-diary.png`);
       await capture.evaluate((el) => el.parentNode?.removeChild(el));
@@ -152,7 +152,10 @@ test('explicit marks, export, conflict-aware import and offline records', async 
     .getByLabel('Заметка о просмотре', { exact: true })
     .fill('Смотрели вместе, интересная концовка.');
   await page.getByLabel('Теги записи', { exact: true }).fill('друзья, вечер');
-  await page.getByLabel('Личная оценка', { exact: true }).selectOption('8');
+  await page
+    .getByRole('radiogroup', { name: 'Личная оценка', exact: true })
+    .getByRole('radio', { name: 'Оценка 8 из 10', exact: true })
+    .click();
   await page.getByRole('button', { name: 'Сохранить отметку', exact: true }).click();
   await openDiary(page);
   const pendingDownload = page.waitForEvent('download');

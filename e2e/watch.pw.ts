@@ -206,14 +206,14 @@ test('a failed stream shows the player error and keeps the site link', async ({ 
 
 test('logout asks once and returns to the signed-out state', async ({ page }) => {
   await openSignedIn(page, 1440, 900);
-  await page.locator('.watch-topbar').getByRole('button', { name: 'Выйти', exact: true }).click();
+  await page.locator('.watch-infobar').getByRole('button', { name: 'Выйти', exact: true }).click();
   let dialog = page.getByRole('dialog', { name: 'Выйти из Kino в SportsDesk?' });
   await expect(dialog).toBeVisible();
   await expect(dialog.locator('.ui-button--primary')).toHaveCount(1);
   await dialog.getByRole('button', { name: 'Отмена', exact: true }).click();
   await expect(dialog).toHaveCount(0);
 
-  await page.locator('.watch-topbar').getByRole('button', { name: 'Выйти', exact: true }).click();
+  await page.locator('.watch-infobar').getByRole('button', { name: 'Выйти', exact: true }).click();
   dialog = page.getByRole('dialog', { name: 'Выйти из Kino в SportsDesk?' });
   await dialog.getByRole('button', { name: 'Выйти', exact: true }).click();
   await expect(page.locator('.watch-root-signed-out')).toBeVisible();

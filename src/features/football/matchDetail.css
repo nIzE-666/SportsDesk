@@ -282,12 +282,12 @@
 }
 
 .md-timeline__icon--goal {
-  background: color-mix(in srgb, var(--color-win) 18%, var(--color-surface-3));
+  background: color-mix(in srgb, var(--color-win) 10%, var(--color-surface-2));
   color: var(--color-win);
 }
 
 .md-timeline__icon--own-goal {
-  background: color-mix(in srgb, var(--color-loss) 18%, var(--color-surface-3));
+  background: color-mix(in srgb, var(--color-loss) 10%, var(--color-surface-2));
   color: var(--color-loss);
 }
 

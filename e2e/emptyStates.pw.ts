@@ -53,7 +53,9 @@ test('empty diary and event center keep useful actions without empty filters', a
   await expect(page.getByText('Сохраните первый просмотр')).toBeVisible();
   await expect(page.locator('.diary-filter-panel')).toHaveCount(0);
   await expect(page.locator('.diary-summary')).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Добавить просмотр вручную' })).toBeVisible();
+  await expect(
+    page.getByRole('button', { name: 'Добавить просмотр вручную' }).first(),
+  ).toBeVisible();
   await expect(page.locator('.diary-import')).toHaveCount(1);
   await page.screenshot({ path: testInfo.outputPath('empty-diary.png') });
   await rail(page).getByRole('button', { name: 'События', exact: true }).click();

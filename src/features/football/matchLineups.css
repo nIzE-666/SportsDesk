@@ -70,8 +70,8 @@
 .lineup-pitch {
   position: relative;
   width: 100%;
-  min-width: 660px;
-  min-height: 420px;
+  min-width: 960px;
+  min-height: 620px;
   aspect-ratio: 1.55;
   border: 1px solid color-mix(in srgb, var(--color-chart-3) 55%, var(--color-border));
   isolation: isolate;

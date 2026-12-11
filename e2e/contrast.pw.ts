@@ -279,6 +279,13 @@ async function auditStop(page: Page, theme: Theme, stop: string): Promise<StopRe
         const x = rect.left + rect.width / 2;
         const y = rect.top + rect.height / 2;
         if (x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) return null;
+        for (let clip: Element | null = element.parentElement; clip; clip = clip.parentElement) {
+          const clipStyle = getComputedStyle(clip);
+          if (clipStyle.overflowX !== 'visible' || clipStyle.overflowY !== 'visible') {
+            const box = clip.getBoundingClientRect();
+            if (x < box.left || x > box.right || y < box.top || y > box.bottom) return null;
+          }
+        }
         const stack = document.elementsFromPoint(x, y);
         const index = stack.findIndex((node) => node === element || node.contains(element));
         if (index < 0) return null;

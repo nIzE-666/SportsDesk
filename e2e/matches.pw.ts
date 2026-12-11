@@ -189,28 +189,21 @@ test('a match that has not started has no statistics', async ({ page }) => {
   await expect(page.locator('.match-statistics')).toHaveCount(0);
 });
 
-test('the calendar export is an action of the «Матчи» menu', async ({ page }) => {
+test('the calendar export downloads an .ics file directly from «Матчи»', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await setupVisualFixture(page, 'dark', true);
   await page.goto('/');
   await openMatches(page);
-  await page.getByRole('button', { name: 'Меню', exact: true }).click();
-  const dialog = page.getByRole('dialog', { name: 'Матчи' });
-  await expect(dialog).toBeVisible();
-  await expect(dialog).toContainText('Будущие матчи избранных клубов или выбранной лиги.');
-  const [download] = await Promise.all([
-    page.waitForEvent('download'),
-    dialog.getByRole('button', { name: 'Скачать .ics', exact: true }).click(),
-  ]);
+  const exportButton = page.getByRole('button', { name: 'Скачать .ics', exact: true });
+  await expect(exportButton).toBeVisible();
+  const [download] = await Promise.all([page.waitForEvent('download'), exportButton.click()]);
   expect(download.suggestedFilename()).toBe('sportsdesk-matches.ics');
   const path = await download.path();
   expect(path).toBeTruthy();
   const text = readFileSync(path!, 'utf8');
   expect(text).toContain('BEGIN:VCALENDAR');
   expect(text).toContain('Arsenal — Chelsea');
-  await expect(dialog).toContainText('Сохранено:');
-  await expect(dialog).toContainText('напоминание за 15 минут');
-  await page.keyboard.press('Escape');
-  await expect(dialog).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Меню', exact: true })).toBeFocused();
+  const status = page.locator('.matches-calendar-status');
+  await expect(status).toContainText('Сохранено:');
+  await expect(status).toContainText('напоминание за 15 минут');
 });

@@ -159,10 +159,6 @@ export async function screenTour(
   }
   await section(page, 'Футбол');
   await tab(page, 'Матчи');
-  await page.getByRole('button', { name: 'Меню', exact: true }).click();
-  await expect(page.getByRole('dialog', { name: 'Матчи' })).toBeVisible();
-  await stop('Матчи: меню', { root: '.ui-dialog' });
-  await page.keyboard.press('Escape');
   const matchFilter = page.getByRole('radiogroup', { name: 'Фильтр матчей' });
   await matchFilter.getByRole('radio', { name: 'Мои', exact: true }).click();
   await stop('Матчи: мои');
@@ -245,7 +241,7 @@ export async function screenTour(
     .getByRole('button', { name: 'OKKO Football', exact: true })
     .click();
   await stop('Смотреть: плеер');
-  await page.locator('.watch-topbar').getByRole('button', { name: 'Выйти', exact: true }).click();
+  await page.locator('.watch-infobar').getByRole('button', { name: 'Выйти', exact: true }).click();
   await expect(page.getByRole('dialog')).toBeVisible();
   await stop('Смотреть: выход', { root: '.ui-dialog' });
   await page.keyboard.press('Escape');
@@ -301,10 +297,11 @@ export async function screenTour(
   enabled.finished = true;
   await openFinishedMatch();
   await page.getByRole('tab', { name: 'Составы', exact: true }).click();
-  await expect(page.locator('.player-card').first()).toBeVisible();
-  await page.locator('.player-card').first().click();
+  await expect(page.locator('.rated-lineup-row:not([disabled])').first()).toBeVisible();
+  await page.locator('.rated-lineup-row:not([disabled])').first().click();
   await stop('Составы: профиль игрока', { group: 'Матч (с подробностями)', dedupe: true });
-  await page.getByRole('button', { name: 'К игрокам' }).click();
+  await page.getByRole('button', { name: 'К расстановке' }).click();
+  await page.locator('.md-compare-disclosure .ui-disclosure__trigger').click();
   const compare = page.locator('.compare-selects');
   await compare.getByLabel('Первый игрок').fill('Alex');
   await compare.getByRole('option', { name: /Alex Morgan/ }).click();
@@ -318,7 +315,12 @@ export async function screenTour(
   await stop('Мои схемы: редактор схемы', { group: 'Матч (с подробностями)', dedupe: true });
   await page.getByRole('tab', { name: 'Обзор', exact: true }).click();
   await page.getByRole('button', { name: 'Просмотрено' }).click();
-  await stop('Форма записи о просмотре', { group: 'Матч (с подробностями)', dedupe: true });
+  await stop('Форма записи о просмотре', {
+    group: 'Матч (с подробностями)',
+    root: '.ui-dialog',
+    dedupe: true,
+  });
+  await page.keyboard.press('Escape');
 
   enabled.upcoming = true;
   await page.evaluate(() => sessionStorage.clear());
@@ -326,7 +328,15 @@ export async function screenTour(
   await openMatch(page, upcoming.id);
   await expect(page.locator('.md-score')).toBeVisible();
   const prediction = page.getByRole('button', { name: /Мой прогноз/u });
-  if (await prediction.count()) await prediction.click();
+  if (await prediction.count()) {
+    await prediction.click();
+    await stop('Мой прогноз', {
+      group: 'Матч (ещё не начался)',
+      root: '.ui-dialog',
+      dedupe: true,
+    });
+    await page.keyboard.press('Escape');
+  }
   await matchTabs('Матч (ещё не начался)');
 
   // Мастер первого запуска открывается вручную, как из настроек.

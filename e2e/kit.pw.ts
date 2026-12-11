@@ -88,7 +88,7 @@ test('kit showcase renders every element of the new layer', async ({ page }) => 
   await expect(hero.locator('.ui-showcase-crest__image')).toHaveCount(2);
   await expect(hero.locator('.ui-pitch-track')).toBeVisible();
   await expect(hero.locator('.ui-showcase-hero__title')).toHaveCSS('font-family', /Exo 2 Variable/);
-  await expect(hero.locator('.ui-showcase-hero__title')).toHaveCSS('font-style', 'italic');
+  await expect(hero.locator('.ui-showcase-hero__title')).toHaveCSS('font-style', 'normal');
   await expect(hero.locator('.ui-showcase-hero__tag')).toHaveCount(2);
   await expect(hero.locator('.ui-showcase-hero__actions .ui-button')).toHaveCount(2);
   await expect(hero.locator('.ui-showcase-hero__meta')).toContainText('суббота, 21 ноября, 21:30');

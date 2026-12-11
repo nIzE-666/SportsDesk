@@ -348,4 +348,16 @@ describe('WhatsNewDialog', () => {
       /PitchAPI|KinoPub|Jolpica|OpenF1|SportScore|LiveScore|Rust|SQLite|WAL|HLS|DPAPI|Playwright|StrictMode|localStorage|бандл|кеш|токен|провайдер|мастер/i,
     );
   });
+
+  it('shows the 2.3.0 entry in plain Russian without internal terms', async () => {
+    appInfo.version = '2.3.0';
+    const dialog = await renderDialog();
+    expect(dialog?.classList.contains('ui-dialog')).toBe(true);
+    expect(dialog?.textContent).toContain('SportsDesk 2.3.0');
+    expect(dialog?.textContent).toContain('Modern YouTube + Liquid Glass');
+    expect(dialog?.textContent).toContain('Кинотеатр');
+    expect(dialog?.textContent).not.toMatch(
+      /PitchAPI|KinoPub|Jolpica|OpenF1|SportScore|LiveScore|Rust|SQLite|WAL|HLS|DPAPI|Playwright|StrictMode|localStorage|бандл|кеш|кэш|токен|провайдер|мастер/i,
+    );
+  });
 });

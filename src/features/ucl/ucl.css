@@ -43,7 +43,7 @@
   margin-right: auto;
   padding: var(--space-4) var(--space-12);
   border-radius: var(--radius-round);
-  background: color-mix(in srgb, var(--cup-accent) 14%, var(--color-surface-2));
+  background: color-mix(in srgb, var(--cup-accent) 8%, var(--color-surface-1));
   color: var(--cup-accent);
   font-size: var(--text-12);
   font-weight: var(--weight-semibold);
@@ -211,6 +211,9 @@
 .knockout-board--wrapped {
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
+.knockout-board--wrapped .knockout-stage:nth-child(3n)::after {
+  display: none;
+}
 .knockout-stage {
   position: relative;
   display: flex;
@@ -353,7 +356,7 @@
 .bracket-tie__winner-tag {
   padding: 1px var(--space-8);
   border-radius: var(--radius-round);
-  background: color-mix(in srgb, var(--color-win) 16%, var(--color-surface-2));
+  background: color-mix(in srgb, var(--color-win) 10%, var(--color-surface-1));
   color: var(--color-win);
   font-size: var(--text-12);
   font-weight: var(--weight-semibold);
@@ -590,6 +593,9 @@
 @media (max-width: 1279px) {
   .knockout-board {
     grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .knockout-board .knockout-stage:nth-child(3n)::after {
+    display: none;
   }
   .scorer-grid {
     grid-template-columns: repeat(3, minmax(0, 1fr));
