@@ -59,7 +59,11 @@ it('starts near the upcoming stage and opens the chosen weekend alongside its li
   expect(
     host.querySelector('.calendar-detail .race-weekend')?.getAttribute('aria-label'),
   ).toContain('Гран-при Китая');
+  // Duplicate top banner is hidden while the nearest stage is already open on the right.
+  expect(host.querySelector('.calendar-next')).toBeNull();
   await click('Открыть Гран-при Японии, этап 3');
+  // Banner appears once a different stage is selected.
+  expect(host.querySelector('.calendar-next')).not.toBeNull();
   expect(
     host
       .querySelector('.calendar-layout>.calendar-detail .race-weekend')

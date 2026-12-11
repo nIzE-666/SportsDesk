@@ -1,6 +1,10 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import { api } from '../../lib/bridge';
-import { buildWeekendComparison, fetchWeekendSeason } from './weekendData';
+import {
+  buildConstructorWeekendComparison,
+  buildWeekendComparison,
+  fetchWeekendSeason,
+} from './weekendData';
 import type { WeekendSeason } from './weekendData';
 import type { JolpicaRaceResultRow } from './types';
 
@@ -266,4 +270,71 @@ it('rejects the mandatory races request failure', async () => {
   await expect(fetchWeekendSeason(2025)).rejects.toThrow(
     'Не удалось загрузить результаты сезона 2025',
   );
+});
+
+it('aggregates constructor weekend points, podiums, retirements, and best-car head-to-head', () => {
+  const car = (
+    driverId: string,
+    constructorId: string,
+    position: number | null,
+    points: string,
+    status = 'Finished',
+  ) => ({
+    Driver: { driverId, givenName: 'D', familyName: driverId },
+    Constructor: { constructorId, name: constructorId },
+    position: position === null ? undefined : String(position),
+    positionText: position === null ? 'R' : String(position),
+    points,
+    status,
+  });
+  const data = season({
+    races: [
+      raceRow(1, [
+        car('nor', 'mclaren', 1, '25'),
+        car('pia', 'mclaren', 3, '15'),
+        car('lec', 'ferrari', 2, '18'),
+        car('ham', 'ferrari', null, '0', 'Collision'),
+      ]),
+    ],
+    sprints: [raceRow(1, [car('nor', 'mclaren', 2, '7'), car('lec', 'ferrari', 1, '8')])],
+    qualifying: [
+      {
+        season: '2025',
+        round: '1',
+        raceName: 'Race 1',
+        QualifyingResults: [
+          {
+            Driver: { driverId: 'nor', givenName: 'L', familyName: 'Norris' },
+            Constructor: { constructorId: 'mclaren', name: 'McLaren' },
+            position: '1',
+          },
+          {
+            Driver: { driverId: 'lec', givenName: 'C', familyName: 'Leclerc' },
+            Constructor: { constructorId: 'ferrari', name: 'Ferrari' },
+            position: '2',
+          },
+        ],
+      },
+    ],
+  });
+  const cmp = buildConstructorWeekendComparison(data, 'mclaren', 'ferrari');
+  expect(cmp.a).toMatchObject({
+    racePoints: 40,
+    sprintPoints: 7,
+    points: 47,
+    wins: 1,
+    podiums: 2,
+    dnf: 0,
+  });
+  expect(cmp.b).toMatchObject({
+    racePoints: 18,
+    sprintPoints: 8,
+    points: 26,
+    wins: 0,
+    podiums: 1,
+    dnf: 1,
+    sprintWins: 1,
+  });
+  expect(cmp.headToHead).toEqual({ a: 1, b: 0, compared: 1 });
+  expect(cmp.qualifyingHeadToHead).toEqual({ a: 1, b: 0, compared: 1 });
 });

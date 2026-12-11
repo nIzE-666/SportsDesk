@@ -107,6 +107,8 @@ export function readSpoilers(now = Date.now()): SpoilerEntry[] {
 
 let cacheRaw: string | null | undefined;
 let cacheSet: ReadonlySet<string> = new Set();
+let cacheEntriesRaw: string | null | undefined;
+let cacheEntries: readonly SpoilerEntry[] = [];
 const listeners = new Set<() => void>();
 
 function emit(): void {
@@ -116,6 +118,7 @@ function emit(): void {
 function write(items: SpoilerEntry[]): void {
   setJson(SPOILERS_KEY, { version: SPOILERS_VERSION, items });
   cacheRaw = undefined;
+  cacheEntriesRaw = undefined;
   emit();
   // Фоновый опрос на Rust получает новый список сразу.
   window.dispatchEvent(new Event(SPOILERS_CHANGED_EVENT));
@@ -145,6 +148,20 @@ export function revealResult(kind: SpoilerKind, id: string): void {
   const key = spoilerKey(kind, id);
   const next = items.filter((e) => spoilerKey(e.kind, e.id) !== key);
   if (next.length !== items.length) write(next);
+}
+
+export function clearAllSpoilers(): void {
+  const items = readSpoilers();
+  if (items.length > 0) write([]);
+}
+
+/** Стабильный снимок актуальных скрытых записей. */
+export function getSpoilerEntriesSnapshot(): readonly SpoilerEntry[] {
+  const raw = getString(SPOILERS_KEY);
+  if (raw === cacheEntriesRaw) return cacheEntries;
+  cacheEntriesRaw = raw;
+  cacheEntries = readSpoilers();
+  return cacheEntries;
 }
 
 /** Стабильный снимок множества скрытых ключей. */
@@ -182,6 +199,14 @@ export function subscribeSpoilers(listener: () => void): () => void {
 
 export function useSpoilerSet(): ReadonlySet<string> {
   return useSyncExternalStore(subscribeSpoilers, getSpoilerSnapshot, getSpoilerSnapshot);
+}
+
+export function useSpoilerEntries(): readonly SpoilerEntry[] {
+  return useSyncExternalStore(
+    subscribeSpoilers,
+    getSpoilerEntriesSnapshot,
+    getSpoilerEntriesSnapshot,
+  );
 }
 
 export function useResultHidden(kind: SpoilerKind, id: string | null | undefined): boolean {

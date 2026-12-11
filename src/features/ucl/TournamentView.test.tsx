@@ -254,6 +254,58 @@ describe('TournamentView live standings, force refresh & spoiler S1', () => {
     );
     expect(host.textContent).toContain('Roma');
     expect(host.querySelector('.source-foot')?.textContent).toContain('Powered by SportScore');
+    expect(host.querySelector('.standings-legend')?.textContent).toContain(
+      'Места 1–8: прямой выход в 1/8 финала',
+    );
+    expect(host.querySelector('.standings-legend')?.textContent).toContain(
+      'Места 9–24: стыковые матчи',
+    );
+  });
+
+  it('exposes Клубы sub-tab in Europa League and uses EmptyState.spoiler-gate on gated table', async () => {
+    hideResult({ kind: 'football', id: 'uel-hidden-1' });
+    vi.mocked(api).mockImplementation(async (source, path) => {
+      if (source === 'pitch' && path === 'leagues') {
+        return {
+          source,
+          fetchedAt: '2026-10-25T19:30:00Z',
+          stale: false,
+          payload: { data: { leagues: [{ id: 'l_38d9HA', seasons: ['2026/2027'] }] } },
+        };
+      }
+      if (source === 'pitch') {
+        return {
+          source,
+          fetchedAt: '2026-10-25T19:30:00Z',
+          stale: false,
+          payload: { data: { matches: [makeMatch('uel-hidden-1', 'finished')] } },
+        };
+      }
+      return {
+        source: 'sportscore',
+        fetchedAt: '2026-10-25T19:30:00Z',
+        stale: false,
+        payload: { tables: [{ rows: [{ pos: 1, team: 'Roma', p: 4, pts: 10 }] }] },
+      };
+    });
+
+    await act(async () =>
+      root.render(<CupsView competitionId="l_38d9HA" tab="table" onTabChange={() => {}} />),
+    );
+    await flush();
+    expect(host.querySelector('.ui-empty.spoiler-gate')).not.toBeNull();
+    await act(async () => revealResult('football', 'uel-hidden-1'));
+
+    await act(async () =>
+      root.render(<CupsView competitionId="l_38d9HA" tab="matches" onTabChange={() => {}} />),
+    );
+    await flush();
+    const clubsRadio = [...host.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find((b) =>
+      b.textContent?.includes('Клубы'),
+    );
+    expect(clubsRadio).toBeDefined();
+    await act(async () => clubsRadio!.click());
+    expect(host.querySelector('.ucl-logo-wall')).not.toBeNull();
   });
 
   it('gates UCL live standings behind spoiler protection when a live match is hidden', async () => {

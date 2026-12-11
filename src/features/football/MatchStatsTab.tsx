@@ -1,9 +1,64 @@
+import type { CSSProperties } from 'react';
 import { EmptyBlock } from '../../components/StateViews';
 import TeamBadge from '../../components/TeamBadge';
 import { Panel, SegmentedControl } from '../../kit';
 import { useViewState } from '../../lib/useViewState';
 import { formatTeamStat, statGroupLabel, statLabel, statsPeriodLabel } from './statLabels';
 import type { MatchDetail, StatGroup, StatsPayload } from './types';
+
+const LOWER_IS_BETTER_KEYS = new Set([
+  'fouls',
+  'yellow_cards',
+  'yellowcards',
+  'red_cards',
+  'redcards',
+  'offsides',
+  'dispossessed',
+  'big_chances_missed',
+  'errors_leading_to_goal',
+  'errors_led_to_shot',
+]);
+
+export function parseStatDuelNumber(raw: string | null | undefined): number | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === '—' || trimmed === '-') return null;
+  // Prefer explicit percentage inside "312/380 (82%)" when comparing accuracy/fractions.
+  const parenPct = /\((\d+(?:[.,]\d+)?)\s*%\)/.exec(trimmed);
+  if (parenPct) {
+    const pct = Number(parenPct[1]!.replace(',', '.'));
+    return Number.isFinite(pct) ? pct : null;
+  }
+  const lead = /^([+-]?\d+(?:[.,]\d+)?)/.exec(trimmed);
+  if (!lead) return null;
+  const parsed = Number(lead[1]!.replace(',', '.'));
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function computeDuelShares(
+  homeRaw: string,
+  awayRaw: string,
+  key: string,
+): {
+  homePct: number;
+  awayPct: number;
+  leader: 'home' | 'away' | 'tie' | null;
+} {
+  const homeVal = parseStatDuelNumber(homeRaw);
+  const awayVal = parseStatDuelNumber(awayRaw);
+  if (homeVal === null || awayVal === null) {
+    return { homePct: 50, awayPct: 50, leader: null };
+  }
+  const h = Math.max(0, homeVal);
+  const a = Math.max(0, awayVal);
+  const sum = h + a;
+  const homePct = sum > 0 ? Math.round((h / sum) * 100) : 50;
+  const awayPct = sum > 0 ? 100 - homePct : 50;
+  if (homeVal === awayVal) return { homePct, awayPct, leader: 'tie' };
+  const inverse = LOWER_IS_BETTER_KEYS.has(key.toLowerCase());
+  const homeLeads = inverse ? homeVal < awayVal : homeVal > awayVal;
+  return { homePct, awayPct, leader: homeLeads ? 'home' : 'away' };
+}
 
 export function MatchStatsTab({
   payload,
@@ -126,19 +181,44 @@ function StatGroupBlock({
       <h3>{statGroupLabel(group.group_name)}</h3>
       {group.items.map((item) => {
         const label = statLabel(item.key, item.title);
+        const { homePct, awayPct, leader } = computeDuelShares(item.home, item.away, item.key);
         return (
           <div
             key={item.key}
-            className="match-stat-row stat-grid"
+            className="match-stat-row"
             aria-label={`${label}: ${homeName} ${item.home || 'нет данных'}, ${awayName} ${item.away || 'нет данных'}`}
           >
-            <span className="stat-value stat-home" title={homeName}>
-              {formatTeamStat(item.home, item.format_type, item.key)}
-            </span>
-            <span className="stat-label">{label}</span>
-            <span className="stat-value stat-away" title={awayName}>
-              {formatTeamStat(item.away, item.format_type, item.key)}
-            </span>
+            <div className="match-stat-row__top stat-grid">
+              <span
+                className={`stat-value stat-home${leader === 'home' ? ' is-leading' : ''}`}
+                title={homeName}
+              >
+                {formatTeamStat(item.home, item.format_type, item.key)}
+              </span>
+              <span className="stat-label">{label}</span>
+              <span
+                className={`stat-value stat-away${leader === 'away' ? ' is-leading' : ''}`}
+                title={awayName}
+              >
+                {formatTeamStat(item.away, item.format_type, item.key)}
+              </span>
+            </div>
+            {leader !== null && (
+              <div className="match-stat-bars" aria-hidden="true">
+                <div className="match-stat-track match-stat-track--home">
+                  <span
+                    className={`match-stat-fill match-stat-fill--home${leader === 'home' ? ' is-leading' : ''}`}
+                    style={{ '--stat-bar-pct': `${homePct}%` } as CSSProperties}
+                  />
+                </div>
+                <div className="match-stat-track match-stat-track--away">
+                  <span
+                    className={`match-stat-fill match-stat-fill--away${leader === 'away' ? ' is-leading' : ''}`}
+                    style={{ '--stat-bar-pct': `${awayPct}%` } as CSSProperties}
+                  />
+                </div>
+              </div>
+            )}
           </div>
         );
       })}

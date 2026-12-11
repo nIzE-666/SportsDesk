@@ -1,8 +1,8 @@
-import type { ReactNode } from 'react';
-import { EyeOff } from 'lucide-react';
-import { EmptyState } from '../../kit';
+import { useState, type ReactNode } from 'react';
+import { Eye, EyeOff } from 'lucide-react';
+import { Button, EmptyState } from '../../kit';
 import { SpoilerGate } from '../spoilers/SpoilerGate';
-import { f1SpoilerId } from '../spoilers/spoilerStore';
+import { f1SpoilerId, revealResult } from '../spoilers/spoilerStore';
 
 /**
  * Finds hidden F1 rounds in a given season that overlap with displayed season data.
@@ -63,7 +63,9 @@ export function F1SeasonSpoilerGate({
   hiddenRounds: readonly string[];
   children: ReactNode;
 }) {
-  if (hiddenRounds.length === 0) return <>{children}</>;
+  const [revealedScope, setRevealedScope] = useState<string | null>(null);
+  const scopeKey = `${String(year)}:${hiddenRounds.join(',')}`;
+  if (hiddenRounds.length === 0 || revealedScope === scopeKey) return <>{children}</>;
   if (hiddenRounds.length === 1) {
     return (
       <SpoilerGate kind="f1" id={f1SpoilerId(String(year), hiddenRounds[0]!)}>
@@ -77,6 +79,26 @@ export function F1SeasonSpoilerGate({
       icon={<EyeOff size={20} />}
       title="Результаты скрыты"
       message={`Скрыты этапы: ${hiddenRounds.join(', ')}.`}
+      action={
+        <div className="f1-spoiler-gate-actions">
+          <div className="f1-spoiler-gate-chips" role="group" aria-label="Скрытые этапы">
+            {hiddenRounds.map((round) => (
+              <Button
+                key={round}
+                small
+                variant="quiet"
+                aria-label={`Показать этап ${round}`}
+                onClick={() => revealResult('f1', f1SpoilerId(String(year), round))}
+              >
+                Этап {round}
+              </Button>
+            ))}
+          </div>
+          <Button small icon={<Eye size={14} />} onClick={() => setRevealedScope(scopeKey)}>
+            Показать зачёт на этот раз
+          </Button>
+        </div>
+      }
     />
   );
 }

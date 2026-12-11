@@ -7,6 +7,7 @@ import { ClubPlayers } from './ClubPlayers';
 import { PlayersCenter } from './PlayersCenter';
 import { PersonAvatar } from '../../components/PersonAvatar';
 import { mergeSquad } from './squad';
+import { clearMatchPlayersCache } from './playerAnalytics';
 import { viewState } from '../../lib/viewState';
 import { STORAGE_KEYS } from './storage';
 import type { UseFootballResult } from './useFootballData';
@@ -52,6 +53,7 @@ beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
   viewState.reset();
+  clearMatchPlayersCache();
   transport.api.mockReset();
   transport.rpc.mockReset();
   transport.rpc.mockResolvedValue([]);

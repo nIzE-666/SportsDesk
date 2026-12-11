@@ -112,21 +112,37 @@ export function DiaryEntryForm({
             />
           </label>
         )}
-        <label>
-          Личная оценка
-          <select
-            aria-label="Личная оценка"
-            value={rating}
-            onChange={(e) => setRating(e.target.value)}
-          >
-            <option value="">Без оценки</option>
-            {Array.from({ length: 10 }, (_, i) => (
-              <option key={i + 1} value={i + 1}>
-                {i + 1} из 10
-              </option>
-            ))}
-          </select>
-        </label>
+        <div className="diary-wide diary-rating-field">
+          <span className="diary-rating-label">Личная оценка</span>
+          <div className="diary-rating-pills" role="radiogroup" aria-label="Личная оценка">
+            <button
+              type="button"
+              role="radio"
+              aria-checked={rating === ''}
+              className={`diary-rating-pill${rating === '' ? ' is-selected' : ''}`}
+              onClick={() => setRating('')}
+            >
+              Без оценки
+            </button>
+            {Array.from({ length: 10 }, (_, i) => {
+              const value = String(i + 1);
+              const selected = rating === value;
+              return (
+                <button
+                  key={value}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  aria-label={`Оценка ${value} из 10`}
+                  className={`diary-rating-pill diary-rating-pill--num${selected ? ' is-selected' : ''}`}
+                  onClick={() => setRating(selected ? '' : value)}
+                >
+                  {value}
+                </button>
+              );
+            })}
+          </div>
+        </div>
         <label className="diary-wide">
           Теги через запятую
           <input

@@ -89,6 +89,11 @@ export function BackupPanel() {
           disabled={busy}
           onClick={() =>
             void run(async () => {
+              if (!settings?.folder) {
+                throw new Error(
+                  'Сначала выберите папку, чтобы сохранить текущие данные перед восстановлением.',
+                );
+              }
               const dlg = await import('@tauri-apps/plugin-dialog');
               const path = await dlg.open({
                 multiple: false,
@@ -101,10 +106,6 @@ export function BackupPanel() {
                 { title: 'Восстановление SportsDesk', kind: 'warning' },
               );
               if (!yes) return;
-              if (!settings?.folder)
-                throw new Error(
-                  'Сначала выберите папку, чтобы сохранить текущие данные перед восстановлением.',
-                );
               await restoreFullBackup(path);
             })
           }

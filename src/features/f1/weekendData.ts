@@ -638,5 +638,216 @@ function descriptionRoundMatches(round: number, target: string | null): boolean 
   return String(round) === target;
 }
 
+interface ConstructorSessionSummary {
+  bestPosition: number | null;
+  points: number;
+  started: boolean;
+  podiums: number;
+  dnf: number;
+}
+
+function constructorSessionSummary(
+  session: JolpicaRaceResultRow | undefined,
+  constructorId: string,
+): ConstructorSessionSummary | null {
+  if (!session) return null;
+  const entries = session.Results.filter((r) => r.Constructor.constructorId === constructorId);
+  if (entries.length === 0) return null;
+  let bestPosition: number | null = null;
+  let points = 0;
+  let started = false;
+  let podiums = 0;
+  let dnf = 0;
+  for (const entry of entries) {
+    const classification = classifyResult(entry.status, entry.positionText);
+    const pos = toInt(entry.position);
+    const pts = toPoints(entry.points);
+    if (pts !== null) points += pts;
+    if (classification !== 'dns') started = true;
+    if (classification === 'finished' && pos !== null && pos > 0) {
+      if (bestPosition === null || pos < bestPosition) bestPosition = pos;
+      if (pos >= 1 && pos <= 3) podiums += 1;
+    } else if (classification === 'dnf') {
+      dnf += 1;
+    }
+  }
+  return { bestPosition, points, started, podiums, dnf };
+}
+
+function constructorQualyBest(
+  race: QualifyingRace | undefined,
+  constructorId: string,
+): number | null {
+  if (!race) return null;
+  let best: number | null = null;
+  for (const entry of race.QualifyingResults) {
+    if (entry.Constructor.constructorId !== constructorId) continue;
+    const pos = toInt(entry.position);
+    if (pos !== null && pos > 0 && (best === null || pos < best)) best = pos;
+  }
+  return best;
+}
+
+export function buildConstructorWeekendComparison(
+  data: WeekendSeason,
+  a: string,
+  b: string,
+  round: string = 'season',
+): WeekendComparison {
+  const races = [...data.races].sort((x, y) => roundKey(x.round) - roundKey(y.round));
+  const sprints = data.sprints
+    ? [...data.sprints].sort((x, y) => roundKey(x.round) - roundKey(y.round))
+    : null;
+  const qualifying = data.qualifying
+    ? [...data.qualifying].sort((x, y) => roundKey(x.round) - roundKey(y.round))
+    : null;
+
+  const raceByRound = new Map<string, JolpicaRaceResultRow>();
+  for (const race of races) {
+    const key = String(roundKey(race.round));
+    if (!raceByRound.has(key)) raceByRound.set(key, race);
+  }
+  const sprintByRound = new Map<string, JolpicaRaceResultRow>();
+  for (const sprint of sprints ?? []) {
+    const key = String(roundKey(sprint.round));
+    if (!sprintByRound.has(key)) sprintByRound.set(key, sprint);
+  }
+  const qualyByRound = new Map<string, QualifyingRace>();
+  for (const q of qualifying ?? []) {
+    const key = String(roundKey(q.round));
+    if (!qualyByRound.has(key)) qualyByRound.set(key, q);
+  }
+
+  const isSeason = round === 'season' || round === '';
+  const targetKey = isSeason ? null : String(roundKey(round));
+  const roundSet = new Set<number>();
+  for (const list of [races, sprints, qualifying]) {
+    for (const item of list ?? []) roundSet.add(roundKey(item.round));
+  }
+  const filteredRounds = [...roundSet]
+    .filter((r) => descriptionRoundMatches(r, targetKey))
+    .sort((x, y) => x - y);
+
+  const names = new Map<number, string>();
+  for (const race of races) names.set(roundKey(race.round), race.raceName);
+  for (const sprint of sprints ?? []) {
+    if (!names.has(roundKey(sprint.round))) names.set(roundKey(sprint.round), sprint.raceName);
+  }
+  for (const q of qualifying ?? []) {
+    if (!names.has(roundKey(q.round))) names.set(roundKey(q.round), q.raceName);
+  }
+
+  const aTotals = emptyTotals();
+  const bTotals = emptyTotals();
+  const series: WeekendPoint[] = [];
+  let headA = 0;
+  let headB = 0;
+  let headCompared = 0;
+  let qA = 0;
+  let qB = 0;
+  let qCompared = 0;
+
+  const sprintAvailable = sprints !== null;
+  const qualyAvailable = qualifying !== null;
+
+  const addTeamRace = (totals: WeekendTotals, summary: ConstructorSessionSummary | null) => {
+    if (!summary) return;
+    if (summary.started) totals.starts += 1;
+    totals.racePoints += summary.points;
+    if (summary.bestPosition === 1) totals.wins += 1;
+    totals.podiums += summary.podiums;
+    totals.dnf += summary.dnf;
+  };
+  const addTeamSprint = (totals: WeekendTotals, summary: ConstructorSessionSummary | null) => {
+    totals.sprintPoints = (totals.sprintPoints ?? 0) + (summary?.points ?? 0);
+    if (summary?.started) {
+      totals.sprintStarts += 1;
+      if (summary.bestPosition === 1) totals.sprintWins += 1;
+    }
+  };
+
+  for (const r of filteredRounds) {
+    const key = String(r);
+    const race = raceByRound.get(key);
+    const sprint = sprintByRound.get(key);
+    const qualy = qualyByRound.get(key);
+
+    const aRace = constructorSessionSummary(race, a);
+    const bRace = constructorSessionSummary(race, b);
+    const aSpr = constructorSessionSummary(sprint, a);
+    const bSpr = constructorSessionSummary(sprint, b);
+    const aQual = constructorQualyBest(qualy, a);
+    const bQual = constructorQualyBest(qualy, b);
+
+    addTeamRace(aTotals, aRace);
+    addTeamRace(bTotals, bRace);
+    if (sprintAvailable) {
+      addTeamSprint(aTotals, aSpr);
+      addTeamSprint(bTotals, bSpr);
+    }
+
+    const aRacePoints = aRace ? aRace.points : null;
+    const bRacePoints = bRace ? bRace.points : null;
+    const aSprintPoints = sprintAvailable ? (aSpr ? aSpr.points : null) : null;
+    const bSprintPoints = sprintAvailable ? (bSpr ? bSpr.points : null) : null;
+    const aPoints =
+      sprintAvailable && (aRace || aSpr) ? (aRacePoints ?? 0) + (aSprintPoints ?? 0) : null;
+    const bPoints =
+      sprintAvailable && (bRace || bSpr) ? (bRacePoints ?? 0) + (bSprintPoints ?? 0) : null;
+
+    series.push({
+      round: r,
+      name: names.get(r) ?? `Раунд ${r}`,
+      aPosition: aRace?.bestPosition ?? null,
+      bPosition: bRace?.bestPosition ?? null,
+      aRacePoints,
+      bRacePoints,
+      aSprintPoints,
+      bSprintPoints,
+      aPoints,
+      bPoints,
+      aQualifying: qualyAvailable ? aQual : null,
+      bQualifying: qualyAvailable ? bQual : null,
+    });
+
+    if (aRace?.bestPosition != null && bRace?.bestPosition != null) {
+      headCompared += 1;
+      if (aRace.bestPosition < bRace.bestPosition) headA += 1;
+      else if (bRace.bestPosition < aRace.bestPosition) headB += 1;
+    }
+    if (qualyAvailable && aQual !== null && bQual !== null) {
+      qCompared += 1;
+      if (aQual < bQual) qA += 1;
+      else if (bQual < aQual) qB += 1;
+    }
+  }
+
+  if (sprintAvailable) {
+    aTotals.sprintPoints ??= 0;
+    bTotals.sprintPoints ??= 0;
+  }
+  aTotals.points = sprintAvailable ? aTotals.racePoints + (aTotals.sprintPoints ?? 0) : null;
+  bTotals.points = sprintAvailable ? bTotals.racePoints + (bTotals.sprintPoints ?? 0) : null;
+
+  if (!sprintAvailable) {
+    aTotals.sprintPoints = null;
+    bTotals.sprintPoints = null;
+    aTotals.sprintStarts = 0;
+    bTotals.sprintStarts = 0;
+    aTotals.sprintWins = 0;
+    bTotals.sprintWins = 0;
+  }
+
+  return {
+    series,
+    a: aTotals,
+    b: bTotals,
+    headToHead: { a: headA, b: headB, compared: headCompared },
+    qualifyingHeadToHead: qualyAvailable
+      ? { a: qA, b: qB, compared: qCompared }
+      : { a: 0, b: 0, compared: 0 },
+  };
+}
+
 // Convenience re-export for callers that still need the race-only comparison type.
 export type { SeasonComparison };

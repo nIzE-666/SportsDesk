@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Button } from '../../kit';
+import { Button, Dialog } from '../../kit';
 import { formatHumanDate } from '../../lib/humanDate';
 import { useModules } from '../../lib/modules';
 import { useUserTimezone } from '../football/storage';
@@ -83,18 +83,24 @@ function DiaryMarkState({
           {message}
         </p>
       )}
-      {editing && !hidden && (
-        <DiaryEntryForm
-          key={editing.id}
-          entry={editing}
-          writable={writable}
-          onCancel={() => setEditing(null)}
-          onSaved={() => {
-            setEditing(null);
-            setMessage('Просмотр сохранён в личном дневнике.');
-          }}
-        />
-      )}
+      <Dialog
+        open={Boolean(editing && !hidden)}
+        onClose={() => setEditing(null)}
+        title={existing ? 'Изменить запись о просмотре' : label}
+      >
+        {editing && !hidden && (
+          <DiaryEntryForm
+            key={editing.id}
+            entry={editing}
+            writable={writable}
+            onCancel={() => setEditing(null)}
+            onSaved={() => {
+              setEditing(null);
+              setMessage('Просмотр сохранён в личном дневнике.');
+            }}
+          />
+        )}
+      </Dialog>
     </div>
   );
 }

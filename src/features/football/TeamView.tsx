@@ -550,6 +550,7 @@ function ClubPage({
             matches={teamMatches}
             season={season}
             timezone={timezone}
+            onOpenMatch={onOpenMatch}
           />
         )}
       </div>
@@ -954,12 +955,14 @@ function HeadToHeadTab({
   matches,
   season,
   timezone,
+  onOpenMatch,
 }: {
   team: TeamCatalogueEntry;
   teams: TeamCatalogueEntry[];
   matches: MatchSummary[];
   season: string | undefined;
   timezone: string;
+  onOpenMatch: (id: string) => void;
 }) {
   const [rivalId, setRivalId] = useViewState<string>(`club.${team.id}.rival`, '');
   const [attempt, setAttempt] = useState(0);
@@ -1106,7 +1109,14 @@ function HeadToHeadTab({
           )}
           <div className="club-h2h__list">
             {(expanded ? merged : merged.slice(0, COLLAPSED_H2H)).map((match) => (
-              <H2HRow key={match.id} match={match} team={team} rival={rival} timezone={timezone} />
+              <H2HRow
+                key={match.id}
+                match={match}
+                team={team}
+                rival={rival}
+                timezone={timezone}
+                onOpenMatch={onOpenMatch}
+              />
             ))}
           </div>
           {merged.length > COLLAPSED_H2H && (
@@ -1125,16 +1135,22 @@ function HeadToHeadTab({
   );
 }
 
+function isValidMatchId(id: string | null | undefined): id is string {
+  return typeof id === 'string' && id.trim().length > 0;
+}
+
 function H2HRow({
   match,
   team,
   rival,
   timezone,
+  onOpenMatch,
 }: {
   match: HistoryMatch;
   team: TeamCatalogueEntry;
   rival: TeamCatalogueEntry | null;
   timezone: string;
+  onOpenMatch?: (id: string) => void;
 }) {
   const hidden = useResultHidden('football', match.id);
   const known = match.homeScore >= 0 && match.awayScore >= 0;
@@ -1145,17 +1161,31 @@ function H2HRow({
   const opp = isHome ? match.awayScore : match.homeScore;
   const outcome: FormResult | null = known ? (own > opp ? 'W' : own < opp ? 'L' : 'D') : null;
   const outcomeBadge = hidden ? undefined : resultBadge(outcome);
+  const canOpen = Boolean(onOpenMatch && isValidMatchId(match.id));
   return (
     <MatchRow
       size="compact"
       className="team-schedule-row club-match-row--wide"
-      home={{ name: match.homeName, action: isHome ? outcomeBadge : undefined }}
-      away={{ name: match.awayName, action: !isHome ? outcomeBadge : undefined }}
+      home={{ name: match.homeName }}
+      away={{ name: match.awayName }}
+      badge={outcomeBadge}
+      reserveMeta="badge"
       time={formatHumanDate(match.date, timezone)}
       status="finished"
       score={known ? { home: match.homeScore, away: match.awayScore } : { home: null, away: null }}
       hideScore={hidden}
-      ariaLabel={`${team.name} — ${rival?.name ?? match.awayName}: ${match.date}`}
+      onClick={
+        canOpen && onOpenMatch
+          ? () => {
+              const tabKey = `match.${match.id}.tab`;
+              if (viewState.read<string | null>(tabKey, null) === null) {
+                viewState.write(tabKey, 'stats');
+              }
+              onOpenMatch(match.id);
+            }
+          : undefined
+      }
+      ariaLabel={`Открыть матч: ${team.name} — ${rival?.name ?? match.awayName} (${match.date})`}
     />
   );
 }

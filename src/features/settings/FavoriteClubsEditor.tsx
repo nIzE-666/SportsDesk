@@ -1,5 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Star, Trash2, Plus, RotateCcw } from 'lucide-react';
+import { PersonAvatar } from '../../components/PersonAvatar';
+import TeamBadge from '../../components/TeamBadge';
 import { Badge, Button, Field, IconButton } from '../../kit';
 import { useFavorites } from '../football/FavoritesProvider';
 import {
@@ -72,6 +74,7 @@ export function FavoriteClubsEditor({ compact = false }: Props) {
         <ul className="fav-editor-list" aria-label="Избранные клубы">
           {tracked.map(({ id, entry }) => (
             <li key={id}>
+              <TeamBadge name={entry?.name ?? id} imageUrl={entry?.image_url} size={22} />
               <span className="fav-editor-name">{entry?.name ?? id}</span>
               {entry?.leagueName && <Badge>{entry.leagueName}</Badge>}
               <IconButton
@@ -83,6 +86,7 @@ export function FavoriteClubsEditor({ compact = false }: Props) {
           ))}
           {pendingDefaults.map((name) => (
             <li key={`default:${name}`}>
+              <TeamBadge name={name} size={22} />
               <span className="fav-editor-name">{name}</span>
               <Badge>появится после загрузки лиги</Badge>
               <IconButton
@@ -116,6 +120,7 @@ export function FavoriteClubsEditor({ compact = false }: Props) {
           <ul className="fav-editor-list">
             {teams.map((t) => (
               <li key={t.id}>
+                <TeamBadge name={t.name} imageUrl={t.image_url} size={22} />
                 <span className="fav-editor-name">{t.name}</span>
                 <Button
                   small
@@ -168,7 +173,9 @@ export function FavoriteClubsEditor({ compact = false }: Props) {
             <ul className="fav-editor-list" aria-label="Избранные игроки">
               {favoritePlayers.map((p) => (
                 <li key={p.id}>
+                  <PersonAvatar name={p.name ?? p.id} src={p.imageUrl} size={24} />
                   <span className="fav-editor-name">{p.name ?? p.id}</span>
+                  {p.teamName && <Badge>{p.teamName}</Badge>}
                   <IconButton
                     icon={<Trash2 size={13} />}
                     aria-label={`Убрать ${p.name ?? p.id}`}

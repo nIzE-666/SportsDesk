@@ -10,6 +10,7 @@ export function SpoilerToggle({
   eventTime,
   compact = false,
   scheduled = false,
+  idleLabel = 'Без спойлеров',
 }: {
   kind: SpoilerKind;
   id: string;
@@ -18,10 +19,11 @@ export function SpoilerToggle({
   compact?: boolean;
   /** Событие ещё не началось: скрытие можно заранее включить и отменить без «Показать результат». */
   scheduled?: boolean;
+  idleLabel?: string;
 }) {
   const hidden = useResultHidden(kind, id);
   const preArmed = hidden && scheduled;
-  const text = preArmed ? 'Отменить скрытие' : hidden ? 'Показать результат' : 'Без спойлеров';
+  const text = preArmed ? 'Отменить скрытие' : hidden ? 'Показать результат' : idleLabel;
   const title = preArmed
     ? 'Результат скроется после начала · нажмите, чтобы отменить'
     : hidden

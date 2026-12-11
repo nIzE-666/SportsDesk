@@ -837,3 +837,86 @@ it('wakes 30s live polling automatically at kickoff even when no spoilers are co
     vi.useRealTimers();
   }
 });
+
+it('renders national league promotion/relegation zones, legend, and fail-closed 5-match Form column', async () => {
+  localStorage.clear();
+  apiMock.mockResolvedValue({
+    source: 'livescore',
+    fetchedAt: '2026-11-22T15:00:00Z',
+    stale: false,
+    payload: {
+      Stages: [
+        {
+          CompN: 'Premier League',
+          LeagueTable: {
+            L: [
+              {
+                Tables: [
+                  {
+                    LTT: 1,
+                    team: [
+                      { rnk: 1, Tnm: 'Arsenal', pld: 2, pts: 6, Ipr: 0 },
+                      { rnk: 18, Tnm: 'Everton', pld: 2, pts: 0, Ipr: 0 },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      ],
+    },
+  });
+
+  const seasonMatches = [
+    {
+      id: 'form-m1',
+      status: 'finished',
+      time_utc: '2026-11-01T15:00:00Z',
+      home_team: { id: 'arsenal', name: 'Arsenal' },
+      away_team: { id: 'everton', name: 'Everton' },
+      score_home: 2,
+      score_away: 0,
+    },
+    {
+      id: 'form-m2',
+      status: 'finished',
+      time_utc: '2026-11-08T15:00:00Z',
+      home_team: { id: 'everton', name: 'Everton' },
+      away_team: { id: 'arsenal', name: 'Arsenal' },
+      score_home: 1,
+      score_away: 1,
+    },
+  ];
+  const data = {
+    ...footballData('l_4WFCIZ'),
+    matches: seasonMatches,
+    currentSeasonMatchesForLeague: () => seasonMatches,
+  } as unknown as UseFootballResult;
+
+  await act(async () => {
+    root.render(<StandingsView data={data} onOpenTeam={() => {}} />);
+  });
+
+  expect(host.querySelector('.standings-legend')?.textContent).toContain('Лига чемпионов');
+  expect(host.querySelector('.standings-legend')?.textContent).toContain('Вылет');
+  expect(
+    host.querySelectorAll('.standings-table tr[class*="standings-table__row--"]').length,
+  ).toBeGreaterThanOrEqual(2);
+  expect(host.textContent).toContain('Форма');
+  const formPills = [...host.querySelectorAll('.standings-form__pill')].map((el) => el.textContent);
+  expect(formPills).toContain('В');
+  expect(formPills).toContain('Н');
+
+  // If one match is spoiler-hidden and user temporarily peeks at the table, the hidden match in Form stays '?' (fail-closed).
+  await act(async () => hideResult({ kind: 'football', id: 'form-m2' }));
+  const peekBtn = [...host.querySelectorAll('button')].find((b) =>
+    b.textContent?.includes('Показать таблицу'),
+  )!;
+  await act(async () => peekBtn.click());
+  const maskedPills = [...host.querySelectorAll('.standings-form__pill')].map(
+    (el) => el.textContent,
+  );
+  expect(maskedPills).toContain('?');
+  await act(async () => revealResult('football', 'form-m2'));
+});

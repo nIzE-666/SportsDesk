@@ -385,7 +385,7 @@ it('shows head-to-head numbers and matches after choosing a rival', async () => 
   transport.rpc.mockImplementation(async (command: string) =>
     command === 'history_head_to_head' ? [storedMatch] : [],
   );
-  await render('arsenal');
+  const { onOpenMatch } = await render('arsenal');
   await act(async () => tab('Личные встречи').click());
   await chooseRival('Chelsea');
   await act(async () => {});
@@ -393,7 +393,10 @@ it('shows head-to-head numbers and matches after choosing a rival', async () => 
   expect(host.querySelector('.club-stat-grid')?.textContent).toContain('Победы');
   expect(host.querySelector('.club-h2h__list')?.textContent).toContain('Arsenal');
   expect(host.querySelector('.club-h2h__list')?.textContent).toContain('Chelsea');
-  expect(host.querySelectorAll('.club-h2h__list .ui-match-row')).toHaveLength(2);
+  const h2hRows = host.querySelectorAll<HTMLButtonElement>('.club-h2h__list button.ui-match-row');
+  expect(h2hRows).toHaveLength(2);
+  await act(async () => h2hRows[0]!.click());
+  expect(onOpenMatch).toHaveBeenCalledWith('old-win');
 });
 
 it('adds this season to head-to-head and keeps a match that is in both sources once', async () => {

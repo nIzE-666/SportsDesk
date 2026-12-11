@@ -103,14 +103,25 @@ async function click(label: string) {
   await act(async () => button!.click());
 }
 async function choose(index: number, value: string) {
-  const select = host.querySelectorAll('select')[index]!;
-  await act(async () => {
-    select.value = value;
-    select.dispatchEvent(new Event('change', { bubbles: true }));
-  });
+  const groups = host.querySelectorAll('[role="radiogroup"]');
+  const group = groups[index]!;
+  const labelMap: Record<string, string> = {
+    all: 'Все команды',
+    home: 'Arsenal',
+    away: 'Chelsea',
+    All: 'Весь матч',
+    FirstHalf: '1-й тайм',
+    SecondHalf: '2-й тайм',
+  };
+  const targetLabel = labelMap[value] ?? value;
+  const radio = [...group.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(
+    (b) => b.textContent?.trim() === targetLabel,
+  );
+  expect(radio, targetLabel).toBeDefined();
+  await act(async () => radio!.click());
 }
 
-it('keeps unknown xG and missing coordinates visible in the accessible list', async () => {
+it('keeps unknown xG and missing coordinates visible in the accessible list and lazily renders pressure table', async () => {
   await render();
   expect(host.querySelectorAll('.analysis-shot')).toHaveLength(2);
   expect(host.querySelectorAll('.analysis-shots tbody tr')).toHaveLength(3);
@@ -118,10 +129,18 @@ it('keeps unknown xG and missing coordinates visible in the accessible list', as
   expect(host.textContent).toContain('Без координат: 1');
   expect(host.textContent).toContain('Неполная кривая xG');
   expect(host.textContent).toContain('45+3′');
+  // SVG pressure chart renders bars immediately; tabular breakdown inside <details> is lazily mounted on open.
   expect(host.querySelectorAll('.analysis-pressure-bar')).toHaveLength(2);
+  const details = host.querySelector<HTMLDetailsElement>('details')!;
+  expect(details.querySelectorAll('table')).toHaveLength(0);
+  await act(async () => {
+    details.open = true;
+    details.dispatchEvent(new Event('toggle'));
+  });
+  expect(details.querySelectorAll('table')).toHaveLength(1);
 });
 
-it('filters the map, totals, curve and list together and selects a shot by keyboard-accessible button', async () => {
+it('filters the map, totals, curve and list together and syncs selection between SVG shot marker and table', async () => {
   await render();
   await choose(0, 'home');
   await choose(1, 'FirstHalf');
@@ -129,9 +148,17 @@ it('filters the map, totals, curve and list together and selects a shot by keybo
   expect(host.querySelectorAll('.analysis-shots tbody tr')).toHaveLength(1);
   expect(host.querySelector('.analysis-total.home')?.textContent).toContain('xG по ударам 0,40');
   expect(host.querySelector('.analysis-total.away')).toBeNull();
-  await click('Показать удар: Bukayo Saka, 25′');
+  const svgMarker = host.querySelector<SVGCircleElement>('.analysis-shot')!;
+  await act(async () => {
+    svgMarker.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  });
   expect(host.querySelector('.analysis-shot.selected')).not.toBeNull();
   expect(host.querySelector('button[aria-pressed="true"]')).not.toBeNull();
+  // Clicking again toggles selection off; clicking table row selects again.
+  await click('Показать удар: Bukayo Saka, 25′');
+  expect(host.querySelector('.analysis-shot.selected')).toBeNull();
+  await click('Показать удар: Bukayo Saka, 25′');
+  expect(host.querySelector('.analysis-shot.selected')).not.toBeNull();
 });
 
 it('replaces a corrected response and keeps filters during a live refresh', async () => {
@@ -154,7 +181,10 @@ it('replaces a corrected response and keeps filters during a live refresh', asyn
   await render(1);
   expect(host.querySelectorAll('.analysis-shots tbody tr')).toHaveLength(1);
   expect(host.querySelector('.analysis-total.home')?.textContent).toContain('xG по ударам 0,80');
-  expect(host.querySelector('select')?.value).toBe('home');
+  expect(
+    host.querySelector('[role="radiogroup"][aria-label="Команда"] [aria-checked="true"]')
+      ?.textContent,
+  ).toBe('Arsenal');
   expect(transport.api).toHaveBeenCalledWith('pitch', 'matches/fixture/shots', { automatic: true });
 });
 

@@ -1,11 +1,26 @@
 .spoiler-toggle.ui-button[aria-pressed='true'] {
   color: var(--color-accent);
+  border-color: color-mix(in srgb, var(--color-accent) 34%, var(--color-border));
+  background: color-mix(in srgb, var(--color-accent) 10%, var(--color-surface-1));
 }
 
 .spoiler-toggle--compact.ui-button {
   padding: 0 var(--space-8);
 }
 
-.spoiler-gate {
+.spoiler-gate,
+.spoiler-gate.ui-empty {
   margin: 0;
+  border: 1px solid color-mix(in srgb, var(--color-accent) 26%, var(--color-border-strong));
+  border-radius: var(--radius-lg);
+  background:
+    radial-gradient(
+      ellipse at 50% 0%,
+      color-mix(in srgb, var(--color-accent) 12%, transparent),
+      transparent 72%
+    ),
+    color-mix(in srgb, var(--color-surface-2) 76%, transparent);
+  box-shadow: var(--shadow-1);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
 }

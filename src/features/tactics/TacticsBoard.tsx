@@ -1,5 +1,6 @@
 import {
   useId,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -73,7 +74,10 @@ export function TacticsBoard({
   const field = useRef<HTMLDivElement>(null);
   const markerId = useId().replace(/:/g, '');
   const currentSaved = saved.store.schemes.find((s) => s.id === draft?.id);
-  const dirty = draft !== null && JSON.stringify(draft) !== JSON.stringify(currentSaved);
+  const dirty = useMemo(
+    () => draft !== null && JSON.stringify(draft) !== JSON.stringify(currentSaved),
+    [draft, currentSaved],
+  );
   const related = saved.store.schemes.filter((s) => appliesToMatch(s, detail));
   const library = showAll ? saved.store.schemes : related;
   const player = draft?.players.find((p) => p.key === selected);

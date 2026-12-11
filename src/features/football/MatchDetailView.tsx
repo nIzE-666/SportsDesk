@@ -1,11 +1,21 @@
 import { classifyMatchStatus, matchStateLabel } from '../../lib/sportsIdentity';
-import { ArrowLeft, Radio, RefreshCw } from 'lucide-react';
+import { ArrowLeft, ArrowLeftRight, Radio, RefreshCw, Target } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { SectionBoundary } from '../../components/SectionBoundary';
 import { LoadingBlock } from '../../components/StateViews';
 import TeamBadge from '../../components/TeamBadge';
 import { SourceLine } from '../../components/SourceLine';
-import { Badge, Button, EmptyState, IconButton, Panel, PanelHeader, Tabs } from '../../kit';
+import {
+  Badge,
+  Button,
+  Dialog,
+  Disclosure,
+  EmptyState,
+  IconButton,
+  Panel,
+  PanelHeader,
+  Tabs,
+} from '../../kit';
 import { api, isTauriRuntime, rpc } from '../../lib/bridge';
 import { useModules } from '../../lib/modules';
 import { migrateMatchTab, type MatchTab } from '../../lib/navigation';
@@ -15,7 +25,7 @@ import { useNow } from '../../lib/useNow';
 import { retainResource } from '../../lib/resourceHealth';
 import { WatchEventButton } from '../../lib/watchIntent';
 import { CUP_COMPETITIONS } from '../ucl/cupMetadata';
-import { MatchPlayersComparison, PlayersTab } from './MatchPlayers';
+import { MatchPlayersComparison } from './MatchPlayers';
 import './matchStats.css';
 import './matchDetail.css';
 import { MatchStatsTab } from './MatchStatsTab';
@@ -27,7 +37,8 @@ import { footballDiaryEvent } from '../diary/diaryModel';
 import { HiddenScore, SpoilerGate } from '../spoilers/SpoilerGate';
 import { SpoilerToggle } from '../spoilers/SpoilerToggle';
 import { useResultHidden } from '../spoilers/spoilerStore';
-import { PredictionPanel } from '../games/PredictionPanel';
+import { PredictionPanel, toObservedMatch } from '../games/PredictionPanel';
+import { PREDICTION_LEAGUES, observeMatchResult, usePredictions } from '../games/predictions';
 import '../spoilers/spoilers.css';
 import { formatHumanDateTime } from '../../lib/humanDate';
 import { minuteLabel } from './liveFeed';
@@ -217,6 +228,11 @@ export function MatchDetailView({
     [matchId],
   );
 
+  const tabRef = useRef<MatchTab>(tab);
+  tabRef.current = tab;
+  const seasonMatchesRef = useRef<MatchSummary[]>(seasonMatches);
+  seasonMatchesRef.current = seasonMatches;
+
   useEffect(() => {
     const reqId = ++reqRef.current;
     mounted.current = true;
@@ -227,7 +243,31 @@ export function MatchDetailView({
     setOptionalErrors({});
     setSources({});
     setAnalysisSource(null);
-    setOptionalLoading({ events: true, lineups: true, players: true, stats: true });
+
+    const knownSummary = seasonMatchesRef.current.find((m) => m.id === matchId);
+    const knownScheduled = knownSummary
+      ? classifyMatchStatus(knownSummary.status, knownSummary.status_text) === 'scheduled'
+      : false;
+    const knownStarted = knownSummary ? !knownScheduled : false;
+    const initialTab = tabRef.current;
+
+    const parallelKeys: OptionalKey[] = [];
+    if (initialTab === 'lineups') {
+      parallelKeys.push('lineups');
+      if (knownStarted) parallelKeys.push('players');
+    } else if (knownStarted) {
+      if (initialTab === 'overview') parallelKeys.push('events');
+      else if (initialTab === 'stats') parallelKeys.push('stats');
+    }
+
+    setOptionalLoading(
+      knownScheduled
+        ? { lineups: true }
+        : { events: true, lineups: true, players: true, stats: true },
+    );
+
+    const startedSet = new Set<OptionalKey>(parallelKeys);
+    const parallelTasks = parallelKeys.map((key) => loadOptional(key));
 
     void (async () => {
       try {
@@ -241,10 +281,40 @@ export function MatchDetailView({
         }));
         setLoaded((prev) => ({ ...prev, detail }));
         setLoading(false);
-        // Bounded concurrency: events + lineups first, then players + stats.
-        await Promise.all([loadOptional('events'), loadOptional('lineups')]);
+
+        const isScheduled = classifyMatchStatus(detail.status, detail.status_text) === 'scheduled';
+        if (isScheduled) {
+          // Do not request events, stats, or players for not-yet-started scheduled matches.
+          setOptionalLoading((prev) => ({
+            ...prev,
+            events: false,
+            players: false,
+            stats: false,
+          }));
+          if (!startedSet.has('lineups')) {
+            await loadOptional('lineups');
+          } else {
+            await Promise.all(parallelTasks);
+          }
+          return;
+        }
+
+        const activeNow = tabRef.current;
+        const firstWaveKeys: OptionalKey[] = [];
+        if (activeNow === 'stats' && !startedSet.has('stats')) firstWaveKeys.push('stats');
+        if (!startedSet.has('events')) firstWaveKeys.push('events');
+        if (!startedSet.has('lineups')) firstWaveKeys.push('lineups');
+        for (const key of firstWaveKeys) startedSet.add(key);
+
+        await Promise.all([...parallelTasks, ...firstWaveKeys.map((key) => loadOptional(key))]);
         if (reqRef.current !== reqId) return;
-        await Promise.all([loadOptional('players'), loadOptional('stats')]);
+
+        const secondWaveKeys = (['players', 'stats'] as const).filter(
+          (key) => !startedSet.has(key),
+        );
+        if (secondWaveKeys.length > 0) {
+          await Promise.all(secondWaveKeys.map((key) => loadOptional(key)));
+        }
       } catch (e) {
         if (reqRef.current !== reqId) return;
         setError(e instanceof Error ? e.message : 'Не удалось загрузить матч');
@@ -263,8 +333,6 @@ export function MatchDetailView({
   const [manualTick, setManualTick] = useState(0);
   const lastLiveTick = useRef(0);
   const lastManualTick = useRef(0);
-  const tabRef = useRef<MatchTab>(tab);
-  tabRef.current = tab;
   const [liveAt, setLiveAt] = useState<string | null>(null);
   const [liveSnap, setLiveSnap] = useState<LiveMatchSnapshot | null>(null);
   const liveRef = useRef<ResolvedLiveMatchRef | null>(null);
@@ -273,6 +341,7 @@ export function MatchDetailView({
   detailRef.current = loaded.detail;
   const hasPitchLineupsRef = useRef(false);
   hasPitchLineupsRef.current = Boolean(loaded.lineups?.home?.starters?.length);
+  const [tauriWatchActive, setTauriWatchActive] = useState(false);
 
   useEffect(() => {
     setLiveSnap(null);
@@ -315,16 +384,49 @@ export function MatchDetailView({
   const potentiallyLive = isMatchPotentiallyLive(loaded.detail, now);
   useEffect(() => {
     if (!potentiallyLive) return;
-    void refreshLiveCenter(true);
-    const timer = window.setInterval(() => {
+    const isHidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden';
+    if (!isHidden()) {
       void refreshLiveCenter(true);
-    }, 20_000);
-    return () => {
-      window.clearInterval(timer);
+    }
+
+    // In Tauri mode with active sportsdesk://match-update listener, do not duplicate the 20s JS timer.
+    const shouldRunJsInterval = !(isTauriRuntime() && tauriWatchActive);
+    let timer: number | null = null;
+    const stopTimer = () => {
+      if (timer !== null) {
+        window.clearInterval(timer);
+        timer = null;
+      }
     };
-  }, [potentiallyLive, matchId, refreshLiveCenter]);
+    const startTimer = () => {
+      if (shouldRunJsInterval && timer === null && !isHidden()) {
+        timer = window.setInterval(() => {
+          if (!isHidden()) void refreshLiveCenter(true);
+        }, 20_000);
+      }
+    };
+    startTimer();
+
+    const onVisibilityChange = () => {
+      if (isHidden()) {
+        stopTimer();
+      } else {
+        void refreshLiveCenter(true);
+        startTimer();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      stopTimer();
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [potentiallyLive, matchId, refreshLiveCenter, tauriWatchActive]);
+
   useEffect(() => {
-    if (!isTauriRuntime()) return; // dev-браузер: обычная загрузка без слежения
+    if (!isTauriRuntime()) {
+      setTauriWatchActive(false);
+      return;
+    }
     let stop: (() => void) | null = null;
     let active = true;
     let minGeneration = 0;
@@ -364,13 +466,15 @@ export function MatchDetailView({
           return;
         }
         stop = un;
+        setTauriWatchActive(true);
       } catch {
-        /* watch недоступен: остаётся статичная страница */
+        if (active) setTauriWatchActive(false);
       }
     });
 
     return () => {
       active = false;
+      setTauriWatchActive(false);
       stop?.();
       stop = null;
       void enqueueWatchIpc(async () => {
@@ -390,12 +494,22 @@ export function MatchDetailView({
     const requestId = reqRef.current;
     const automatic = !manualChanged;
     const currentTab = tabRef.current;
+    const currentlyScheduled = detailRef.current
+      ? classifyMatchStatus(detailRef.current.status, detailRef.current.status_text) === 'scheduled'
+      : false;
+
     void refreshLiveCenter(automatic);
-    void loadOptional('events', automatic, manualChanged).catch(() => undefined);
-    if (!automatic || currentTab === 'stats') void loadOptional('stats', automatic, manualChanged);
+    if (!currentlyScheduled) {
+      void loadOptional('events', automatic, manualChanged).catch(() => undefined);
+      if (!automatic || currentTab === 'stats') {
+        void loadOptional('stats', automatic, manualChanged);
+      }
+    }
     if (!automatic || currentTab === 'lineups') {
       void loadOptional('lineups', automatic, manualChanged);
-      void loadOptional('players', automatic, manualChanged);
+      if (!currentlyScheduled) {
+        void loadOptional('players', automatic, manualChanged);
+      }
     }
     setRefreshingDetail(true);
     void (async () => {
@@ -411,6 +525,13 @@ export function MatchDetailView({
             detail: { fetchedAt: reply.fetchedAt ?? null, stale: reply.stale },
           }));
           setLoaded((prev) => (prev.detail?.id === detail.id ? { ...prev, detail } : prev));
+          const nowScheduled =
+            classifyMatchStatus(detail.status, detail.status_text) === 'scheduled';
+          if (currentlyScheduled && !nowScheduled) {
+            void loadOptional('events', automatic, manualChanged).catch(() => undefined);
+            void loadOptional('stats', automatic, manualChanged).catch(() => undefined);
+            void loadOptional('players', automatic, manualChanged).catch(() => undefined);
+          }
         }
       } catch {
         if (active && mounted.current && requestId === reqRef.current) {
@@ -598,7 +719,7 @@ export function MatchDetailView({
             label="Просмотрено"
             bypassSpoiler={isUpcoming}
           />
-          <PredictionPanel key={detail.id} detail={detail} compact />
+          <MatchPredictionModalButton key={detail.id} detail={detail} />
           {!scoreMasked && (
             <SpoilerToggle
               kind="football"
@@ -635,6 +756,7 @@ export function MatchDetailView({
                   events={effectiveEvents}
                   eventsError={effectiveEvents ? undefined : optionalErrors.events}
                   stats={effectiveStats}
+                  lineups={effectiveLineups}
                   commentary={liveCommentary}
                   timezone={timezone}
                 />
@@ -667,23 +789,25 @@ export function MatchDetailView({
                     payload={effectiveLineups}
                     entries={loaded.players}
                     events={effectiveEvents?.events}
+                    seasonMatches={seasonMatches}
                     error={effectiveLineups ? undefined : optionalErrors.lineups}
                     playersError={optionalErrors.players}
                     playersLoading={optionalLoading.players}
                     onOpenTactics={tacticsOn ? () => setBoardOpen(true) : undefined}
-                  />
-                  <PlayersTab
-                    key={matchId}
-                    entries={loaded.players}
-                    error={optionalErrors.players}
-                    loading={optionalLoading.players}
-                    detail={detail}
-                    seasonMatches={seasonMatches}
                     onOpenMatch={onOpenMatch}
                   />
-                  <SectionBoundary resetKey={`${matchId}.comparison`} name="Сравнение игроков">
-                    <MatchPlayersComparison detail={detail} entries={loaded.players} />
-                  </SectionBoundary>
+                  {loaded.players.length >= 2 && (
+                    <Panel className="md-compare-disclosure">
+                      <Disclosure label="Сравнить двух игроков матча">
+                        <SectionBoundary
+                          resetKey={`${matchId}.comparison`}
+                          name="Сравнение игроков"
+                        >
+                          <MatchPlayersComparison detail={detail} entries={loaded.players} />
+                        </SectionBoundary>
+                      </Disclosure>
+                    </Panel>
+                  )}
                 </>
               )}
               {activeTab === 'stats' && (
@@ -715,6 +839,44 @@ export function MatchDetailView({
         timezone={timezone}
       />
     </div>
+  );
+}
+
+function MatchPredictionModalButton({ detail }: { detail: MatchDetail }) {
+  const predictionsOn = useModules().predictions;
+  const { items } = usePredictions();
+  const [open, setOpen] = useState(false);
+  const prediction = items.find((item) => item.matchId === detail.id);
+  const supported = Boolean(detail.league?.id && PREDICTION_LEAGUES.includes(detail.league.id));
+
+  useEffect(() => {
+    if (supported && predictionsOn) observeMatchResult(toObservedMatch(detail));
+  }, [supported, predictionsOn, detail]);
+
+  if (!predictionsOn || !supported) return null;
+  if (!prediction && classifyMatchStatus(detail.status) === 'finished') return null;
+
+  return (
+    <>
+      <Button
+        small
+        variant="quiet"
+        type="button"
+        icon={<Target size={14} />}
+        aria-haspopup="dialog"
+        onClick={() => setOpen(true)}
+      >
+        Мой прогноз
+      </Button>
+      <Dialog
+        open={open}
+        onClose={() => setOpen(false)}
+        title="Угадай счёт · мой прогноз"
+        className="md-prediction-dialog"
+      >
+        <PredictionPanel key={detail.id} detail={detail} />
+      </Dialog>
+    </>
   );
 }
 
@@ -771,11 +933,70 @@ function cardLabel(eventType: string): string {
   return 'красная';
 }
 
+function normalizeTimelineName(name: string | undefined): string {
+  return (name ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-zа-яё0-9]+/gi, ' ')
+    .trim();
+}
+
+function matchesLineupList(
+  ref: { id?: string; name?: string } | undefined,
+  list: ReadonlyArray<{ player_id: string; name: string }>,
+): boolean {
+  if (!ref) return false;
+  if (ref.id && list.some((p) => p.player_id === ref.id)) return true;
+  const norm = normalizeTimelineName(ref.name);
+  if (!norm) return false;
+  const surname = norm.split(' ').at(-1) ?? '';
+  return list.some((p) => {
+    const pNorm = normalizeTimelineName(p.name);
+    return pNorm === norm || (surname.length >= 3 && (pNorm.split(' ').at(-1) ?? '') === surname);
+  });
+}
+
+export function resolveSubstitutionPlayers(
+  ev: MatchEvent,
+  lineups: LineupsPayload | null | undefined,
+  detail: MatchDetail,
+): { playerIn: string | null; playerOut: string | null } {
+  const first = ev.player;
+  const second = ev.related_player ?? ev.assist_player;
+  const firstName = first?.name?.trim() || null;
+  const secondName = second?.name?.trim() || null;
+  if (!firstName && !secondName) return { playerIn: null, playerOut: null };
+  if (!secondName) return { playerIn: firstName, playerOut: null };
+  if (!firstName) return { playerIn: secondName, playerOut: null };
+
+  const teamLineup =
+    ev.team_id === detail.home_team.id
+      ? lineups?.home
+      : ev.team_id === detail.away_team.id
+        ? lineups?.away
+        : null;
+  if (teamLineup) {
+    const firstIsStarter = matchesLineupList(first, teamLineup.starters ?? []);
+    const secondIsStarter = matchesLineupList(second, teamLineup.starters ?? []);
+    const firstIsSub = matchesLineupList(first, teamLineup.subs ?? []);
+    const secondIsSub = matchesLineupList(second, teamLineup.subs ?? []);
+    if ((firstIsStarter && !secondIsStarter) || (secondIsSub && !firstIsSub)) {
+      return { playerIn: secondName, playerOut: firstName };
+    }
+    if ((secondIsStarter && !firstIsStarter) || (firstIsSub && !secondIsSub)) {
+      return { playerIn: firstName, playerOut: secondName };
+    }
+  }
+  return { playerIn: firstName, playerOut: secondName };
+}
+
 function Overview({
   detail,
   events,
   eventsError,
   stats,
+  lineups,
   commentary = [],
   timezone,
 }: {
@@ -783,11 +1004,12 @@ function Overview({
   events: EventsPayload | null;
   eventsError?: string;
   stats: StatsPayload | null;
+  lineups?: LineupsPayload | null;
   commentary?: LiveMatchCommentaryItem[];
   timezone: string;
 }) {
   const eventsList = events?.events ?? [];
-  const goals = eventsList.filter((e) => e.event_type === 'goal');
+  const goals = eventsList.filter((e) => e.event_type === 'goal' || e.event_type === 'own_goal');
   const cards = eventsList.filter(
     (e) =>
       e.event_type === 'yellowcard' ||
@@ -810,7 +1032,7 @@ function Overview({
           goals
             .map(
               (g) =>
-                `${formatEventMinute(g)} ${g.player?.name ?? '—'}${g.is_penalty ? ' (пен.)' : ''}${g.is_own_goal ? ' (авт.)' : ''}`,
+                `${formatEventMinute(g)} ${g.player?.name ?? '—'}${g.is_penalty ? ' (пен.)' : ''}${g.is_own_goal || g.event_type === 'own_goal' ? ' (авт.)' : ''}`,
             )
             .join(', ') +
           '.',
@@ -853,34 +1075,8 @@ function Overview({
         ))}
       </Panel>
 
-      {goals.length > 0 && (
-        <Panel className="md-goals">
-          <PanelHeader title="Хронология голов" />
-          <ul className="timeline">
-            {goals.map((g, i) => (
-              <li key={i}>
-                <span className="t-min">{formatEventMinute(g)}</span>
-                <span className="t-team">
-                  {g.team_id === detail.home_team.id
-                    ? detail.home_team.name
-                    : g.team_id === detail.away_team.id
-                      ? detail.away_team.name
-                      : '—'}
-                </span>
-                <span>
-                  {g.player?.name ?? '—'}
-                  {g.assist_player?.name ? ` (пас: ${g.assist_player.name})` : ''}
-                </span>
-                {g.is_penalty && <Badge>пенальти</Badge>}
-                {g.is_own_goal && <Badge>автогол</Badge>}
-              </li>
-            ))}
-          </ul>
-        </Panel>
-      )}
-
       <Panel className="md-events">
-        <PanelHeader title="События матча" />
+        <PanelHeader title="Хронология событий" />
         {eventsError ? (
           <EmptyState tone="error" title="События недоступны" message={eventsError} />
         ) : !events ? (
@@ -888,11 +1084,34 @@ function Overview({
         ) : eventsList.length === 0 ? (
           <EmptyState message="Лента событий пуста." />
         ) : (
-          <ul className="event-list">
-            {eventsList.map((ev, i) => (
-              <EventRow key={i} ev={ev} detail={detail} />
-            ))}
-          </ul>
+          <>
+            <div className="md-timeline-teams" aria-hidden="true">
+              <span className="md-timeline-teams__side md-timeline-teams__side--home">
+                <TeamBadge
+                  name={detail.home_team.name}
+                  imageUrl={detail.home_team.image_url}
+                  size={20}
+                  side="home"
+                />
+                <span>{detail.home_team.name}</span>
+              </span>
+              <span className="md-timeline-teams__axis">Минута</span>
+              <span className="md-timeline-teams__side md-timeline-teams__side--away">
+                <span>{detail.away_team.name}</span>
+                <TeamBadge
+                  name={detail.away_team.name}
+                  imageUrl={detail.away_team.image_url}
+                  size={20}
+                  side="away"
+                />
+              </span>
+            </div>
+            <ul className="md-timeline" aria-label="Двусторонний таймлайн событий">
+              {eventsList.map((ev, i) => (
+                <TimelineEventRow key={i} ev={ev} detail={detail} lineups={lineups} />
+              ))}
+            </ul>
+          </>
         )}
       </Panel>
 
@@ -915,24 +1134,146 @@ function Overview({
   );
 }
 
-function EventRow({ ev, detail }: { ev: MatchEvent; detail: MatchDetail }) {
-  return (
-    <li className={`event-row ${ev.event_type}`}>
-      <span className="event-min">{formatEventMinute(ev)}</span>
-      <span className="event-type">{labelEvent(ev.event_type)}</span>
-      <span className="event-team">
-        {ev.team_id === detail.home_team.id
-          ? detail.home_team.name
-          : ev.team_id === detail.away_team.id
-            ? detail.away_team.name
-            : '—'}
+function EventIcon({ ev }: { ev: MatchEvent }) {
+  const type = ev.event_type.toLowerCase();
+  const isOwnGoal = Boolean(ev.is_own_goal) || type === 'own_goal';
+  if (type === 'goal' || type === 'penalty' || isOwnGoal) {
+    return (
+      <span
+        className={`md-timeline__icon ${isOwnGoal ? 'md-timeline__icon--own-goal' : 'md-timeline__icon--goal'}`}
+        aria-hidden="true"
+      >
+        ⚽
       </span>
-      <span className="event-player">{ev.player?.name ?? '—'}</span>
-      {ev.event_type === 'goal' && (
-        <span className="event-score muted">
-          {ev.score_home ?? '—'}:{ev.score_away ?? '—'}
-        </span>
-      )}
+    );
+  }
+  if (type === 'yellowcard' || type === 'yellow_card') {
+    return (
+      <span className="md-timeline__icon" aria-hidden="true">
+        <span className="pitch-ev-card yellow inline" />
+      </span>
+    );
+  }
+  if (type === 'second_yellow') {
+    return (
+      <span className="md-timeline__icon" aria-hidden="true">
+        <span className="pitch-ev-card second-yellow inline" />
+      </span>
+    );
+  }
+  if (type === 'redcard' || type === 'red_card') {
+    return (
+      <span className="md-timeline__icon" aria-hidden="true">
+        <span className="pitch-ev-card red inline" />
+      </span>
+    );
+  }
+  if (type === 'substitution') {
+    return (
+      <span className="md-timeline__icon md-timeline__icon--sub" aria-hidden="true">
+        <ArrowLeftRight size={13} />
+      </span>
+    );
+  }
+  return (
+    <span className="md-timeline__icon" aria-hidden="true">
+      •
+    </span>
+  );
+}
+
+function TimelineEventCard({
+  ev,
+  detail,
+  lineups,
+}: {
+  ev: MatchEvent;
+  detail: MatchDetail;
+  lineups?: LineupsPayload | null;
+}) {
+  const type = ev.event_type.toLowerCase();
+  const isOwnGoal = Boolean(ev.is_own_goal) || type === 'own_goal';
+  const isGoal = type === 'goal' || type === 'penalty' || isOwnGoal;
+  const isSub = type === 'substitution';
+  const sub = isSub ? resolveSubstitutionPlayers(ev, lineups, detail) : null;
+
+  return (
+    <div className="md-timeline__card">
+      <EventIcon ev={ev} />
+      <div className="md-timeline__body">
+        {isSub && sub && sub.playerIn && sub.playerOut ? (
+          <>
+            <span className="md-sub-in">{`↑ ${sub.playerIn}`}</span>
+            <span className="md-sub-out">{`↓ ${sub.playerOut}`}</span>
+          </>
+        ) : (
+          <>
+            <span className="md-timeline__primary">
+              <span>{ev.player?.name ?? '—'}</span>
+              {isGoal && ev.score_home != null && ev.score_away != null && (
+                <span className="md-timeline__score">
+                  {ev.score_home} : {ev.score_away}
+                </span>
+              )}
+              {ev.is_penalty && <Badge>пенальти</Badge>}
+              {isOwnGoal && <Badge variant="loss">автогол</Badge>}
+            </span>
+            <span className="md-timeline__secondary">
+              {isGoal && ev.assist_player?.name && !isOwnGoal
+                ? `Голевая передача: ${ev.assist_player.name}`
+                : labelEvent(ev.event_type)}
+            </span>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function TimelineEventRow({
+  ev,
+  detail,
+  lineups,
+}: {
+  ev: MatchEvent;
+  detail: MatchDetail;
+  lineups?: LineupsPayload | null;
+}) {
+  const side =
+    ev.team_id === detail.home_team.id
+      ? 'home'
+      : ev.team_id === detail.away_team.id
+        ? 'away'
+        : 'neutral';
+  const isGoal = ev.event_type === 'goal' || ev.event_type === 'penalty' || Boolean(ev.is_own_goal);
+  const minute = formatEventMinute(ev);
+
+  if (side === 'neutral') {
+    return (
+      <li className={`md-timeline__row${isGoal ? ' md-timeline__row--goal' : ''}`}>
+        <div className="md-timeline__neutral">
+          <span className="md-timeline__axis">{minute}</span>
+          <TimelineEventCard ev={ev} detail={detail} lineups={lineups} />
+        </div>
+      </li>
+    );
+  }
+
+  return (
+    <li
+      className={`md-timeline__row md-timeline__row--${side}${isGoal ? ' md-timeline__row--goal' : ''}`}
+    >
+      <div
+        className={`md-timeline__slot md-timeline__slot--home${side !== 'home' ? ' md-timeline__slot--empty' : ''}`}
+      >
+        {side === 'home' && <TimelineEventCard ev={ev} detail={detail} lineups={lineups} />}
+      </div>
+      <span className="md-timeline__axis">{minute}</span>
+      <div
+        className={`md-timeline__slot md-timeline__slot--away${side !== 'away' ? ' md-timeline__slot--empty' : ''}`}
+      >
+        {side === 'away' && <TimelineEventCard ev={ev} detail={detail} lineups={lineups} />}
+      </div>
     </li>
   );
 }
@@ -940,11 +1281,11 @@ function EventRow({ ev, detail }: { ev: MatchEvent; detail: MatchDetail }) {
 function labelEvent(type: string): string {
   const map: Record<string, string> = {
     goal: 'Гол',
-    yellowcard: 'Жёлтая',
-    yellow_card: 'Жёлтая',
-    redcard: 'Красная',
-    red_card: 'Красная',
-    second_yellow: '2-я жёлтая',
+    yellowcard: 'Жёлтая карточка',
+    yellow_card: 'Жёлтая карточка',
+    redcard: 'Красная карточка',
+    red_card: 'Красная карточка',
+    second_yellow: '2-я жёлтая (удаление)',
     substitution: 'Замена',
     penalty: 'Пенальти',
     own_goal: 'Автогол',

@@ -1,12 +1,13 @@
-import { useMemo, useState, type CSSProperties } from 'react';
-import { EyeOff, Trophy } from 'lucide-react';
+import { useMemo, useRef, useState, type CSSProperties } from 'react';
+import { ChevronDown, EyeOff, Trophy } from 'lucide-react';
+import TeamBadge from '../../components/TeamBadge';
 import { Badge, Button, EmptyState, MatchRow, type MatchRowStatus } from '../../kit';
 import { cx } from '../../kit/classes';
 import { countRu, MATCHES } from '../../lib/plural';
 import { classifyMatchStatus } from '../../lib/sportsIdentity';
 import { formatHumanDateTime } from '../../lib/humanDate';
 import { useUserTimezone } from '../football/storage';
-import { spoilerKey, useSpoilerSet } from '../spoilers/spoilerStore';
+import { SPOILER_MASK, spoilerKey, useSpoilerSet } from '../spoilers/spoilerStore';
 import type {
   BracketData,
   BracketFormat,
@@ -103,27 +104,72 @@ function TieCard({ tie, onOpen }: { tie: BracketTie; onOpen: (id: string) => voi
   const hidden = useSpoilerSet();
   const timezone = useUserTimezone();
   const legLabel = countRu(tie.legs.length, MATCHES);
-  const aggregate =
-    tie.aggregateHome != null || tie.aggregateAway != null
-      ? { home: tie.aggregateHome, away: tie.aggregateAway }
-      : null;
   const hiddenLeg = tie.legs.some((leg) => hidden.has(spoilerKey('football', leg.id)));
+  const hasScores = tie.aggregateHome != null && tie.aggregateAway != null;
+  const homeWinner = !hiddenLeg && Boolean(tie.winnerId && tie.winnerId === tie.home.id);
+  const awayWinner = !hiddenLeg && Boolean(tie.winnerId && tie.winnerId === tie.away.id);
+  const homeScoreDisplay = hiddenLeg
+    ? '?'
+    : tie.aggregateHome != null
+      ? String(tie.aggregateHome)
+      : '—';
+  const awayScoreDisplay = hiddenLeg
+    ? '?'
+    : tie.aggregateAway != null
+      ? String(tie.aggregateAway)
+      : '—';
+  const aggregateSummary = hiddenLeg
+    ? SPOILER_MASK
+    : hasScores
+      ? `${tie.aggregateHome} : ${tie.aggregateAway}`
+      : 'VS';
+
   return (
     <div className={tie.round === 'final' ? 'bracket-tie final-tie' : 'bracket-tie'}>
-      <MatchRow
-        size="compact"
-        home={{ name: tie.home.name, imageUrl: tie.home.image_url }}
-        away={{ name: tie.away.name, imageUrl: tie.away.image_url }}
-        status={tie.complete ? 'finished' : 'scheduled'}
-        score={aggregate}
-        hideScore={hiddenLeg}
-        competition={legLabel}
+      <button
+        type="button"
+        className={cx('ui-match-row', 'bracket-tie__capsule', open && 'is-open')}
         onClick={() => setOpen(!open)}
-        ariaLabel={`${tie.home.name} — ${tie.away.name}, ${legLabel}. ${
+        aria-label={`${tie.home.name} — ${tie.away.name}, ${legLabel}. ${
           open ? 'Свернуть' : 'Показать'
         } матчи пары`}
-        ariaExpanded={open}
-      />
+        aria-expanded={open}
+      >
+        <span
+          className={cx(
+            'ui-match-row__team',
+            'ui-match-row__team--home',
+            'bracket-tie__team-row',
+            homeWinner && 'is-winner',
+          )}
+        >
+          <TeamBadge name={tie.home.name} imageUrl={tie.home.image_url} size={22} side="home" />
+          <span className="ui-match-row__team-name">{tie.home.name}</span>
+          <strong className="bracket-tie__row-score">{homeScoreDisplay}</strong>
+        </span>
+        <span
+          className={cx(
+            'ui-match-row__team',
+            'ui-match-row__team--away',
+            'bracket-tie__team-row',
+            awayWinner && 'is-winner',
+          )}
+        >
+          <TeamBadge name={tie.away.name} imageUrl={tie.away.image_url} size={22} side="away" />
+          <span className="ui-match-row__team-name">{tie.away.name}</span>
+          <strong className="bracket-tie__row-score">{awayScoreDisplay}</strong>
+        </span>
+        <span className="ui-match-row__score visually-hidden">{aggregateSummary}</span>
+        <span className="bracket-tie__footer">
+          <span className="bracket-tie__legs-count">{legLabel}</span>
+          {(homeWinner || awayWinner) && <span className="bracket-tie__winner-tag">Проход</span>}
+          <ChevronDown
+            size={15}
+            aria-hidden="true"
+            className={cx('bracket-tie__chevron', open && 'is-open')}
+          />
+        </span>
+      </button>
       {tie.complete && !tie.winnerId && !hiddenLeg && (
         <em className="bracket-tie__note">Победитель пары не указан</em>
       )}
@@ -157,6 +203,10 @@ export function TournamentBracket({
   const rounds = roundsForBracket(format, season);
   const hidden = useSpoilerSet();
   const [revealedTies, setRevealedTies] = useState<Record<string, string>>({});
+  const [activeStageId, setActiveStageId] = useState<UclKnockoutRound>(
+    () => rounds[0]?.id ?? 'r16',
+  );
+  const stageRefs = useRef(new Map<UclKnockoutRound, HTMLElement>());
 
   const gatedScopeByTieId = useMemo(() => {
     const scopeByTie = new Map<string, string>();
@@ -205,15 +255,44 @@ export function TournamentBracket({
     return scopeByTie;
   }, [bracket.ties, hidden]);
 
+  const jumpToStage = (id: UclKnockoutRound) => {
+    setActiveStageId(id);
+    const node = stageRefs.current.get(id);
+    if (node && typeof node.scrollIntoView === 'function') {
+      node.scrollIntoView({ behavior: 'smooth', inline: 'start', block: 'nearest' });
+    }
+  };
+
   return (
     <>
+      <nav className="knockout-stage-pills" aria-label="Стадии плей-офф">
+        {rounds.map((round) => (
+          <Button
+            key={round.id}
+            small
+            variant="quiet"
+            className={cx('knockout-stage-pill', activeStageId === round.id && 'is-active')}
+            aria-pressed={activeStageId === round.id}
+            onClick={() => jumpToStage(round.id)}
+          >
+            {round.label}
+          </Button>
+        ))}
+      </nav>
       <div className="knockout-scroll">
         <div
           className={cx('knockout-board', rounds.length > 5 && 'knockout-board--wrapped')}
           style={{ '--rounds': rounds.length } as CSSProperties}
         >
           {rounds.map((round, index) => (
-            <section className={`knockout-stage stage-${round.id}`} key={round.id}>
+            <section
+              ref={(node) => {
+                if (node) stageRefs.current.set(round.id, node);
+                else stageRefs.current.delete(round.id);
+              }}
+              className={`knockout-stage stage-${round.id}`}
+              key={round.id}
+            >
               <div className="stage-heading">
                 <small>{round.caption}</small>
                 <h2>{round.label}</h2>

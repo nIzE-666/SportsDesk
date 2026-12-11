@@ -10,7 +10,11 @@ import {
 } from './racePace';
 import type { OpenF1Session } from './types';
 
-vi.mock('../../lib/bridge', () => ({ api: vi.fn() }));
+const bridgeMock = vi.hoisted(() => ({
+  api: vi.fn(),
+  isTauriRuntime: vi.fn(() => false),
+}));
+vi.mock('../../lib/bridge', () => bridgeMock);
 
 function driver(
   driverNumber: number,
@@ -57,6 +61,7 @@ function reply(payload: unknown, extra: Partial<ApiReply> = {}): ApiReply {
 
 beforeEach(() => {
   vi.mocked(api).mockReset();
+  bridgeMock.isTauriRuntime.mockReturnValue(false);
 });
 afterEach(() => {
   vi.useRealTimers();
@@ -339,5 +344,19 @@ describe('race pace loader', () => {
         times.filter((candidate) => candidate > time - 60_000 && candidate <= time),
       ).toHaveLength(Math.min(30, times.indexOf(time) + 1));
     }
+  });
+
+  it('skips artificial 350ms JS requestSlot delay in Tauri runtime where SQLite cache and Rust govern rate limits', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-10-29T00:00:00Z'));
+    bridgeMock.isTauriRuntime.mockReturnValue(true);
+    const requestTimes: number[] = [];
+    vi.mocked(api).mockImplementation(async () => {
+      requestTimes.push(Date.now());
+      return reply([]);
+    });
+    await loadRacePace(session(9099), 1, 63);
+    expect(api).toHaveBeenCalledTimes(6);
+    expect(new Set(requestTimes).size).toBe(1);
   });
 });

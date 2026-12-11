@@ -59,20 +59,90 @@ interface AggregatedValue {
   matches: number;
 }
 
+const MAX_CACHE_ENTRIES = 180;
 const cache = new Map<string, Promise<CachedPlayers>>();
+
+export function clearMatchPlayersCache(): void {
+  cache.clear();
+}
 
 function pruneCache(): void {
   // Bound memory: drop oldest entries beyond a soft limit as well as providing reject-evict behavior.
-  while (cache.size > 400) {
+  while (cache.size > MAX_CACHE_ENTRIES) {
     const first = cache.keys().next();
     if (first.done) break;
     cache.delete(first.value);
   }
 }
 
+/**
+ * Projects raw PitchAPI player match entries down to only the numeric/fraction
+ * stat fields used by `playerAnalytics` and `playerForm`, dropping shotmaps,
+ * duplicate stat groups, portraits, booleans, and player bios to save V8 heap.
+ */
+function projectCompactMatchPlayers(raw: PlayerMatchEntry[]): PlayerMatchEntry[] {
+  const projected: PlayerMatchEntry[] = [];
+  for (const entry of raw) {
+    if (!entry || !entry.player || typeof entry.player.id !== 'string' || !entry.player.id) {
+      continue;
+    }
+    const compactStats: Record<
+      string,
+      { key: string; stat: { type: string; value: number; total?: number } }
+    > = {};
+    const seenRealKey = new Set<string>();
+    const groups = Array.isArray(entry.stats) ? entry.stats : [];
+    for (const group of groups as RawStatItem[]) {
+      if (!group || !group.stats || typeof group.stats !== 'object') continue;
+      for (const labelKey of Object.keys(group.stats)) {
+        const wrapped = group.stats[labelKey];
+        if (!wrapped || !wrapped.stat) continue;
+        const stat = wrapped.stat;
+        const realKey =
+          normalizeKey(wrapped.key) || normalizeKey(stat && (stat as { key?: string }).key);
+        if (!realKey || seenRealKey.has(realKey)) continue;
+        const type = typeof stat.type === 'string' ? stat.type : '';
+        if (!NUMERIC_TYPES.has(type) && type !== FRACTION_TYPE) continue;
+        const value = toNumber(stat.value);
+        if (value === null) continue;
+        seenRealKey.add(realKey);
+        const total = type === FRACTION_TYPE ? toNumber(stat.total) : null;
+        const label = safeLabel(
+          realKey,
+          group.title ? `$'${labelKey}'`.replace(/\$'(.+)'/, '$1') : labelKey,
+        );
+        let targetLabel = label;
+        let suffix = 1;
+        while (targetLabel in compactStats) {
+          suffix += 1;
+          targetLabel = `${label} (${suffix})`;
+        }
+        compactStats[targetLabel] = {
+          key: realKey,
+          stat: total !== null ? { type, value, total } : { type, value },
+        };
+      }
+    }
+    projected.push({
+      player: { id: entry.player.id, name: entry.player.name ?? '' },
+      team_id: entry.team_id,
+      stats:
+        Object.keys(compactStats).length > 0
+          ? [{ key: 'compact', title: '', stats: compactStats }]
+          : [],
+    });
+  }
+  return projected;
+}
+
 export function loadMatchPlayers(matchId: string): Promise<CachedPlayers> {
   const existing = cache.get(matchId);
-  if (existing) return existing;
+  if (existing) {
+    // Refresh LRU insertion order on hit.
+    cache.delete(matchId);
+    cache.set(matchId, existing);
+    return existing;
+  }
 
   const promise = (async (): Promise<CachedPlayers> => {
     const reply = await api('pitch', `matches/${encodeURIComponent(matchId)}/players`);
@@ -82,7 +152,7 @@ export function loadMatchPlayers(matchId: string): Promise<CachedPlayers> {
       throw new Error('Источник не передал данные игроков матча.');
     }
     return {
-      entries: raw,
+      entries: projectCompactMatchPlayers(raw),
       fetchedAt: typeof reply.fetchedAt === 'string' ? reply.fetchedAt : new Date().toISOString(),
       stale: reply.stale === true,
     };

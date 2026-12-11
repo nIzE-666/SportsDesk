@@ -39,6 +39,27 @@
   font-size: var(--text-13);
 }
 
+.player-form__loading {
+  display: grid;
+  gap: var(--space-12);
+}
+
+.player-form__skeleton-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+  gap: var(--space-12);
+}
+
+.player-form__skeleton-tile {
+  height: calc(var(--space-48) * 2);
+  border-radius: var(--radius-md);
+}
+
+.player-form__skeleton-chart {
+  height: calc(var(--space-48) * 4);
+  border-radius: var(--radius-md);
+}
+
 .player-form__progress progress,
 .player-season__progress progress {
   width: 100%;

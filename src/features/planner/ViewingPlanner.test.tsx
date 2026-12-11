@@ -386,8 +386,15 @@ describe('personal sports viewing planner', () => {
   it('filters by the chosen local day and restores the nearest-week timeline', async () => {
     await render();
     await click(button('Сегодня'));
+    expect(button('Сегодня').getAttribute('aria-checked')).toBe('true');
     expect(articleNames()).toEqual(['Barcelona — Real Betis', 'Гран-при Мехико · Гонка']);
+    // Conflicting events expose visual overlap bar and quick spoiler toggle.
+    expect(articles()[0]?.querySelector('.planner-overlap-track')).not.toBeNull();
+    expect(articles()[0]?.textContent).toContain('Скрыть спойлеры');
     await selectDate('2026-10-26');
+    // Choosing an arbitrary date does not falsely highlight «Сегодня» and shows the chosen date badge.
+    expect(button('Сегодня').getAttribute('aria-checked')).toBe('false');
+    expect(host.querySelector('.planner-custom-date-chip')).not.toBeNull();
     expect(articleNames()).toEqual(['Barcelona — Villarreal']);
     await selectDate('2026-10-27');
     expect(articles()).toHaveLength(0);

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeftRight, Gauge, RefreshCw } from 'lucide-react';
 import {
   CartesianGrid,
@@ -15,9 +15,10 @@ import { PersonAvatar } from '../../components/PersonAvatar';
 import { useViewState } from '../../lib/useViewState';
 import { useNow } from '../../lib/useNow';
 import { countRu, LAP_PAIRS, LAPS, pluralRu } from '../../lib/plural';
-import { Badge, Button, Panel, PanelHeader, StatTile, Switch } from '../../kit';
+import { Badge, Button, Panel, PanelHeader, Switch } from '../../kit';
 import { circuitPlaceLabel, sessionNameLabel } from './analysisLabels';
-import { SourceBar, tyreClass, type F1Style } from './shared';
+import { RetryButton, SourceBar, tyreClass, type F1Style } from './shared';
+import { resolveOpenF1TeamColor } from './teamColors';
 import { useSourceSummaryAvailable } from './SourceSummary';
 import {
   buildRacePaceComparison,
@@ -115,34 +116,48 @@ export function RacePacePanel({
     drivers.find((d) => d.driver_number !== a?.driver_number);
   const identity = `${session.session_key}:${a?.driver_number}:${b?.driver_number}`;
   const [loaded, setLoaded] = useState<{ key: string; value: RacePaceData } | null>(null);
-  const [busy, setBusy] = useState(false),
-    [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [lapTableOpen, setLapTableOpen] = useState(false);
   const revision = useRef(0);
+  const available = isRacePaceSessionAvailable(session, now);
+  const canCompare = Boolean(
+    available && a && b && drivers.length >= 2 && a.driver_number !== b.driver_number,
+  );
+
+  const load = useCallback(
+    async (refresh = false) => {
+      if (!a || !b || a.driver_number === b.driver_number) return;
+      const id = ++revision.current;
+      setBusy(true);
+      setError(null);
+      try {
+        const value = await loadRacePace(session, a.driver_number, b.driver_number, { refresh });
+        if (revision.current === id) setLoaded({ key: identity, value });
+      } catch (e) {
+        if (revision.current === id)
+          setError(e instanceof Error ? e.message : 'Сравнение темпа недоступно.');
+      } finally {
+        if (revision.current === id) setBusy(false);
+      }
+    },
+    [a, b, identity, session],
+  );
+
   useEffect(() => {
     revision.current++;
     setLoaded(null);
     setError(null);
     setBusy(false);
+    setLapTableOpen(false);
+    if (canCompare) {
+      void load(false);
+    }
     return () => {
       revision.current++;
     };
-  }, [identity]);
-  const available = isRacePaceSessionAvailable(session, now);
-  const load = async (refresh = false) => {
-    if (!a || !b) return;
-    const id = ++revision.current;
-    setBusy(true);
-    setError(null);
-    try {
-      const value = await loadRacePace(session, a.driver_number, b.driver_number, { refresh });
-      if (revision.current === id) setLoaded({ key: identity, value });
-    } catch (e) {
-      if (revision.current === id)
-        setError(e instanceof Error ? e.message : 'Сравнение темпа недоступно.');
-    } finally {
-      if (revision.current === id) setBusy(false);
-    }
-  };
+  }, [identity, canCompare, load]);
+
   const raw = loaded?.key === identity ? loaded.value : null;
   const comparison = useMemo(
     () => (raw ? buildRacePaceComparison(raw, { excludePitLaps: excludePits }) : null),
@@ -150,12 +165,23 @@ export function RacePacePanel({
   );
   const nameA = driverName(a),
     nameB = driverName(b);
+  const colorA = resolveOpenF1TeamColor(a, 'var(--color-chart-7)');
+  const colorB = resolveOpenF1TeamColor(b, 'var(--color-chart-1)');
+  const sameTeam = Boolean(
+    a?.team_name &&
+    b?.team_name &&
+    a.team_name.trim().toLowerCase() === b.team_name.trim().toLowerCase(),
+  );
   const sessionName = sessionNameLabel(session.session_name) ?? 'Сессия';
   const sessionPlace = circuitPlaceLabel(session.circuit_short_name || session.location);
   const pits =
     comparison?.rows.filter((r) => r.a.pitIn || r.a.pitOut || r.b.pitIn || r.b.pitOut) ?? [];
   return (
-    <Panel className="race-pace-panel" aria-label="Сравнение гоночного темпа">
+    <Panel
+      className="race-pace-panel"
+      aria-label="Сравнение гоночного темпа"
+      style={{ '--side-a-color': colorA, '--side-b-color': colorB } as F1Style}
+    >
       <PanelHeader
         title={
           <>
@@ -183,7 +209,10 @@ export function RacePacePanel({
             { driver: b, side: 'b', label: 'Второй пилот' },
           ] as const
         ).map(({ driver, side, label }) => (
-          <div className={`pace-driver-selector ${side}`} key={side}>
+          <div
+            className={`pace-driver-selector ${side}${side === 'b' && sameTeam ? ' is-teammate' : ''}`}
+            key={side}
+          >
             <PersonAvatar name={driverName(driver)} src={driver?.headshot_url} size={50} />
             <div className="pace-driver-field">
               <span>{label}</span>
@@ -215,7 +244,7 @@ export function RacePacePanel({
         <Switch checked={excludePits} onChange={setExcludePits} label="Без кругов пит-лейна" />
         <Button
           variant="primary"
-          disabled={busy || !available || !a || !b}
+          disabled={busy || !canCompare}
           onClick={() => void load(!!raw || !!error)}
           icon={<ArrowLeftRight size={15} />}
         >
@@ -234,9 +263,12 @@ export function RacePacePanel({
         </p>
       )}
       {error && (
-        <p className="season-error" role="alert" title={error}>
-          Сравнение недоступно.
-        </p>
+        <div className="pace-error-row" role="alert">
+          <p className="season-error" title={error}>
+            Сравнение недоступно.
+          </p>
+          <RetryButton onClick={() => void load(true)} details={error} busy={busy} />
+        </div>
       )}
       {comparison && (
         <>
@@ -254,32 +286,30 @@ export function RacePacePanel({
               { value: comparison.a, name: nameA, side: 'a' },
               { value: comparison.b, name: nameB, side: 'b' },
             ].map(({ value, name, side }) => (
-              <StatTile
+              <div
                 key={side}
-                className={`pace-summary__tile pace-summary__tile--${side}`}
-                label={name}
-                value={duration(value.medianSeconds)}
-                note={
-                  <>
-                    Медиана · {countRu(value.validLapCount, LAPS)}
-                    <br />
-                    Среднее {duration(value.meanSeconds)} · без {value.excludedPitLapCount}{' '}
-                    {pluralRu(value.excludedPitLapCount, PIT_LAPS_GENITIVE)}
-                  </>
-                }
-              />
+                className={`ui-stat pace-summary__tile pace-summary__tile--${side}${side === 'b' && sameTeam ? ' is-teammate' : ''}`}
+              >
+                <span className="ui-stat__label">{name}</span>
+                <strong className="ui-stat__value">{duration(value.medianSeconds)}</strong>
+                <span className="pace-summary__meta">
+                  Медиана · {countRu(value.validLapCount, LAPS)}
+                  <br />
+                  Среднее {duration(value.meanSeconds)} · без {value.excludedPitLapCount}{' '}
+                  {pluralRu(value.excludedPitLapCount, PIT_LAPS_GENITIVE)}
+                </span>
+              </div>
             ))}
-            <StatTile
-              className="pace-summary__tile pace-summary__tile--delta"
-              label="Разница на общих кругах"
-              value={seconds(comparison.paired.meanDeltaSeconds)}
-              note={
-                <>
-                  Среднее A − B · {comparison.paired.lapCount}{' '}
-                  {pluralRu(comparison.paired.lapCount, LAP_PAIRS)} кругов
-                </>
-              }
-            />
+            <div className="ui-stat pace-summary__tile pace-summary__tile--delta">
+              <span className="ui-stat__label">Разница на общих кругах</span>
+              <strong className="ui-stat__value">
+                {seconds(comparison.paired.meanDeltaSeconds)}
+              </strong>
+              <span className="pace-summary__meta">
+                Среднее A − B · {comparison.paired.lapCount}{' '}
+                {pluralRu(comparison.paired.lapCount, LAP_PAIRS)} кругов
+              </span>
+            </div>
           </div>
           <div className="pace-chart" role="img" aria-label={`Время кругов: ${nameA} и ${nameB}`}>
             <ResponsiveContainer width="100%" height={320}>
@@ -321,7 +351,7 @@ export function RacePacePanel({
                 <Line
                   dataKey="a.paceSeconds"
                   name={nameA}
-                  stroke="var(--color-chart-7)"
+                  stroke={colorA}
                   strokeWidth={2.5}
                   dot={false}
                   connectNulls={false}
@@ -330,8 +360,9 @@ export function RacePacePanel({
                 <Line
                   dataKey="b.paceSeconds"
                   name={nameB}
-                  stroke="var(--color-chart-1)"
+                  stroke={colorB}
                   strokeWidth={2.5}
+                  strokeDasharray={sameTeam ? '6 4' : undefined}
                   dot={false}
                   connectNulls={false}
                   isAnimationActive={false}
@@ -340,7 +371,7 @@ export function RacePacePanel({
             </ResponsiveContainer>
           </div>
           {!comparison.a.validLapCount && !comparison.b.validLapCount && (
-            <p className="muted">Нет подходящих кругов с временем.</p>
+            <p className="muted">Нет кругов с временем.</p>
           )}
           <div className="pace-tyres">
             {(['a', 'b'] as const).map((side) => {
@@ -379,48 +410,54 @@ export function RacePacePanel({
             })}
           </div>
           <span className="muted small">Пунктир — пит-лейн.</span>
-          <details className="pace-lap-details">
+          <details
+            className="pace-lap-details"
+            open={lapTableOpen}
+            onToggle={(e) => setLapTableOpen(e.currentTarget.open)}
+          >
             <summary>Покруговые данные, шины и пит-стопы</summary>
-            <div className="ui-table-scroll">
-              <table className="ui-table">
-                <thead>
-                  <tr>
-                    <th className="f1-col-lap">Круг</th>
-                    <th className="ui-table__num">{nameA}</th>
-                    <th>Шины / боксы</th>
-                    <th className="ui-table__num">{nameB}</th>
-                    <th>Шины / боксы</th>
-                    <th className="ui-table__num">A − B</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {comparison.rows.map((r) => (
-                    <tr key={r.lapNumber}>
-                      <td className="f1-col-lap">{r.lapNumber}</td>
-                      <td className="ui-table__num">{duration(r.a.durationSeconds)}</td>
-                      <td>
-                        {r.a.compound ? compoundName(r.a.compound) : '—'}
-                        {r.a.pitIn ? ' · заезд' : ''}
-                        {r.a.pitOut ? ' · выезд' : ''}
-                        {r.a.pitLaneSeconds !== null
-                          ? ` · пит-лейн ${pitDuration(r.a.pitLaneSeconds)}`
-                          : ''}
-                      </td>
-                      <td className="ui-table__num">{duration(r.b.durationSeconds)}</td>
-                      <td>
-                        {r.b.compound ? compoundName(r.b.compound) : '—'}
-                        {r.b.pitIn ? ' · заезд' : ''}
-                        {r.b.pitOut ? ' · выезд' : ''}
-                        {r.b.pitLaneSeconds !== null
-                          ? ` · пит-лейн ${pitDuration(r.b.pitLaneSeconds)}`
-                          : ''}
-                      </td>
-                      <td className="ui-table__num">{seconds(r.deltaSeconds)}</td>
+            {lapTableOpen ? (
+              <div className="ui-table-scroll">
+                <table className="ui-table">
+                  <thead>
+                    <tr>
+                      <th className="f1-col-lap">Круг</th>
+                      <th className="ui-table__num">{nameA}</th>
+                      <th>Шины / боксы</th>
+                      <th className="ui-table__num">{nameB}</th>
+                      <th>Шины / боксы</th>
+                      <th className="ui-table__num">A − B</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody>
+                    {comparison.rows.map((r) => (
+                      <tr key={r.lapNumber}>
+                        <td className="f1-col-lap">{r.lapNumber}</td>
+                        <td className="ui-table__num">{duration(r.a.durationSeconds)}</td>
+                        <td>
+                          {r.a.compound ? compoundName(r.a.compound) : '—'}
+                          {r.a.pitIn ? ' · заезд' : ''}
+                          {r.a.pitOut ? ' · выезд' : ''}
+                          {r.a.pitLaneSeconds !== null
+                            ? ` · пит-лейн ${pitDuration(r.a.pitLaneSeconds)}`
+                            : ''}
+                        </td>
+                        <td className="ui-table__num">{duration(r.b.durationSeconds)}</td>
+                        <td>
+                          {r.b.compound ? compoundName(r.b.compound) : '—'}
+                          {r.b.pitIn ? ' · заезд' : ''}
+                          {r.b.pitOut ? ' · выезд' : ''}
+                          {r.b.pitLaneSeconds !== null
+                            ? ` · пит-лейн ${pitDuration(r.b.pitLaneSeconds)}`
+                            : ''}
+                        </td>
+                        <td className="ui-table__num">{seconds(r.deltaSeconds)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : null}
           </details>
           <div className="analysis-footer">
             <span title="Темп не скорректирован на трафик, SC/VSC, топливо и возраст шин.">

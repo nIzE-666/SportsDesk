@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Star } from 'lucide-react';
+import { PersonAvatar } from '../../components/PersonAvatar';
+import TeamBadge from '../../components/TeamBadge';
 import { EmptyState, Button, Panel } from '../../kit';
 import { formatHumanDate } from '../../lib/humanDate';
 import type { MyTab, SettingsCategory } from '../../lib/navigation';
@@ -9,6 +11,7 @@ import { useUserTimezone } from '../football/storage';
 import { useFavorites } from '../football/FavoritesProvider';
 import { getFavoritesSnapshot } from '../football/favoritesStore';
 import type { FavoritePlayer } from '../football/types';
+import { F1_DRIVER_NAMES, F1_TEAM_NAMES, f1DriverName, f1TeamName } from '../f1/f1Catalog';
 import { useFavoriteDrivers, useFavoriteTeams } from '../f1/useFavorites';
 import { TeamDot } from '../f1/shared';
 import { teamColor } from '../f1/teamColors';
@@ -35,53 +38,7 @@ export interface MyViewProps {
   onOpenWeekend: (season: string | number, round: string | number) => void;
 }
 
-const F1_TEAM_NAMES: Record<string, string> = {
-  red_bull: 'Red Bull',
-  mercedes: 'Mercedes',
-  ferrari: 'Ferrari',
-  mclaren: 'McLaren',
-  aston_martin: 'Aston Martin',
-  alpine: 'Alpine',
-  williams: 'Williams',
-  rb: 'Racing Bulls',
-  racing_bulls: 'Racing Bulls',
-  alphatauri: 'AlphaTauri',
-  sauber: 'Sauber',
-  kick_sauber: 'Sauber',
-  alfa: 'Alfa Romeo',
-  audi: 'Audi',
-  haas: 'Haas',
-  cadillac: 'Cadillac',
-};
-
-const F1_DRIVER_NAMES: Record<string, string> = {
-  max_verstappen: 'Макс Ферстаппен',
-  hamilton: 'Льюис Хэмилтон',
-  leclerc: 'Шарль Леклер',
-  norris: 'Ландо Норрис',
-  piastri: 'Оскар Пиастри',
-  russell: 'Джордж Расселл',
-  antonelli: 'Андреа Кими Антонелли',
-  alonso: 'Фернандо Алонсо',
-  sainz: 'Карлос Сайнс',
-  albon: 'Александр Албон',
-  gasly: 'Пьер Гасли',
-  hulkenberg: 'Нико Хюлькенберг',
-};
-
-function humanizeF1Id(id: string, fallback: string): string {
-  const words = id
-    .trim()
-    .split(/[_-]+/)
-    .filter(Boolean)
-    .map((part) => part.charAt(0).toUpperCase() + part.slice(1));
-  return words.length ? words.join(' ') : fallback;
-}
-
-const f1TeamName = (id: string) =>
-  F1_TEAM_NAMES[id.trim().toLowerCase()] ?? humanizeF1Id(id, 'Команда');
-const f1DriverName = (id: string) =>
-  F1_DRIVER_NAMES[id.trim().toLowerCase()] ?? humanizeF1Id(id, 'Пилот');
+export { F1_DRIVER_NAMES, F1_TEAM_NAMES, f1DriverName, f1TeamName };
 
 function schemePlace(scheme: TacticScheme): string {
   if (scheme.binding.kind === 'match')
@@ -126,6 +83,11 @@ function FavoritesTab({
           className="my-empty"
           icon={<Star size={20} aria-hidden="true" />}
           message="Здесь появятся клубы, игроки и команды Формулы 1, которые вы отметите."
+          action={
+            <Button small type="button" onClick={edit}>
+              Настроить избранное
+            </Button>
+          }
         />
       ) : (
         <>
@@ -141,8 +103,13 @@ function FavoritesTab({
                     type="button"
                     onClick={() => onOpenClub(club.id, club.leagueId)}
                   >
-                    <strong>{club.name}</strong>
-                    {club.leagueName && <span className="muted small">{club.leagueName}</span>}
+                    <span className="my-card-media">
+                      <TeamBadge name={club.name} imageUrl={club.image_url} size={30} />
+                      <span className="my-card-copy">
+                        <strong>{club.name}</strong>
+                        {club.leagueName && <span className="muted small">{club.leagueName}</span>}
+                      </span>
+                    </span>
                   </Button>
                 ))}
               </div>
@@ -160,8 +127,13 @@ function FavoritesTab({
                     type="button"
                     onClick={() => onOpenPlayer(player)}
                   >
-                    <strong>{player.name}</strong>
-                    <span className="muted small">{player.teamName ?? '—'}</span>
+                    <span className="my-card-media">
+                      <PersonAvatar name={player.name} src={player.imageUrl} size={36} />
+                      <span className="my-card-copy">
+                        <strong>{player.name}</strong>
+                        <span className="muted small">{player.teamName ?? '—'}</span>
+                      </span>
+                    </span>
                   </Button>
                 ))}
               </div>

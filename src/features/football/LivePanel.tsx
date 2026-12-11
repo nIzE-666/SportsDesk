@@ -1,5 +1,5 @@
 import { RefreshCw } from 'lucide-react';
-import { useCallback, useMemo } from 'react';
+import { memo, useCallback, useMemo } from 'react';
 import { SourceLine } from '../../components/SourceLine';
 import {
   Badge,
@@ -18,6 +18,7 @@ import { spoilerKey, useSpoilerSet } from '../spoilers/spoilerStore';
 import { CUP_COMPETITIONS } from '../ucl/cups';
 import { clubKey } from './clubNames';
 import { useFavorites } from './FavoritesProvider';
+import { getFavoritesSnapshot } from './favoritesStore';
 import { FOLLOWED_COMPETITION_IDS, isFollowedCompetition } from './liveCompetitions';
 import { findPitchMatchId, useLiveMatches, type PitchMatchReference } from './liveData';
 import { minuteLabel } from './liveFeed';
@@ -86,6 +87,8 @@ const LIVE_FILTERS: readonly string[] = ['all', 'live', 'finished', 'favorites']
 export function LivePanel({ pitchMatches = [], onOpenMatch }: LivePanelProps) {
   const timezone = useUserTimezone();
   const { favoriteTeamNames } = useFavorites();
+  const { catalogue } = getFavoritesSnapshot();
+  const spoilers = useSpoilerSet();
   const modules = useModules();
   // Список турниров внутри экрана следует выключателям модулей.
   const visibleLeagueIds = useMemo(
@@ -100,6 +103,29 @@ export function LivePanel({ pitchMatches = [], onOpenMatch }: LivePanelProps) {
   const [filter, setFilter] = useViewState<LiveFilter>('football.live.filter', 'all', (value) =>
     LIVE_FILTERS.includes(String(value)),
   );
+
+  const crestByClubKey = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const entry of catalogue) {
+      if (entry.image_url) {
+        const key = clubKey(entry.name);
+        if (key && !map.has(key)) map.set(key, entry.image_url);
+      }
+    }
+    for (const ref of pitchMatches) {
+      const homeUrl = ref.match.home_team?.image_url;
+      if (homeUrl) {
+        const key = clubKey(ref.match.home_team.name);
+        if (key) map.set(key, homeUrl);
+      }
+      const awayUrl = ref.match.away_team?.image_url;
+      if (awayUrl) {
+        const key = clubKey(ref.match.away_team.name);
+        if (key) map.set(key, awayUrl);
+      }
+    }
+    return map;
+  }, [catalogue, pitchMatches]);
 
   const favoriteKeys = useMemo(
     () => new Set(favoriteTeamNames.map((name) => clubKey(name))),
@@ -186,15 +212,25 @@ export function LivePanel({ pitchMatches = [], onOpenMatch }: LivePanelProps) {
           getTime={(match) => match.kickoffUtc}
           timezone={timezone}
           dayOrder="nearest"
-          renderRow={(match) => (
-            <LiveRow
-              match={match}
-              timezone={timezone}
-              favorite={isFavorite(match)}
-              pitchMatches={pitchMatches}
-              onOpenMatch={onOpenMatch}
-            />
-          )}
+          renderRow={(match) => {
+            const pitchMatchId =
+              pitchMatches.length > 0 ? findPitchMatchId(match, pitchMatches) : null;
+            const hidden =
+              (pitchMatchId !== null && spoilers.has(spoilerKey('football', pitchMatchId))) ||
+              spoilers.has(spoilerKey('football', match.id));
+            return (
+              <LiveRow
+                match={match}
+                timezone={timezone}
+                favorite={isFavorite(match)}
+                hidden={hidden}
+                homeImageUrl={crestByClubKey.get(match.home.clubKey) ?? match.home.imageUrl}
+                awayImageUrl={crestByClubKey.get(match.away.clubKey) ?? match.away.imageUrl}
+                pitchMatchId={pitchMatchId}
+                onOpenMatch={onOpenMatch}
+              />
+            );
+          }}
         />
       )}
 
@@ -208,25 +244,26 @@ export function LivePanel({ pitchMatches = [], onOpenMatch }: LivePanelProps) {
   );
 }
 
-function LiveRow({
+const LiveRow = memo(function LiveRow({
   match,
   timezone,
   favorite,
-  pitchMatches,
+  hidden,
+  homeImageUrl,
+  awayImageUrl,
+  pitchMatchId,
   onOpenMatch,
 }: {
   match: LiveMatch;
   timezone: string;
   favorite: boolean;
-  pitchMatches: readonly PitchMatchReference[];
+  hidden: boolean;
+  homeImageUrl?: string;
+  awayImageUrl?: string;
+  pitchMatchId: string | null;
   onOpenMatch?: (matchId: string) => void;
 }) {
-  const spoilers = useSpoilerSet();
-  const pitchMatchId = pitchMatches.length > 0 ? findPitchMatchId(match, pitchMatches) : null;
   const clickableId = onOpenMatch ? pitchMatchId : null;
-  const hidden =
-    (pitchMatchId !== null && spoilers.has(spoilerKey('football', pitchMatchId))) ||
-    spoilers.has(spoilerKey('football', match.id));
   const kickoff = match.state === 'scheduled' ? kickoffTime(match.kickoffUtc, timezone) : null;
   const minute = minuteLabel(match.minute);
   return (
@@ -234,8 +271,8 @@ function LiveRow({
       size="compact"
       competition={competitionLabel(match)}
       badge={favorite ? <Badge>Избранное</Badge> : undefined}
-      home={{ name: match.home.name }}
-      away={{ name: match.away.name }}
+      home={{ name: match.home.name, imageUrl: homeImageUrl }}
+      away={{ name: match.away.name, imageUrl: awayImageUrl }}
       time={
         match.state === 'scheduled'
           ? kickoff
@@ -251,4 +288,4 @@ function LiveRow({
       ariaLabel={`Открыть разбор матча: ${match.home.name} — ${match.away.name}`}
     />
   );
-}
+});

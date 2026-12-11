@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { Activity, ChevronRight, RefreshCw } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Activity, RefreshCw } from 'lucide-react';
 import {
   CartesianGrid,
   Line,
@@ -11,7 +11,15 @@ import {
   YAxis,
 } from 'recharts';
 import { useViewState } from '../../lib/useViewState';
-import { Button, EmptyState, Panel, PanelHeader, SegmentedControl, StatTile } from '../../kit';
+import {
+  Button,
+  EmptyState,
+  Panel,
+  PanelHeader,
+  SegmentedControl,
+  Skeleton,
+  StatTile,
+} from '../../kit';
 import {
   fetchPlayerForm,
   selectPlayerFormFixtures,
@@ -50,6 +58,8 @@ const METRICS: { key: PlayerFormMetricKey; label: string; unit: string }[] = [
 const number = (n: number | null | undefined, decimals = 2) =>
   n == null ? '—' : n.toLocaleString('ru-RU', { maximumFractionDigits: decimals });
 
+const PROGRESS_THROTTLE_MS = 100;
+
 export function PlayerFormPanel({
   playerId,
   teamId,
@@ -80,32 +90,89 @@ export function PlayerFormPanel({
     [error, setError] = useState<string | null>(null);
   const [progress, setProgress] = useState([0, 0]);
   const revision = useRef(0);
-  useEffect(() => {
-    revision.current++;
-    setLoaded(null);
-    setError(null);
-    setBusy(false);
-    return () => {
-      revision.current++;
-    };
-  }, [identity]);
-  const load = async () => {
+  const progressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const latestRef = useRef({ playerId, teamId, matches, windowSize, candidates, identity });
+  latestRef.current = { playerId, teamId, matches, windowSize, candidates, identity };
+
+  const clearProgressTimer = useCallback(() => {
+    if (progressTimerRef.current !== null) {
+      clearTimeout(progressTimerRef.current);
+      progressTimerRef.current = null;
+    }
+  }, []);
+
+  const load = useCallback(async () => {
+    const {
+      playerId: pid,
+      teamId: tid,
+      matches: list,
+      windowSize: win,
+      candidates: cands,
+      identity: currentIdentity,
+    } = latestRef.current;
+    if (!pid || !cands.length) return;
     const id = ++revision.current;
+    clearProgressTimer();
     setBusy(true);
     setError(null);
-    setProgress([0, Math.min(60, candidates.length)]);
+    const totalExpected = Math.min(60, cands.length);
+    setProgress([0, totalExpected]);
+
+    let lastFlushAt = 0;
+    let pendingProgress: [number, number] | null = null;
+    const reportProgress = (done: number, total: number) => {
+      if (revision.current !== id) return;
+      const now = Date.now();
+      if (done >= total || now - lastFlushAt >= PROGRESS_THROTTLE_MS) {
+        clearProgressTimer();
+        pendingProgress = null;
+        lastFlushAt = now;
+        setProgress([done, total]);
+        return;
+      }
+      pendingProgress = [done, total];
+      if (progressTimerRef.current === null) {
+        const waitMs = Math.max(10, PROGRESS_THROTTLE_MS - (now - lastFlushAt));
+        progressTimerRef.current = setTimeout(() => {
+          progressTimerRef.current = null;
+          if (revision.current === id && pendingProgress) {
+            lastFlushAt = Date.now();
+            setProgress(pendingProgress);
+            pendingProgress = null;
+          }
+        }, waitMs);
+      }
+    };
+
     try {
-      const value = await fetchPlayerForm(playerId, teamId, matches, windowSize, (done, total) => {
-        if (revision.current === id) setProgress([done, total]);
-      });
-      if (revision.current === id) setLoaded({ key: identity, value });
+      const value = await fetchPlayerForm(pid, tid, list, win, reportProgress);
+      clearProgressTimer();
+      if (revision.current === id) setLoaded({ key: currentIdentity, value });
     } catch (e) {
+      clearProgressTimer();
       if (revision.current === id)
         setError(e instanceof Error ? e.message : 'Не удалось собрать форму игрока.');
     } finally {
       if (revision.current === id) setBusy(false);
     }
-  };
+  }, [clearProgressTimer]);
+
+  useEffect(() => {
+    revision.current++;
+    clearProgressTimer();
+    setLoaded(null);
+    setError(null);
+    if (playerId && candidates.length > 0) {
+      void load();
+    } else {
+      setBusy(false);
+    }
+    return () => {
+      revision.current++;
+      clearProgressTimer();
+    };
+  }, [identity, playerId, candidates.length, load, clearProgressTimer]);
+
   const data = loaded?.key === identity ? selectPlayerFormWindow(loaded.value, windowSize) : null;
   const chosenMetric = METRICS.find((m) => m.key === metric)!;
   const graph = data?.rows.map((row, i) => ({ ...row, index: i + 1, value: row[metric] })) ?? [];
@@ -132,20 +199,28 @@ export function PlayerFormPanel({
         }
       />
       <p className="player-form__subtitle">{teamName} · последние матчи</p>
-      {!data && !busy && (
-        <Button disabled={!candidates.length || !playerId} onClick={() => void load()}>
-          Показать форму игрока <ChevronRight size={15} aria-hidden="true" />
-        </Button>
-      )}
       {!candidates.length && (
         <p className="players-note">В расписании нет завершённых матчей этого клуба.</p>
       )}
       {busy && (
-        <div className="player-form__progress" role="status">
-          <span>
-            Собираем показатели: {progress[0]} / {progress[1]}
-          </span>
-          <progress max={progress[1] || 1} value={progress[0]} />
+        <div className="player-form__loading" role="status" aria-label="Загрузка формы игрока">
+          <div className="player-form__progress">
+            <span>
+              Собираем показатели: {progress[0]} / {progress[1]}
+            </span>
+            <progress max={progress[1] || 1} value={progress[0]} />
+          </div>
+          {!data && (
+            <>
+              <div className="player-form__skeleton-grid">
+                <Skeleton className="player-form__skeleton-tile" />
+                <Skeleton className="player-form__skeleton-tile" />
+                <Skeleton className="player-form__skeleton-tile" />
+                <Skeleton className="player-form__skeleton-tile" />
+              </div>
+              <Skeleton className="player-form__skeleton-chart" />
+            </>
+          )}
         </div>
       )}
       {error && (
@@ -221,60 +296,74 @@ export function PlayerFormPanel({
             role="img"
             aria-label={`График: ${chosenMetric.label}, ${recentMatchesPhrase(data.recent.fixtures, false)}`}
           >
-            <ResponsiveContainer width="100%" height={220}>
-              <LineChart data={graph} margin={{ top: 15, right: 20, bottom: 12, left: 0 }}>
-                <CartesianGrid stroke="var(--color-border)" vertical={false} />
-                <XAxis
-                  dataKey="index"
-                  tick={{ fill: 'var(--color-text-secondary)', fontSize: 12 }}
-                  tickFormatter={(n) => {
-                    const row = graph[Number(n) - 1];
-                    return row?.date
-                      ? formatDate(row.date, tz).replace(/ \d{4}$/, '')
-                      : `Матч ${n}`;
-                  }}
-                />
-                <YAxis
-                  domain={metric === 'rating' ? [0, 10] : [0, 'auto']}
-                  allowDecimals={metric === 'rating'}
-                  width={42}
-                  tick={{ fill: 'var(--color-text-secondary)', fontSize: 12 }}
-                />
-                <Tooltip
-                  labelFormatter={(value) => {
-                    const row = graph[Number(value) - 1];
-                    return row
-                      ? `${row.match.home_team.name} — ${row.match.away_team.name}`
-                      : 'Матч';
-                  }}
-                  formatter={(v) => [number(Number(v)), chosenMetric.label]}
-                  contentStyle={{
-                    background: 'var(--color-surface-1)',
-                    border: '1px solid var(--color-border)',
-                    borderRadius: 'var(--radius-md)',
-                    color: 'var(--color-text)',
-                  }}
-                />
-                {average !== null && (
-                  <ReferenceLine
-                    y={average}
-                    stroke="var(--color-text-secondary)"
-                    strokeDasharray="5 5"
+            {(() => {
+              const chart = (
+                <LineChart
+                  width={typeof ResizeObserver === 'undefined' ? 560 : undefined}
+                  height={typeof ResizeObserver === 'undefined' ? 220 : undefined}
+                  data={graph}
+                  margin={{ top: 15, right: 20, bottom: 12, left: 0 }}
+                >
+                  <CartesianGrid stroke="var(--color-border)" vertical={false} />
+                  <XAxis
+                    dataKey="index"
+                    tick={{ fill: 'var(--color-text-secondary)', fontSize: 12 }}
+                    tickFormatter={(n) => {
+                      const row = graph[Number(n) - 1];
+                      return row?.date
+                        ? formatDate(row.date, tz).replace(/ \d{4}$/, '')
+                        : `Матч ${n}`;
+                    }}
                   />
-                )}
-                <Line
-                  type="linear"
-                  dataKey="value"
-                  name={chosenMetric.label}
-                  stroke="var(--color-accent)"
-                  strokeWidth={3}
-                  dot={{ r: 4 }}
-                  activeDot={{ r: 6 }}
-                  connectNulls={false}
-                  isAnimationActive={false}
-                />
-              </LineChart>
-            </ResponsiveContainer>
+                  <YAxis
+                    domain={metric === 'rating' ? [0, 10] : [0, 'auto']}
+                    allowDecimals={metric === 'rating'}
+                    width={42}
+                    tick={{ fill: 'var(--color-text-secondary)', fontSize: 12 }}
+                  />
+                  <Tooltip
+                    labelFormatter={(value) => {
+                      const row = graph[Number(value) - 1];
+                      return row
+                        ? `${row.match.home_team.name} — ${row.match.away_team.name}`
+                        : 'Матч';
+                    }}
+                    formatter={(v) => [number(Number(v)), chosenMetric.label]}
+                    contentStyle={{
+                      background: 'var(--color-surface-1)',
+                      border: '1px solid var(--color-border)',
+                      borderRadius: 'var(--radius-md)',
+                      color: 'var(--color-text)',
+                    }}
+                  />
+                  {average !== null && (
+                    <ReferenceLine
+                      y={average}
+                      stroke="var(--color-text-secondary)"
+                      strokeDasharray="5 5"
+                    />
+                  )}
+                  <Line
+                    type="linear"
+                    dataKey="value"
+                    name={chosenMetric.label}
+                    stroke="var(--color-accent)"
+                    strokeWidth={3}
+                    dot={{ r: 4 }}
+                    activeDot={{ r: 6 }}
+                    connectNulls={false}
+                    isAnimationActive={false}
+                  />
+                </LineChart>
+              );
+              return typeof ResizeObserver !== 'undefined' ? (
+                <ResponsiveContainer width="100%" height={220}>
+                  {chart}
+                </ResponsiveContainer>
+              ) : (
+                chart
+              );
+            })()}
           </div>
           <div className="ui-table-scroll player-form__table">
             <table className="ui-table">

@@ -44,10 +44,19 @@ async function click(label: string, within: ParentNode = host) {
   await act(async () => b!.click());
 }
 async function change(label: string, value: string) {
-  const e = host.querySelector<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>(
-    `[aria-label="${label}"]`,
-  )!;
-  expect(e, label).not.toBeNull();
+  const target = host.querySelector<HTMLElement>(`[aria-label="${label}"]`);
+  expect(target, label).not.toBeNull();
+  if (target!.getAttribute('role') === 'radiogroup') {
+    const pill = [...target!.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(
+      (btn) =>
+        btn.textContent?.trim() === value ||
+        (value === '' && btn.textContent?.trim() === 'Без оценки'),
+    );
+    expect(pill, `${label}=${value}`).toBeDefined();
+    await act(async () => pill!.click());
+    return;
+  }
+  const e = target as HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
   await act(async () => {
     const proto =
       e instanceof HTMLSelectElement

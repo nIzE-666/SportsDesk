@@ -347,7 +347,7 @@ describe('F1 spoiler protection and presentation', () => {
     expect(favs.textContent).toContain('Max Verstappen');
   });
 
-  it('does not show a single reveal-all button when multiple rounds are hidden, and does not duplicate reveal on latest race', async () => {
+  it('offers temporary standings peek and per-stage chips when multiple rounds are hidden without removing round protection', async () => {
     hideResult({ kind: 'f1', id: f1SpoilerId('2026', '1') });
     hideResult({ kind: 'f1', id: f1SpoilerId('2026', '3') });
     await act(async () =>
@@ -368,9 +368,21 @@ describe('F1 spoiler protection and presentation', () => {
     );
     expect(latestRevealButtons).toHaveLength(1);
 
-    // Championship lists both hidden rounds with NO reveal-all button.
+    // Championship lists both hidden rounds with individual stage chips + temporary peek button.
     expect(champ.textContent).toContain('Скрыты этапы: 1, 3.');
-    expect(champ.querySelector('.spoiler-gate button')).toBeNull();
+    const stageChip = champ.querySelector<HTMLButtonElement>(
+      'button[aria-label="Показать этап 1"]',
+    );
+    expect(stageChip?.textContent).toContain('Этап 1');
+    const peekBtn = [...champ.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Показать зачёт на этот раз'),
+    );
+    expect(peekBtn).toBeDefined();
+    await act(async () => peekBtn!.click());
+    await settle();
+    expect(champ.textContent).toContain('321');
+    // Latest race (round 3) remains spoiler-protected!
+    expect(latest.textContent).toContain('Результат скрыт');
   });
 
   it('does not gate 2026 Standings when a 2025 round is hidden, and localizes Standings metadata', async () => {
@@ -427,13 +439,13 @@ describe('F1 spoiler protection and presentation', () => {
     await act(async () => paceTab.click());
     await settle();
     expect(host.textContent).toContain('Результат скрыт');
-    expect(host.textContent).not.toContain('Сравнить темп');
+    expect(host.querySelector('.race-pace-panel')).toBeNull();
 
     // Revealing round 3 restores RacePacePanel immediately.
     const revealBtn = host.querySelector<HTMLButtonElement>('.spoiler-gate button')!;
     await act(async () => revealBtn.click());
     await settle();
-    expect(host.textContent).toContain('Сравнить темп');
+    expect(host.querySelector('.race-pace-panel')).not.toBeNull();
   });
 
   it('gates season Compare when any covered round is hidden', async () => {

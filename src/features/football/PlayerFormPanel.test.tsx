@@ -136,12 +136,9 @@ afterEach(async () => {
   host.remove();
 });
 
-it('loads only on request, shows per-metric coverage and preserves missing versus zero in match rows', async () => {
+it('auto-loads on profile open, shows per-metric coverage and preserves missing versus zero in match rows', async () => {
   const openMatch = vi.fn();
   await render({ onOpenMatch: openMatch });
-  expect(fetchPlayerForm).not.toHaveBeenCalled();
-  expect(host.querySelector('.player-form__table')).toBeNull();
-  await click(button('Показать форму игрока'));
   expect(fetchPlayerForm).toHaveBeenCalledWith('player', 'club', fixtures, 5, expect.any(Function));
   expect(host.querySelector('.player-form__coverage')?.textContent).toContain(
     'Последние 5 матчей команды · показатели есть в 3',
@@ -180,9 +177,8 @@ it('loads only on request, shows per-metric coverage and preserves missing versu
   expect(openMatch).toHaveBeenCalledWith('F');
 });
 
-it('switches between5/10 fixtures and metrics using the loaded baseline without refetching', async () => {
+it('switches between 5/10 fixtures and metrics using the loaded baseline without refetching', async () => {
   await render();
-  await click(button('Показать форму игрока'));
   await click(button('10 матчей'));
   expect(button('10 матчей').getAttribute('aria-checked')).toBe('true');
   expect(host.querySelectorAll('.player-form__table tbody tr')).toHaveLength(6);
@@ -211,7 +207,6 @@ it('shows a calendar-only match on its original day and converts a timestamp in 
     form([playerFormRow(day, [], 'player', 'club'), playerFormRow(timed, [], 'player', 'club')]),
   );
   await render({ matches: [day, timed] });
-  await click(button('Показать форму игрока'));
   const rows = [...host.querySelectorAll<HTMLElement>('.player-form__table tbody tr')];
   expect(
     rows.find((item) => item.textContent?.includes('Opponent calendar'))?.textContent,
@@ -221,15 +216,15 @@ it('shows a calendar-only match on its original day and converts a timestamp in 
   );
 });
 
-it('ignores an old player/team response and its completion state while the new selection is loading', async () => {
+it('shows skeleton while auto-loading and ignores an old player/team response after selection changes', async () => {
   const oldRequest = deferred<PlayerForm>();
   const newRequest = deferred<PlayerForm>();
   vi.mocked(fetchPlayerForm).mockImplementation((playerId) =>
     playerId === 'player' ? oldRequest.promise : newRequest.promise,
   );
   await render();
-  await click(button('Показать форму игрока'));
   expect(host.querySelector('[role="status"]')).not.toBeNull();
+  expect(host.querySelector('.ui-skeleton')).not.toBeNull();
   const nextFixture = fixture('new-fixture', 10, 'new-club', 'New club');
   const nextForm = form([row(nextFixture, { rating: 5, minutes: 30, goals: 0, assists: 0 })]);
   await render({
@@ -238,8 +233,7 @@ it('ignores an old player/team response and its completion state while the new s
     teamName: 'New club',
     matches: [nextFixture],
   });
-  expect(host.querySelector('[role="status"]')).toBeNull();
-  await click(button('Показать форму игрока'));
+  expect(host.querySelector('[role="status"]')).not.toBeNull();
   await act(async () => {
     oldRequest.resolve(form());
   });
@@ -257,10 +251,9 @@ it('ignores an old player/team response and its completion state while the new s
   expect(fetchPlayerForm).toHaveBeenCalledTimes(2);
 });
 
-it('retries a failed manual load and removes the error after a successful result', async () => {
+it('retries a failed load and removes the error after a successful result', async () => {
   vi.mocked(fetchPlayerForm).mockRejectedValueOnce(new Error('Временная ошибка провайдера'));
   await render();
-  await click(button('Показать форму игрока'));
   expect(host.querySelector('[role="alert"]')?.textContent).toContain(
     'Временная ошибка провайдера',
   );
@@ -270,10 +263,8 @@ it('retries a failed manual load and removes the error after a successful result
   expect(fetchPlayerForm).toHaveBeenCalledTimes(2);
 });
 
-it('does not offer requests when the club has no finished loaded fixtures', async () => {
+it('does not issue requests when the club has no finished loaded fixtures', async () => {
   await render({ matches: [{ ...fixtures[0]!, status: 'upcoming' }] });
-  expect(button('Показать форму игрока').disabled).toBe(true);
   expect(host.textContent).toContain('нет завершённых матчей этого клуба');
-  await click(button('Показать форму игрока'));
   expect(fetchPlayerForm).not.toHaveBeenCalled();
 });

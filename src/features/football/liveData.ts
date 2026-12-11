@@ -852,11 +852,37 @@ export function useLiveMatches({
       if (now >= nextDayAtRef.current) void loadDay(true);
       if (now >= nextLiveAtRef.current && needsLiveUpdates(merged(), ids, now)) void loadLive(true);
     };
-    const timer = window.setInterval(tick, LIVE_INTERVAL_MS);
+    const isDocumentHidden = () =>
+      typeof document !== 'undefined' && document.visibilityState === 'hidden';
+
+    let timer: number | null = null;
+    const stopTimer = () => {
+      if (timer !== null) {
+        window.clearInterval(timer);
+        timer = null;
+      }
+    };
+    const startTimer = () => {
+      if (timer === null && !isDocumentHidden()) {
+        timer = window.setInterval(tick, LIVE_INTERVAL_MS);
+      }
+    };
+    startTimer();
+
+    const onVisibilityChange = () => {
+      if (isDocumentHidden()) {
+        stopTimer();
+      } else {
+        startTimer();
+        tick();
+      }
+    };
     const onLiveRefresh = () => {
+      if (isDocumentHidden()) return;
       if (Date.now() >= nextLiveAtRef.current && needsLiveUpdates(merged(), ids, Date.now()))
         void loadLive(true);
     };
+    document.addEventListener('visibilitychange', onVisibilityChange);
     window.addEventListener('sportsdesk-live-refresh', onLiveRefresh);
     return () => {
       mountedRef.current = false;
@@ -865,7 +891,8 @@ export function useLiveMatches({
       dayInFlightRef.current = false;
       liveInFlightRef.current = false;
       releaseRetained();
-      window.clearInterval(timer);
+      stopTimer();
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('sportsdesk-live-refresh', onLiveRefresh);
     };
   }, [leagueKey, loadDay, loadLive, merged, push, releaseRetained]);

@@ -2,7 +2,7 @@ import { ChevronDown, Star } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { getDateTimeFormatter } from '../../lib/intlCache';
 import { useViewState } from '../../lib/useViewState';
-import { Badge, Button, IconButton, Panel, PanelHeader, Tabs } from '../../kit';
+import { Badge, Button, IconButton, Panel, PanelHeader, SegmentedControl, Tabs } from '../../kit';
 import { useApiResource } from './api';
 import { F1SeasonSpoilerGate, hiddenRoundsInSeason, parseRoundNumber } from './f1Spoilers';
 import { parseConstructorStandings, parseDriverStandings } from './parsing';
@@ -113,7 +113,31 @@ function parseRank(value: string | null | undefined): number {
   return Number.isFinite(n) && n > 0 ? n : 999;
 }
 
-function DriverRow({ s }: { s: JolpicaDriverStanding }) {
+function pointsNumber(value: string | null | undefined): number | null {
+  if (value === null || value === undefined || !value.trim()) return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+function gapToLeader(
+  points: string | null | undefined,
+  leaderPoints: string | null | undefined,
+): string {
+  const own = pointsNumber(points);
+  const leader = pointsNumber(leaderPoints);
+  if (own === null || leader === null) return '—';
+  const gap = leader - own;
+  if (!Number.isFinite(gap) || gap <= 0) return '0';
+  return `−${gap.toLocaleString('ru-RU', { maximumFractionDigits: 1 })}`;
+}
+
+function DriverRow({
+  s,
+  leaderPoints,
+}: {
+  s: JolpicaDriverStanding;
+  leaderPoints: string | undefined;
+}) {
   const [open, setOpen] = useState(false);
   const [favs, toggleFav] = useFavoriteDrivers();
   const fav = favs.includes(s.Driver.driverId);
@@ -167,6 +191,7 @@ function DriverRow({ s }: { s: JolpicaDriverStanding }) {
           {(s.Constructors ?? []).length === 0 ? <span className="f1-muted">—</span> : null}
         </td>
         <td className="f1-cell-points">{s.points ?? '—'}</td>
+        <td className="f1-cell-num">{gapToLeader(s.points, leaderPoints)}</td>
         <td className="f1-cell-num">{s.wins ?? '—'}</td>
         <td className="f1-col-toggle">
           <FavoriteToggle
@@ -178,7 +203,7 @@ function DriverRow({ s }: { s: JolpicaDriverStanding }) {
       </tr>
       {open ? (
         <tr>
-          <td colSpan={7} className="f1-expand-cell">
+          <td colSpan={8} className="f1-expand-cell">
             <div className="f1-expand">
               <div className="f1-kv">
                 <span>
@@ -202,7 +227,15 @@ function DriverRow({ s }: { s: JolpicaDriverStanding }) {
   );
 }
 
-function ConstructorRow({ s }: { s: JolpicaConstructorStanding }) {
+function ConstructorRow({
+  s,
+  leaderPoints,
+  teamDrivers,
+}: {
+  s: JolpicaConstructorStanding;
+  leaderPoints: string | undefined;
+  teamDrivers: readonly JolpicaDriverStanding[];
+}) {
   const [open, setOpen] = useState(false);
   const [favs, toggleFav] = useFavoriteTeams();
   const fav = favs.includes(s.Constructor.constructorId);
@@ -249,6 +282,7 @@ function ConstructorRow({ s }: { s: JolpicaConstructorStanding }) {
           </Button>
         </td>
         <td className="f1-cell-points">{s.points ?? '—'}</td>
+        <td className="f1-cell-num">{gapToLeader(s.points, leaderPoints)}</td>
         <td className="f1-cell-num">{s.wins ?? '—'}</td>
         <td className="f1-col-toggle">
           <FavoriteToggle
@@ -260,12 +294,27 @@ function ConstructorRow({ s }: { s: JolpicaConstructorStanding }) {
       </tr>
       {open ? (
         <tr>
-          <td colSpan={6} className="f1-expand-cell">
+          <td colSpan={7} className="f1-expand-cell">
             <div className="f1-expand">
-              <div className="f1-kv">
+              <div className="f1-kv f1-kv--column">
                 <span>
                   Страна: <b>{nationalityLabel(s.Constructor.nationality)}</b>
                 </span>
+                {teamDrivers.length > 0 ? (
+                  <div className="f1-team-drivers">
+                    <span className="f1-muted">Боевые пилоты:</span>
+                    {teamDrivers.map((driver) => (
+                      <span key={driver.Driver.driverId} className="f1-team-driver-chip">
+                        <DriverName
+                          givenName={driver.Driver.givenName}
+                          familyName={driver.Driver.familyName}
+                          size={22}
+                        />
+                        <Badge>{driver.points ?? '0'} очк.</Badge>
+                      </span>
+                    ))}
+                  </div>
+                ) : null}
               </div>
             </div>
           </td>
@@ -276,6 +325,7 @@ function ConstructorRow({ s }: { s: JolpicaConstructorStanding }) {
 }
 
 type StandingsTab = 'drivers' | 'constructors';
+type StandingsFilter = 'all' | 'favorites';
 
 const STANDINGS_TABS = [
   { id: 'drivers', label: 'Пилоты' },
@@ -288,6 +338,11 @@ export function Standings() {
     `f1.${year}.standings.tab`,
     'drivers',
     (v) => v === 'drivers' || v === 'constructors',
+  );
+  const [filter, setFilter] = useViewState<StandingsFilter>(
+    `f1.${year}.standings.filter`,
+    'all',
+    (v) => v === 'all' || v === 'favorites',
   );
   const d = useApiResource(
     `${year}-standings-d`,
@@ -302,33 +357,55 @@ export function Standings() {
   const [favDrivers] = useFavoriteDrivers();
   const [favTeams] = useFavoriteTeams();
 
-  const drivers = d.data?.standings ?? [];
-  const teams = c.data?.standings ?? [];
+  const drivers = useMemo(() => d.data?.standings ?? [], [d.data]);
+  const teams = useMemo(() => c.data?.standings ?? [], [c.data]);
 
+  // Preserve authentic championship order 1...20 (favorites get soft row highlight, never jumped above P1).
   const sortedDrivers = useMemo(
-    () =>
-      [...drivers].sort((a, b) => {
-        const fa = favDrivers.includes(a.Driver.driverId) ? 0 : 1;
-        const fb = favDrivers.includes(b.Driver.driverId) ? 0 : 1;
-        if (fa !== fb) return fa - fb;
-        return parseRank(a.position) - parseRank(b.position);
-      }),
-    [drivers, favDrivers],
+    () => [...drivers].sort((a, b) => parseRank(a.position) - parseRank(b.position)),
+    [drivers],
   );
 
   const sortedTeams = useMemo(
+    () => [...teams].sort((a, b) => parseRank(a.position) - parseRank(b.position)),
+    [teams],
+  );
+
+  const driverLeaderPoints = sortedDrivers[0]?.points;
+  const teamLeaderPoints = sortedTeams[0]?.points;
+
+  const driversByTeam = useMemo(() => {
+    const map = new Map<string, JolpicaDriverStanding[]>();
+    for (const row of sortedDrivers) {
+      const currentTeamId =
+        row.Constructors?.at(-1)?.constructorId ?? row.Constructors?.[0]?.constructorId;
+      if (!currentTeamId) continue;
+      const list = map.get(currentTeamId);
+      if (list) list.push(row);
+      else map.set(currentTeamId, [row]);
+    }
+    return map;
+  }, [sortedDrivers]);
+
+  const visibleDrivers = useMemo(
     () =>
-      [...teams].sort((a, b) => {
-        const fa = favTeams.includes(a.Constructor.constructorId) ? 0 : 1;
-        const fb = favTeams.includes(b.Constructor.constructorId) ? 0 : 1;
-        if (fa !== fb) return fa - fb;
-        return parseRank(a.position) - parseRank(b.position);
-      }),
-    [teams, favTeams],
+      filter === 'favorites'
+        ? sortedDrivers.filter((s) => favDrivers.includes(s.Driver.driverId))
+        : sortedDrivers,
+    [filter, sortedDrivers, favDrivers],
+  );
+
+  const visibleTeams = useMemo(
+    () =>
+      filter === 'favorites'
+        ? sortedTeams.filter((s) => favTeams.includes(s.Constructor.constructorId))
+        : sortedTeams,
+    [filter, sortedTeams, favTeams],
   );
 
   const active = tab === 'drivers' ? d : c;
-  const rows = tab === 'drivers' ? sortedDrivers : sortedTeams;
+  const allRows = tab === 'drivers' ? sortedDrivers : sortedTeams;
+  const visibleRows = tab === 'drivers' ? visibleDrivers : visibleTeams;
   const hiddenSpoilers = useSpoilerSet();
   const hiddenRounds = useMemo(
     () =>
@@ -344,13 +421,24 @@ export function Standings() {
         title="Зачёты сезона"
         action={active.data?.round ? <Badge>После этапа {active.data.round}</Badge> : undefined}
       />
-      <Tabs
-        ariaLabel="Зачёты сезона"
-        active={tab}
-        onChange={(id) => setTab(id as StandingsTab)}
-        items={STANDINGS_TABS}
-        className="f1-standings-tabs"
-      />
+      <div className="f1-standings-toolbar">
+        <Tabs
+          ariaLabel="Зачёты сезона"
+          active={tab}
+          onChange={(id) => setTab(id as StandingsTab)}
+          items={STANDINGS_TABS}
+          className="f1-standings-tabs"
+        />
+        <SegmentedControl
+          ariaLabel="Фильтр зачёта"
+          value={filter}
+          onChange={(id) => setFilter(id as StandingsFilter)}
+          items={[
+            { id: 'all', label: 'Все' },
+            { id: 'favorites', label: 'Избранные' },
+          ]}
+        />
+      </div>
       {active.loading && !active.data ? <State kind="loading" title="Загрузка таблицы…" /> : null}
       {active.error && !active.data ? (
         <State
@@ -359,51 +447,70 @@ export function Standings() {
           action={<RetryButton onClick={active.reload} details={active.error} />}
         />
       ) : null}
-      {active.data && rows.length === 0 ? (
+      {active.data && allRows.length === 0 ? (
         <State kind="empty" title="Нет данных для этого сезона" />
       ) : null}
-      {rows.length > 0 ? (
+      {allRows.length > 0 ? (
         <F1SeasonSpoilerGate year={year} hiddenRounds={hiddenRounds}>
-          <div className="ui-table-scroll">
-            {tab === 'drivers' ? (
-              <table className="ui-table">
-                <thead>
-                  <tr>
-                    <th></th>
-                    <th className="ui-table__num">Поз.</th>
-                    <th>Пилот</th>
-                    <th>Команда</th>
-                    <th className="ui-table__num">Очки</th>
-                    <th className="ui-table__num">Победы</th>
-                    <th></th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {sortedDrivers.map((s) => (
-                    <DriverRow key={s.Driver.driverId} s={s} />
-                  ))}
-                </tbody>
-              </table>
-            ) : (
-              <table className="ui-table">
-                <thead>
-                  <tr>
-                    <th></th>
-                    <th className="ui-table__num">Поз.</th>
-                    <th>Команда</th>
-                    <th className="ui-table__num">Очки</th>
-                    <th className="ui-table__num">Победы</th>
-                    <th></th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {sortedTeams.map((s) => (
-                    <ConstructorRow key={s.Constructor.constructorId} s={s} />
-                  ))}
-                </tbody>
-              </table>
-            )}
-          </div>
+          {visibleRows.length === 0 ? (
+            <State
+              kind="empty"
+              title="Нет избранных в зачёте"
+              action={
+                <Button small onClick={() => setFilter('all')}>
+                  Показать всех
+                </Button>
+              }
+            />
+          ) : (
+            <div className="ui-table-scroll">
+              {tab === 'drivers' ? (
+                <table className="ui-table">
+                  <thead>
+                    <tr>
+                      <th></th>
+                      <th className="ui-table__num">Поз.</th>
+                      <th>Пилот</th>
+                      <th>Команда</th>
+                      <th className="ui-table__num">Очки</th>
+                      <th className="ui-table__num">Отставание</th>
+                      <th className="ui-table__num">Победы</th>
+                      <th></th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {visibleDrivers.map((s) => (
+                      <DriverRow key={s.Driver.driverId} s={s} leaderPoints={driverLeaderPoints} />
+                    ))}
+                  </tbody>
+                </table>
+              ) : (
+                <table className="ui-table">
+                  <thead>
+                    <tr>
+                      <th></th>
+                      <th className="ui-table__num">Поз.</th>
+                      <th>Команда</th>
+                      <th className="ui-table__num">Очки</th>
+                      <th className="ui-table__num">Отставание</th>
+                      <th className="ui-table__num">Победы</th>
+                      <th></th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {visibleTeams.map((s) => (
+                      <ConstructorRow
+                        key={s.Constructor.constructorId}
+                        s={s}
+                        leaderPoints={teamLeaderPoints}
+                        teamDrivers={driversByTeam.get(s.Constructor.constructorId) ?? []}
+                      />
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          )}
         </F1SeasonSpoilerGate>
       ) : null}
       <SourceBar

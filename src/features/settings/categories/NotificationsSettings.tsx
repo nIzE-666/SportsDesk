@@ -1,8 +1,8 @@
 import { useState } from 'react';
-import { Bell, BellOff } from 'lucide-react';
+import { Bell, BellOff, ShieldAlert } from 'lucide-react';
 import { isTauri } from '@tauri-apps/api/core';
 import { notify } from '../../../lib/bridge';
-import { Badge, Button, Panel, Switch } from '../../../kit';
+import { Badge, Button, Panel, PanelHeader, Switch } from '../../../kit';
 import { getString, setString } from '../../football/storage';
 import { readNotificationsEnabled, writeNotificationsEnabled } from '../../football/usePoller';
 import { NotificationPreferences } from '../NotificationPreferences';
@@ -67,51 +67,70 @@ export function NotificationsSettings() {
   };
 
   return (
-    <Panel aria-label="Уведомления">
-      <div className="settings-status">
+    <div className="settings-group" aria-label="Уведомления">
+      <Panel className="settings-section">
+        <PanelHeader
+          title={
+            <>
+              <Bell size={16} aria-hidden="true" /> Доставка уведомлений
+            </>
+          }
+          action={
+            <Badge>
+              {notificationsEnabled ? (
+                <Bell size={14} aria-hidden />
+              ) : (
+                <BellOff size={14} aria-hidden />
+              )}
+              {notificationsEnabled ? 'Включены' : 'Выключены'}
+            </Badge>
+          }
+        />
         <Switch
           label="Уведомления"
           checked={notificationsEnabled}
           onChange={() => void toggleNotifications()}
         />
-        <Badge>
-          {notificationsEnabled ? (
-            <Bell size={14} aria-hidden />
-          ) : (
-            <BellOff size={14} aria-hidden />
-          )}
-          {notificationsEnabled ? 'Включены' : 'Выключены'}
-        </Badge>
-      </div>
-      <Switch
-        label="Напоминать о сессиях Формулы 1"
-        checked={f1Reminders}
-        disabled={!notificationsEnabled}
-        onChange={(enabled) => {
-          setF1Reminders(enabled);
-          setString('sportsdesk.notifications.f1', enabled ? '1' : '0');
-          window.dispatchEvent(new Event('sportsdesk-favorites-changed'));
-        }}
-      />
-      <NotificationPreferences disabled={!notificationsEnabled} />
-      <div className="settings-actions">
-        <Button
+        <Switch
+          label="Напоминать о сессиях Формулы 1"
+          checked={f1Reminders}
           disabled={!notificationsEnabled}
-          onClick={async () => {
-            try {
-              await notify('SportsDesk', 'Проверка локальных уведомлений.');
-              setNotificationMessage('Тестовое уведомление отправлено.');
-            } catch (e) {
-              setNotificationMessage(
-                e instanceof Error ? e.message : 'Системные уведомления недоступны.',
-              );
-            }
+          onChange={(enabled) => {
+            setF1Reminders(enabled);
+            setString('sportsdesk.notifications.f1', enabled ? '1' : '0');
+            window.dispatchEvent(new Event('sportsdesk-favorites-changed'));
           }}
-        >
-          Проверить уведомление
-        </Button>
-      </div>
-      {notificationMessage && <p className="settings-note">{notificationMessage}</p>}
-    </Panel>
+        />
+        <div className="settings-actions">
+          <Button
+            disabled={!notificationsEnabled}
+            onClick={async () => {
+              try {
+                await notify('SportsDesk', 'Проверка локальных уведомлений.');
+                setNotificationMessage('Тестовое уведомление отправлено.');
+              } catch (e) {
+                setNotificationMessage(
+                  e instanceof Error ? e.message : 'Системные уведомления недоступны.',
+                );
+              }
+            }}
+          >
+            Проверить уведомление
+          </Button>
+        </div>
+        {notificationMessage && <p className="settings-note">{notificationMessage}</p>}
+      </Panel>
+
+      <Panel className="settings-section">
+        <PanelHeader
+          title={
+            <>
+              <ShieldAlert size={16} aria-hidden="true" /> События клубов
+            </>
+          }
+        />
+        <NotificationPreferences disabled={!notificationsEnabled} />
+      </Panel>
+    </div>
   );
 }

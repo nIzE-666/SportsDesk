@@ -1,6 +1,6 @@
 import { useViewState } from '../../lib/useViewState';
 import { useNow } from '../../lib/useNow';
-import { Button, Panel, PanelHeader, StatTile, Tabs } from '../../kit';
+import { Badge, Button, Countdown, Panel, PanelHeader, StatTile, Tabs } from '../../kit';
 import { useApiResource } from './api';
 import { parseQualifying, parseRaceResults } from './parsing';
 import { RetryButton, SourceBar, State } from './shared';
@@ -9,7 +9,12 @@ import { useUserTimezone } from '../football/storage';
 import { formatDateTime } from './time';
 import type { JolpicaRace } from './types';
 import { QualifyingResultsTable, RaceResultsTable, WeekendPointsTable } from './WeekendResults';
-import { weekendSchedule } from './weekendSchedule';
+import {
+  classifyWeekendSessions,
+  nextUpcomingWeekendSession,
+  sessionStatusMeta,
+  weekendSchedule,
+} from './weekendSchedule';
 import { calendarPhase, racePresentation } from './calendarModel';
 import { DiaryMarkButton } from '../diary/DiaryMarkButton';
 import { f1DiaryEvent } from '../diary/diaryModel';
@@ -63,7 +68,8 @@ export function RaceWeekend({ race }: { race: JolpicaRace }) {
     parseQualifying,
   );
   const active = tab === 'qualifying' ? qualifying : tab === 'sprint' ? sprint : results;
-  const sessions = weekendSchedule(race);
+  const sessions = classifyWeekendSessions(weekendSchedule(race), now);
+  const nextSession = nextUpcomingWeekendSession(sessions, now);
   const presentation = racePresentation(race);
   const spoilerId = f1SpoilerId(race.season, race.round);
   const spoilerHidden = useResultHidden('f1', spoilerId);
@@ -114,24 +120,46 @@ export function RaceWeekend({ race }: { race: JolpicaRace }) {
           </div>
         }
       />
-      <span className="f1-muted">
-        {race.Circuit.circuitName} · Этап {race.round} · {timezone}
-      </span>
+      <div className="weekend-meta-bar">
+        <span className="f1-muted">
+          {race.Circuit.circuitName} · Этап {race.round} · {timezone}
+        </span>
+        {nextSession?.start ? (
+          <span className="f1-session-countdown">
+            <span className="f1-session-countdown__label">{nextSession.label}:</span>
+            <Countdown
+              target={nextSession.start.toISOString()}
+              endedLabel="В эфире"
+              now={() => now}
+            />
+          </span>
+        ) : null}
+      </div>
       <div className="weekend-schedule">
-        {sessions.map((session) => (
-          <StatTile
-            key={session.id}
-            label={session.label}
-            value={
-              session.start
-                ? formatDateTime(session.start, timezone)
-                : session.date
-                  ? formatHumanDate(session.date, timezone)
-                  : undefined
-            }
-            note={!session.start && session.date ? 'время уточняется' : undefined}
-          />
-        ))}
+        {sessions.map((session) => {
+          const statusMeta = sessionStatusMeta(session.status);
+          return (
+            <StatTile
+              key={session.id}
+              className={`weekend-session-tile weekend-session-tile--${session.status}`}
+              label={session.label}
+              value={
+                session.start
+                  ? formatDateTime(session.start, timezone)
+                  : session.date
+                    ? formatHumanDate(session.date, timezone)
+                    : undefined
+              }
+              note={
+                statusMeta ? (
+                  <Badge variant={statusMeta.variant}>{statusMeta.label}</Badge>
+                ) : !session.start && session.date ? (
+                  'время уточняется'
+                ) : undefined
+              }
+            />
+          );
+        })}
       </div>
       <DiaryMarkButton
         event={{ ...f1DiaryEvent(race), title: `${racePresentation(race).title} · гонка` }}

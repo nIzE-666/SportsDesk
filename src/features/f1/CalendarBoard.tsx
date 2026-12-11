@@ -15,9 +15,22 @@ import { formatHumanDate } from '../../lib/humanDate';
 import { countRu, STAGES } from '../../lib/plural';
 import { useUserTimezone } from '../football/storage';
 import { formatDateTime } from './time';
-import { weekendSchedule } from './weekendSchedule';
+import {
+  classifyWeekendSessions,
+  nextUpcomingWeekendSession,
+  sessionStatusMeta,
+  weekendSchedule,
+} from './weekendSchedule';
 import type { JolpicaRace } from './types';
-import { Badge, Button, EmptyState, Panel, PanelHeader, SegmentedControl } from '../../kit';
+import {
+  Badge,
+  Button,
+  Countdown,
+  EmptyState,
+  Panel,
+  PanelHeader,
+  SegmentedControl,
+} from '../../kit';
 import './calendar.css';
 
 type Filter = 'upcoming' | 'past' | 'all';
@@ -51,11 +64,15 @@ export function CalendarBoard({ races, year }: { races: JolpicaRace[]; year: num
       b = container.getBoundingClientRect();
     if (a.top < b.top || a.bottom > b.bottom) container.scrollTop += a.top - b.top - 12;
   }, [selectedRace?.round, filter, year]);
-  const upcoming = next
-    ? weekendSchedule(next)
-        .filter((s) => s.start && s.start.getTime() >= now)
-        .slice(0, 3)
-    : [];
+  const nextSessions = useMemo(
+    () => (next ? classifyWeekendSessions(weekendSchedule(next), now) : []),
+    [next, now],
+  );
+  const nextUpcomingSession = useMemo(
+    () => nextUpcomingWeekendSession(nextSessions, now),
+    [nextSessions, now],
+  );
+  const showNextBanner = Boolean(next && selectedRace?.round !== next.round);
   const jumpToNext = () => {
     if (next) {
       setFilter('upcoming');
@@ -64,9 +81,28 @@ export function CalendarBoard({ races, year }: { races: JolpicaRace[]; year: num
   };
   return (
     <div className="calendar-board">
-      {next && (
+      {showNextBanner && next && (
         <Panel className="calendar-next" aria-label="Ближайший Гран-при">
-          <PanelHeader title="Ближайший Гран-при" action={<Badge>Этап {next.round}</Badge>} />
+          <PanelHeader
+            title="Ближайший Гран-при"
+            action={
+              <div className="f1-inline">
+                {nextUpcomingSession?.start ? (
+                  <span className="f1-session-countdown">
+                    <span className="f1-session-countdown__label">
+                      {nextUpcomingSession.label}:
+                    </span>
+                    <Countdown
+                      target={nextUpcomingSession.start.toISOString()}
+                      endedLabel="В эфире"
+                      now={() => now}
+                    />
+                  </span>
+                ) : null}
+                <Badge>Этап {next.round}</Badge>
+              </div>
+            }
+          />
           <div className="calendar-next-body">
             <div className="calendar-next-title">
               <span
@@ -82,15 +118,27 @@ export function CalendarBoard({ races, year }: { races: JolpicaRace[]; year: num
               </div>
             </div>
             <div className="calendar-next-sessions">
-              {upcoming.map((s) => (
-                <div key={s.id}>
-                  <span>{s.label}</span>
-                  <strong>{formatDateTime(s.start, timezone)}</strong>
-                </div>
-              ))}
-              {!upcoming.length && (
-                <p>Расписание уточняется · {formatHumanDate(next.date, timezone)}</p>
-              )}
+              {nextSessions.map((s) => {
+                const statusMeta = sessionStatusMeta(s.status);
+                return (
+                  <div key={s.id} className="calendar-next-session">
+                    <span className="calendar-next-session__head">
+                      <span>{s.label}</span>
+                      {statusMeta ? (
+                        <Badge variant={statusMeta.variant}>{statusMeta.label}</Badge>
+                      ) : null}
+                    </span>
+                    <strong>
+                      {s.start
+                        ? formatDateTime(s.start, timezone)
+                        : s.date
+                          ? formatHumanDate(s.date, timezone)
+                          : '—'}
+                    </strong>
+                  </div>
+                );
+              })}
+              {!nextSessions.length && <p>Расписание · {formatHumanDate(next.date, timezone)}</p>}
             </div>
             <Button variant="primary" onClick={jumpToNext}>
               Открыть уикенд <ChevronRight size={16} />

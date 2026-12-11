@@ -213,7 +213,7 @@
 }
 .mt-team-name {
   min-width: 0;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
   font-size: var(--text-13);
 }
 .ui-table .mt-team .ui-button--icon.is-active {
@@ -238,7 +238,7 @@
 .team-schedule-row .ui-match-row__team-name {
   white-space: normal;
   overflow: visible;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
   text-overflow: clip;
 }
 
@@ -267,33 +267,36 @@
   margin: 0 0 var(--space-8);
 }
 
-/* «Матчи»: one list grouped by day, the live filter and the screen menu. */
+/* «Матчи»: stabilized pill filter bar without width or direction jumps across tabs. */
 .matches-toolbar {
+  display: flex;
   flex-direction: row;
   flex-wrap: wrap;
-  align-items: flex-start;
-  gap: var(--space-16);
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-12) var(--space-16);
   width: 100%;
   max-width: 100%;
+  min-height: calc(var(--control-md) + var(--space-24));
   padding: var(--space-12) var(--space-16);
 }
 
 .matches-toolbar--live {
-  width: auto;
-  align-self: flex-start;
-  padding: var(--space-8) var(--space-12);
+  width: 100%;
 }
 
-.matches-toolbar--live .matches-toolbar__filter {
+.matches-toolbar__filter {
+  display: flex;
   flex-direction: row;
   align-items: center;
+  flex-wrap: wrap;
   gap: var(--space-12);
 }
 
-.matches-toolbar__filter,
 .matches-toolbar__field {
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
+  align-items: center;
   gap: var(--space-8);
 }
 
@@ -301,19 +304,36 @@
   display: flex;
   flex: 1;
   flex-wrap: wrap;
-  align-items: flex-start;
+  align-items: center;
+  justify-content: flex-end;
   gap: var(--space-12);
 }
 
 .matches-toolbar__field {
-  flex: 0 1 calc(var(--space-48) * 4);
-  min-width: calc(var(--space-48) * 3);
+  flex: 0 1 calc(var(--space-48) * 4 + var(--space-16));
+  min-width: calc(var(--space-48) * 3 + var(--space-16));
+}
+
+.matches-toolbar__field .search-select {
+  flex: 1;
+  min-width: 0;
 }
 
 .matches-toolbar__label {
   color: var(--color-text-secondary);
   font-size: var(--text-12);
   font-weight: var(--weight-medium);
+  white-space: nowrap;
+}
+
+.matches-calendar-status {
+  margin: 0;
+  padding: var(--space-8) var(--space-12);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface-2);
+  color: var(--color-text-secondary);
+  font-size: var(--text-13);
 }
 
 .matches-view .ui-button--icon.is-active,

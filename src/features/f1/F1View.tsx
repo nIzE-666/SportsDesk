@@ -1,16 +1,22 @@
+import { Suspense } from 'react';
 import { viewState } from '../../lib/viewState';
 import { PageFrame } from '../../components/PageFrame';
+import { SectionBoundary, retryableLazy } from '../../components/SectionBoundary';
 import { Calendar } from './Calendar';
 import './f1.css';
 import { DriverPortraitsProvider } from './DriverPortraits';
 import { f1TabFor, type TabId } from './f1Tabs';
-import { F1Analysis } from './F1Analysis';
 import { Overview } from './Overview';
 import { SeasonProvider, useSeason } from './SeasonContext';
+import { State } from './shared';
 import { Standings } from './Standings';
 import { SourceRefresh, SourceSummary, SourceSummaryProvider } from './SourceSummary';
 
 export type { TabId } from './f1Tabs';
+
+const F1Analysis = retryableLazy(() =>
+  import('./F1Analysis').then((module) => ({ default: module.F1Analysis })),
+);
 
 function F1Shell({ tab, onTabChange }: { tab: TabId; onTabChange: (tab: TabId) => void }) {
   const setTab = (next: TabId) => onTabChange(next);
@@ -55,7 +61,11 @@ function F1Shell({ tab, onTabChange }: { tab: TabId; onTabChange: (tab: TabId) =
         {tab === 'calendar' ? <Calendar /> : null}
         {tab === 'standings' ? <Standings /> : null}
         {tab === 'compare' || tab === 'pace' || tab === 'session' ? (
-          <F1Analysis mode={tab} onModeChange={setTab} />
+          <SectionBoundary resetKey={`f1.${year}.${tab}`} name="Анализ Формулы 1">
+            <Suspense fallback={<State kind="loading" title="Загрузка разбора…" />}>
+              <F1Analysis mode={tab} onModeChange={setTab} />
+            </Suspense>
+          </SectionBoundary>
         ) : null}
 
         <SourceSummary />

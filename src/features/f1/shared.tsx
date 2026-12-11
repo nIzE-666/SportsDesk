@@ -1,8 +1,8 @@
-import { AlertTriangle, Inbox, Loader2 } from 'lucide-react';
+import { AlertTriangle, Inbox } from 'lucide-react';
 import type { CSSProperties, ReactNode } from 'react';
 import { sourceLabel } from '../../lib/sourceLabels';
 import { formatUpdatedAt, getUserTimezone } from '../football/storage';
-import { Badge, Button, EmptyState, Tooltip } from '../../kit';
+import { Badge, Button, EmptyState, Skeleton, Tooltip } from '../../kit';
 import { DriverPortrait } from './DriverPortraits';
 import { useSourceRegistration } from './SourceSummary';
 
@@ -77,11 +77,12 @@ export function State({
   const text = message ?? children;
   if (kind === 'loading')
     return (
-      <EmptyState
-        className="f1-state"
-        message={title}
-        icon={<Loader2 size={20} className="f1-spin" aria-hidden="true" />}
-      />
+      <div className="f1-state f1-loading-skeleton" role="status" aria-live="polite">
+        <span className="f1-loading-skeleton__title">{title}</span>
+        <Skeleton className="f1-loading-skeleton__bar f1-loading-skeleton__bar--wide" />
+        <Skeleton className="f1-loading-skeleton__bar" />
+        <Skeleton className="f1-loading-skeleton__bar f1-loading-skeleton__bar--short" />
+      </div>
     );
   if (kind === 'error')
     return (

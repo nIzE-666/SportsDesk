@@ -66,6 +66,75 @@
   outline: 2px solid var(--color-accent);
   outline-offset: 2px;
 }
+.ui-dialog__body > .diary-editor.panel {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.diary-rating-field {
+  display: grid;
+  gap: var(--space-8);
+}
+.diary-rating-label {
+  font-size: var(--text-14);
+}
+.diary-rating-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-8);
+}
+.diary-rating-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 32px;
+  padding: 0 var(--space-12);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-round);
+  background: var(--color-surface-2);
+  color: var(--color-text-secondary);
+  font: inherit;
+  font-size: var(--text-13);
+  font-weight: var(--weight-medium);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-hover) var(--ease),
+    border-color var(--duration-hover) var(--ease),
+    color var(--duration-hover) var(--ease);
+}
+.diary-rating-pill--num {
+  min-width: 34px;
+  padding: 0 var(--space-8);
+}
+.diary-rating-pill:hover {
+  border-color: var(--color-border-strong);
+  color: var(--color-text);
+}
+.diary-rating-pill.is-selected {
+  border-color: var(--color-accent);
+  background: color-mix(in srgb, var(--color-accent) 16%, var(--color-surface-2));
+  color: var(--color-accent);
+  font-weight: var(--weight-bold);
+}
+.diary-rating-pill:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+.diary-import-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-12) var(--space-16);
+}
+.diary-import-row h2 {
+  margin: 0 0 var(--space-4);
+}
+.diary-import-row p {
+  margin: 0;
+}
 .diary-editor > .diary-actions {
   margin-top: var(--space-16);
 }
@@ -103,7 +172,7 @@
 }
 .diary-note {
   white-space: pre-wrap;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
   margin: 0;
 }
 .diary-tags {
@@ -118,7 +187,7 @@
   background: var(--color-surface-2);
   border-radius: var(--radius-sm);
   padding: var(--space-4) var(--space-8);
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 .diary-rating {
   font-weight: var(--weight-semibold);

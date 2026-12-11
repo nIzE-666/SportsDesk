@@ -9,7 +9,7 @@ import { tacticLineups, tacticMatch } from '../../test/fixtures/tactics';
 import { DIARY_KEY } from '../diary/diaryModel';
 import { PREDICTIONS_KEY } from '../games/predictions';
 import { schemeFromLineups, TACTICS_KEY } from '../tactics/tacticsModel';
-import { MyView, type MyViewProps } from './MyView';
+import { MyView, f1DriverName, type MyViewProps } from './MyView';
 
 let host: HTMLDivElement, root: Root;
 
@@ -132,6 +132,18 @@ describe('favorites tab', () => {
     expect(calls.f1).toHaveBeenCalled();
     await click(button('Изменить'));
     expect(calls.settings).toHaveBeenCalledWith('favorites');
+  });
+
+  it('localizes the full active Formula 1 driver grid into Russian Cyrillic', () => {
+    expect(f1DriverName('lawson')).toBe('Лиам Лоусон');
+    expect(f1DriverName('bearman')).toBe('Оливер Берман');
+    expect(f1DriverName('tsunoda')).toBe('Юки Цунода');
+    expect(f1DriverName('ocon')).toBe('Эстебан Окон');
+    expect(f1DriverName('stroll')).toBe('Лэнс Стролл');
+    expect(f1DriverName('hadjar')).toBe('Исак Хаджар');
+    expect(f1DriverName('bortoleto')).toBe('Габриэл Бортолето');
+    expect(f1DriverName('colapinto')).toBe('Франко Колапинто');
+    expect(f1DriverName('doohan')).toBe('Джек Дуэн');
   });
 });
 

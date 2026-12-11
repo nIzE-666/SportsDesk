@@ -7,14 +7,30 @@ import { Badge, Button, Field, Panel, PanelHeader, Switch } from '../../../kit';
 import { getString, getUserTimezone, setString, STORAGE_KEYS } from '../../football/storage';
 import { HIDE_HOME_INTEREST_KEY } from '../../home/homePreferences';
 import { ShortcutControl } from '../ShortcutControl';
+import { SpoilerSettingsCard } from '../SpoilerSettingsCard';
 import { openFirstRunWizard } from '../../onboarding/onboarding';
 
 const TIMEZONES = [
-  'Asia/Yakutsk',
+  'Europe/Kaliningrad',
   'Europe/Moscow',
+  'Europe/Minsk',
+  'Europe/Samara',
+  'Asia/Tbilisi',
+  'Asia/Yerevan',
+  'Asia/Baku',
+  'Asia/Yekaterinburg',
+  'Asia/Tashkent',
+  'Asia/Almaty',
+  'Asia/Omsk',
+  'Asia/Krasnoyarsk',
+  'Asia/Irkutsk',
+  'Asia/Yakutsk',
+  'Asia/Vladivostok',
+  'Asia/Magadan',
+  'Asia/Kamchatka',
   'Europe/London',
-  'Europe/Madrid',
   'Europe/Berlin',
+  'Europe/Madrid',
   'America/New_York',
   'America/Los_Angeles',
   'Asia/Tokyo',
@@ -114,6 +130,8 @@ export function GeneralSettings() {
         />
         <ShortcutControl />
       </Panel>
+
+      <SpoilerSettingsCard />
 
       <Panel>
         <PanelHeader title="Мастер настройки" />

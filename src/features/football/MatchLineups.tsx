@@ -1,10 +1,12 @@
 import { ArrowLeftRight, Map, Users } from 'lucide-react';
-import type { CSSProperties } from 'react';
+import { Suspense, lazy, useMemo, type CSSProperties } from 'react';
 import { PersonAvatar } from '../../components/PersonAvatar';
+import { LoadingBlock } from '../../components/StateViews';
 import TeamBadge from '../../components/TeamBadge';
 import { Badge, Button, EmptyState, Panel, PanelHeader } from '../../kit';
 import { useViewState } from '../../lib/useViewState';
 import { PlayerProfile } from './MatchPlayers';
+import { SeasonPlayerPanel } from './SeasonPlayerPanel';
 import {
   buildPitchTeam,
   lineupPlayerKey,
@@ -14,18 +16,30 @@ import {
   type PitchPlayerEvents,
   type PitchTeam,
 } from './lineupModel';
-import type { LineupsPayload, MatchDetail, MatchEvent, PlayerMatchEntry } from './types';
+import type {
+  LineupsPayload,
+  MatchDetail,
+  MatchEvent,
+  MatchSummary,
+  PlayerMatchEntry,
+} from './types';
 import './matchLineups.css';
+
+const PlayerFormPanel = lazy(() =>
+  import('./PlayerFormPanel').then((m) => ({ default: m.PlayerFormPanel })),
+);
 
 interface Props {
   detail: MatchDetail;
   payload: LineupsPayload | null;
   entries: PlayerMatchEntry[];
   events?: MatchEvent[];
+  seasonMatches?: MatchSummary[];
   error?: string;
   playersError?: string;
   playersLoading?: boolean;
   onOpenTactics?: () => void;
+  onOpenMatch?: (id: string) => void;
 }
 function pitchName(name: string) {
   const parts = name.trim().split(/\s+/);
@@ -109,15 +123,37 @@ export function MatchLineups({
   payload,
   entries,
   events = [],
+  seasonMatches = [],
   error,
   playersError,
   playersLoading,
   onOpenTactics,
+  onOpenMatch,
 }: Props) {
   const [selectedId, setSelectedId] = useViewState<string | null>(
     `match.${detail.id}.lineup.player`,
     null,
     (v) => v === null || typeof v === 'string',
+  );
+  const validPayload = Boolean(
+    payload &&
+    (!payload.match_id || payload.match_id === detail.id) &&
+    (!payload.home_team?.id || payload.home_team.id === detail.home_team.id) &&
+    (!payload.away_team?.id || payload.away_team.id === detail.away_team.id),
+  );
+  const home = useMemo(
+    () =>
+      validPayload && payload
+        ? buildPitchTeam(detail.home_team, payload.home, entries, false, events)
+        : null,
+    [validPayload, payload, detail.home_team, entries, events],
+  );
+  const away = useMemo(
+    () =>
+      validPayload && payload
+        ? buildPitchTeam(detail.away_team, payload.away, entries, true, events)
+        : null,
+    [validPayload, payload, detail.away_team, entries, events],
   );
   const heading = (
     <div className="pitch-card-head">
@@ -131,12 +167,7 @@ export function MatchLineups({
       />
     </div>
   );
-  if (
-    !payload ||
-    (payload.match_id && payload.match_id !== detail.id) ||
-    (payload.home_team?.id && payload.home_team.id !== detail.home_team.id) ||
-    (payload.away_team?.id && payload.away_team.id !== detail.away_team.id)
-  ) {
+  if (!validPayload || !home || !away) {
     return (
       <div className="match-lineups">
         <Panel className="pitch-card">
@@ -149,8 +180,6 @@ export function MatchLineups({
       </div>
     );
   }
-  const home = buildPitchTeam(detail.home_team, payload.home, entries, false, events);
-  const away = buildPitchTeam(detail.away_team, payload.away, entries, true, events);
   const teams = [home, away];
   const anyPitchEvents = teams.some((team) =>
     [...team.starters, ...team.subs].some((p) => hasAnyPitchEvents(p.events)),
@@ -158,15 +187,41 @@ export function MatchLineups({
   const selected = teams
     .flatMap((t) => [...t.starters, ...t.subs].map((p) => ({ ...p, team: t.team })))
     .find((p) => p.entry && lineupPlayerKey(p.team.id, p.player.player_id) === selectedId);
-  if (selected?.entry)
+  if (selected?.entry) {
     return (
-      <PlayerProfile
-        entry={selected.entry}
-        detail={detail}
-        onBack={() => setSelectedId(null)}
-        backLabel="К расстановке"
-      />
+      <div className="match-lineups">
+        <PlayerProfile
+          entry={selected.entry}
+          detail={detail}
+          onBack={() => setSelectedId(null)}
+          backLabel="К расстановке"
+        />
+        {seasonMatches.length > 0 && (
+          <>
+            <Suspense fallback={<LoadingBlock label="Загружаем форму игрока…" rows={2} />}>
+              <PlayerFormPanel
+                playerId={selected.entry.player.id}
+                teamId={selected.team.id}
+                teamName={selected.team.name}
+                matches={seasonMatches}
+                onOpenMatch={onOpenMatch}
+              />
+            </Suspense>
+            <SeasonPlayerPanel
+              playerId={selected.entry.player.id}
+              teamId={selected.team.id}
+              teamName={selected.team.name}
+              matches={seasonMatches}
+              onOpenMatch={(id) => {
+                setSelectedId(null);
+                onOpenMatch?.(id);
+              }}
+            />
+          </>
+        )}
+      </div>
     );
+  }
   const open = (team: PitchTeam, player: PitchPlayer) => {
     if (player.entry) setSelectedId(lineupPlayerKey(team.team.id, player.player.player_id));
   };

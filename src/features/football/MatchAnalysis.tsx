@@ -3,7 +3,7 @@ import { api } from '../../lib/bridge';
 import { retainResource } from '../../lib/resourceHealth';
 import { LoadingBlock } from '../../components/StateViews';
 import { SourceLine } from '../../components/SourceLine';
-import { Button, Panel } from '../../kit';
+import { Button, Panel, SegmentedControl } from '../../kit';
 import { pluralRu } from '../../lib/plural';
 import { useViewState } from '../../lib/useViewState';
 import {
@@ -163,19 +163,34 @@ export function MatchAnalysis({
       ),
     [shots.data, detail],
   );
-  const filtered = selectShots(knownShots, team, period);
-  const availablePeriods = [...SHOT_PERIODS, 'Unknown' as const].filter((p) =>
-    knownShots.some((s) => s.period === p),
+  const filtered = useMemo(() => selectShots(knownShots, team, period), [knownShots, team, period]);
+  const availablePeriods = useMemo(
+    () =>
+      [...SHOT_PERIODS, 'Unknown' as const].filter((p) => knownShots.some((s) => s.period === p)),
+    [knownShots],
   );
   const activePeriod = period === 'All' || availablePeriods.includes(period) ? period : 'All';
-  const visible = activePeriod === period ? filtered : selectShots(knownShots, team, activePeriod);
-  const homeShots = visible.filter((s) => s.teamId === detail.home_team.id);
-  const awayShots = visible.filter((s) => s.teamId === detail.away_team.id);
-  const homeXg = buildXg(homeShots),
-    awayXg = buildXg(awayShots);
+  const visible = useMemo(
+    () => (activePeriod === period ? filtered : selectShots(knownShots, team, activePeriod)),
+    [activePeriod, period, filtered, knownShots, team],
+  );
+  const homeShots = useMemo(
+    () => visible.filter((s) => s.teamId === detail.home_team.id),
+    [visible, detail.home_team.id],
+  );
+  const awayShots = useMemo(
+    () => visible.filter((s) => s.teamId === detail.away_team.id),
+    [visible, detail.away_team.id],
+  );
+  const homeXg = useMemo(() => buildXg(homeShots), [homeShots]);
+  const awayXg = useMemo(() => buildXg(awayShots), [awayShots]);
+  const goalShots = useMemo(
+    () => knownShots.filter((s) => s.outcome.toLowerCase() === 'goal' && s.minute !== null),
+    [knownShots],
+  );
   const omitted = (shots.data?.rejected ?? 0) + (shots.data?.shots.length ?? 0) - knownShots.length;
   const missingCoordinates = visible.filter((s) => s.x === null).length;
-  const clock = shotClock(knownShots);
+  const clock = useMemo(() => shotClock(knownShots), [knownShots]);
   return (
     <div className="match-analysis" aria-label="Разбор матча">
       <header className="analysis-heading">
@@ -198,7 +213,7 @@ export function MatchAnalysis({
         {pressure.loading && !pressure.data ? (
           <LoadingBlock label="Загружаем давление…" rows={2} />
         ) : pressure.data?.points.length ? (
-          <PressureChart data={pressure.data} detail={detail} />
+          <PressureChart data={pressure.data} detail={detail} goals={goalShots} />
         ) : pressure.data ? (
           <p className="muted">Данных о давлении для этого матча нет.</p>
         ) : null}
@@ -220,29 +235,31 @@ export function MatchAnalysis({
         ) : (
           <>
             <div className="analysis-filters">
-              <label>
-                Команда
-                <select aria-label="Команда" value={team} onChange={(e) => setTeam(e.target.value)}>
-                  <option value="All">Обе команды</option>
-                  <option value={detail.home_team.id}>{detail.home_team.name}</option>
-                  <option value={detail.away_team.id}>{detail.away_team.name}</option>
-                </select>
-              </label>
-              <label>
-                Период
-                <select
-                  aria-label="Период"
+              <div className="analysis-filter-group">
+                <span className="analysis-filter-label">Команда</span>
+                <SegmentedControl
+                  ariaLabel="Команда"
+                  value={team}
+                  onChange={setTeam}
+                  items={[
+                    { id: 'All', label: 'Обе команды' },
+                    { id: detail.home_team.id, label: detail.home_team.name },
+                    { id: detail.away_team.id, label: detail.away_team.name },
+                  ]}
+                />
+              </div>
+              <div className="analysis-filter-group">
+                <span className="analysis-filter-label">Период</span>
+                <SegmentedControl
+                  ariaLabel="Период"
                   value={activePeriod}
-                  onChange={(e) => setPeriod(e.target.value as ShotPeriod | 'All')}
-                >
-                  <option value="All">Весь матч (без серии пенальти)</option>
-                  {availablePeriods.map((p) => (
-                    <option key={p} value={p}>
-                      {periodLabel(p)}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                  onChange={(id) => setPeriod(id as ShotPeriod | 'All')}
+                  items={[
+                    { id: 'All', label: 'Весь матч' },
+                    ...availablePeriods.map((p) => ({ id: p, label: periodLabel(p) })),
+                  ]}
+                />
+              </div>
             </div>
             <div className="analysis-totals">
               {[
@@ -272,9 +289,17 @@ export function MatchAnalysis({
             <div className="analysis-visuals">
               <div>
                 <h4>Карта ударов</h4>
-                <ShotMap shots={visible} homeId={detail.home_team.id} selected={selected} />
+                <ShotMap
+                  shots={visible}
+                  homeId={detail.home_team.id}
+                  homeName={detail.home_team.name}
+                  awayName={detail.away_team.name}
+                  selected={selected}
+                  onSelect={setSelected}
+                />
                 <p className="muted small">
-                  Обе команды атакуют вправо; круг — xG, квадрат — xG неизвестен, кольцо — гол.
+                  {detail.home_team.name} атакует вправо (→), {detail.away_team.name} — влево (←);
+                  круг — xG, квадрат — xG неизвестен, кольцо — гол.
                 </p>
                 {missingCoordinates > 0 && (
                   <p className="analysis-notice">
@@ -372,45 +397,72 @@ export function MatchAnalysis({
 function ShotMap({
   shots,
   homeId,
+  homeName,
+  awayName,
   selected,
+  onSelect,
 }: {
   shots: AnalysisShot[];
   homeId: string;
+  homeName: string;
+  awayName: string;
   selected: string | null;
+  onSelect: (id: string | null) => void;
 }) {
   return (
     <svg
       className="analysis-pitch"
-      viewBox="-3 -3 111 74"
+      viewBox="-4 -3 113 74"
       role="img"
-      aria-label="Карта ударов, обе команды атакуют вправо; подробности в списке ударов"
+      aria-label={`Карта ударов: ${homeName} атакует вправо, ${awayName} — влево; подробности в списке ударов`}
     >
       <g className="analysis-pitch-lines" fill="none">
         <rect width="105" height="68" />
         <path d="M52.5 0V68M0 13.84H16.5V54.16H0M105 13.84H88.5V54.16H105M0 24.84H5.5V43.16H0M105 24.84H99.5V43.16H105" />
         <circle cx="52.5" cy="34" r="9.15" />
-        <path d="M105 30.34h2v7.32h-2" />
+        <path d="M0 30.34h-2v7.32h2M105 30.34h2v7.32h-2" />
       </g>
       {shots
         .filter((s) => s.x !== null && s.y !== null)
         .map((s) => {
+          const isHome = s.teamId === homeId;
+          const plotX = isHome ? s.x! : 105 - s.x!;
+          const plotY = isHome ? s.y! : 68 - s.y!;
           const radius = s.xg === null ? 1.4 : 1.2 + Math.sqrt(s.xg) * 2.8;
+          const isSelected = selected === s.id;
+          const toggle = () => onSelect(isSelected ? null : s.id);
           return (
             <g
               key={s.id}
-              className={`analysis-shot ${s.teamId === homeId ? 'home' : 'away'} ${selected === s.id ? 'selected' : ''}`}
+              className={`analysis-shot ${isHome ? 'home' : 'away'} ${isSelected ? 'selected' : ''}`}
+              role="button"
+              tabIndex={0}
+              aria-pressed={isSelected}
+              aria-label={`Удар на карте: ${s.player}, ${shotMinute(s)}`}
+              onClick={toggle}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  toggle();
+                }
+              }}
             >
               <title>{`${shotMinute(s)} · ${s.player} · ${shotOutcome(s)} · xG ${decimal(s.xg)}`}</title>
               {s.xg === null ? (
-                <rect x={s.x! - radius} y={s.y! - radius} width={radius * 2} height={radius * 2} />
+                <rect
+                  x={plotX - radius}
+                  y={plotY - radius}
+                  width={radius * 2}
+                  height={radius * 2}
+                />
               ) : (
-                <circle cx={s.x!} cy={s.y!} r={radius} />
+                <circle cx={plotX} cy={plotY} r={radius} />
               )}
               {s.outcome.toLowerCase() === 'goal' && (
-                <circle className="analysis-goal-ring" cx={s.x!} cy={s.y!} r={radius + 1.2} />
+                <circle className="analysis-goal-ring" cx={plotX} cy={plotY} r={radius + 1.2} />
               )}
-              {selected === s.id && (
-                <circle className="analysis-selection-ring" cx={s.x!} cy={s.y!} r={radius + 3} />
+              {isSelected && (
+                <circle className="analysis-selection-ring" cx={plotX} cy={plotY} r={radius + 3} />
               )}
             </g>
           );
@@ -485,8 +537,34 @@ function formatPressureMinute(minute: number): string {
   return `${rounded}′`;
 }
 
-function PressureChart({ data, detail }: { data: PressureData; detail: MatchDetail }) {
-  const end = Math.max(90, ...data.points.map((p) => p.minute));
+function PressureChart({
+  data,
+  detail,
+  goals = [],
+}: {
+  data: PressureData;
+  detail: MatchDetail;
+  goals?: AnalysisShot[];
+}) {
+  const [tableOpen, setTableOpen] = useState(false);
+  const goalMarkers = useMemo(
+    () =>
+      goals
+        .filter((g) => typeof g.minute === 'number' && Number.isFinite(g.minute))
+        .map((g) => ({
+          id: g.id,
+          minute: g.minute! + (g.added && g.added > 0 ? Math.min(0.9, g.added * 0.1) : 0),
+          label: shotMinute(g),
+          player: g.player,
+          isHome: g.teamId === detail.home_team.id,
+        })),
+    [goals, detail.home_team.id],
+  );
+  const end = Math.max(
+    90,
+    ...data.points.map((p) => p.minute),
+    ...goalMarkers.map((g) => Math.ceil(g.minute)),
+  );
   const endRounded = Math.round(end);
   const ticks =
     endRounded >= 100
@@ -527,6 +605,7 @@ function PressureChart({ data, detail }: { data: PressureData; detail: MatchDeta
           <line
             key={p.minute}
             className={`analysis-pressure-bar ${p.value >= 0 ? 'home' : 'away'}`}
+            strokeLinecap="round"
             x1={xAt(p.minute)}
             x2={xAt(p.minute)}
             y1={midY}
@@ -535,6 +614,22 @@ function PressureChart({ data, detail }: { data: PressureData; detail: MatchDeta
             <title>{`${formatPressureMinute(p.minute)} · ${p.value}`}</title>
           </line>
         ))}
+        {goalMarkers.map((goal) => {
+          const gx = xAt(Math.min(goal.minute, end));
+          const gy = goal.isHome ? topY - 4 : bottomY + 4;
+          return (
+            <g key={goal.id} className="analysis-pressure-goal">
+              <line className="analysis-pressure-goal-line" x1={gx} x2={gx} y1={midY} y2={gy} />
+              <circle
+                className={`analysis-pressure-goal-dot ${goal.isHome ? 'home' : 'away'}`}
+                cx={gx}
+                cy={gy}
+                r={4.5}
+              />
+              <title>{`Гол · ${goal.label} · ${goal.player}`}</title>
+            </g>
+          );
+        })}
         {ticks.map((v, idx) => (
           <text
             key={v}
@@ -546,33 +641,39 @@ function PressureChart({ data, detail }: { data: PressureData; detail: MatchDeta
           </text>
         ))}
       </svg>
-      <details>
+      <details
+        onToggle={(e) => {
+          setTableOpen(e.currentTarget.open);
+        }}
+      >
         <summary>
           Давление в числах · {data.points.length} {pointsWord(data.points.length)}
         </summary>
-        <div className="ui-table-scroll analysis-table-scroll">
-          <table className="ui-table">
-            <caption>Исходные значения давления</caption>
-            <thead>
-              <tr>
-                <th scope="col" className="ui-table__num">
-                  Минута
-                </th>
-                <th scope="col" className="ui-table__num">
-                  Индекс давления
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {data.points.map((p) => (
-                <tr key={p.minute}>
-                  <td className="ui-table__num">{p.minute}′</td>
-                  <td className="ui-table__num">{p.value}</td>
+        {tableOpen && (
+          <div className="ui-table-scroll analysis-table-scroll">
+            <table className="ui-table">
+              <caption>Исходные значения давления</caption>
+              <thead>
+                <tr>
+                  <th scope="col" className="ui-table__num">
+                    Минута
+                  </th>
+                  <th scope="col" className="ui-table__num">
+                    Индекс давления
+                  </th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody>
+                {data.points.map((p) => (
+                  <tr key={p.minute}>
+                    <td className="ui-table__num">{p.minute}′</td>
+                    <td className="ui-table__num">{p.value}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </details>
     </>
   );

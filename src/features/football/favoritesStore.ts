@@ -26,6 +26,7 @@ export interface CatalogueTeam {
   name: string;
   leagueName?: string;
   leagueId?: string;
+  image_url?: string | null;
 }
 
 export interface FavoritesSnapshot {
@@ -258,8 +259,17 @@ export function seedFavoritesFromCatalogue(entries: CatalogueTeam[]): void {
   if (entries.length === 0) return;
   const previous = readCatalogue();
   const merged = new Map(previous.map((t) => [t.id, t]));
-  for (const t of entries)
-    merged.set(t.id, { id: t.id, name: t.name, leagueName: t.leagueName, leagueId: t.leagueId });
+  for (const t of entries) {
+    const existing = merged.get(t.id);
+    const imageUrl = t.image_url ?? existing?.image_url;
+    merged.set(t.id, {
+      id: t.id,
+      name: t.name,
+      leagueName: t.leagueName ?? existing?.leagueName,
+      leagueId: t.leagueId ?? existing?.leagueId,
+      ...(imageUrl ? { image_url: imageUrl } : {}),
+    });
+  }
   const nextCatalogue = [...merged.values()];
   if (JSON.stringify(previous) !== JSON.stringify(nextCatalogue)) {
     setJson(STORAGE_KEYS.catalogue, nextCatalogue);

@@ -1,10 +1,9 @@
-import { CalendarPlus, MoreHorizontal, RefreshCw, Star } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { CalendarPlus, RefreshCw, Star } from 'lucide-react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { SourceLine } from '../../components/SourceLine';
 import {
   Badge,
   Button,
-  Dialog,
   EmptyState,
   IconButton,
   MatchRow,
@@ -20,7 +19,7 @@ import { isMatchesFilter, MATCHES_FILTER_VIEW_KEY, type MatchesFilter } from '..
 import { classifyMatchStatus } from '../../lib/sportsIdentity';
 import { useViewState } from '../../lib/useViewState';
 import { viewState } from '../../lib/viewState';
-import { useResultHidden } from '../spoilers/spoilerStore';
+import { spoilerKey, useSpoilerSet } from '../spoilers/spoilerStore';
 import {
   buildCalendar,
   fixtureCalendarTime,
@@ -121,9 +120,9 @@ export function MatchesView({
   const scope = `football.matches.${data.selectedLeagueId}.${data.season ?? 'current'}`;
   const [round, setRound] = useViewState(`${scope}.round`, '');
   const [team, setTeam] = useViewState(`${scope}.team`, '');
-  const [menuOpen, setMenuOpen] = useState(false);
   const [calendarBusy, setCalendarBusy] = useState(false);
   const [calendarMessage, setCalendarMessage] = useState<string | null>(null);
+  const spoilers = useSpoilerSet();
 
   const isFavoriteMatch = useCallback(
     (match: MatchSummary) =>
@@ -263,11 +262,6 @@ export function MatchesView({
     }
   };
 
-  const closeMenu = () => {
-    setMenuOpen(false);
-    setCalendarMessage(null);
-  };
-
   return (
     <div className="matches-view">
       <div className="dashboard-head">
@@ -288,14 +282,20 @@ export function MatchesView({
           )}
           <Button
             variant="quiet"
-            icon={<MoreHorizontal size={16} aria-hidden="true" />}
-            aria-haspopup="dialog"
-            onClick={() => setMenuOpen(true)}
+            busy={calendarBusy}
+            icon={<CalendarPlus size={14} aria-hidden="true" />}
+            onClick={() => void exportCalendar()}
           >
-            Меню
+            Скачать .ics
           </Button>
         </div>
       </div>
+
+      {calendarMessage && (
+        <p className="matches-calendar-status" role="status">
+          {calendarMessage}
+        </p>
+      )}
 
       <Panel
         className={filter === 'live' ? 'matches-toolbar matches-toolbar--live' : 'matches-toolbar'}
@@ -396,20 +396,20 @@ export function MatchesView({
             <MatchList
               items={visibleMatches}
               getKey={(match) => match.id}
-              getTime={(match) => fixtureCalendarTime(match)}
+              getTime={fixtureCalendarTime}
               timezone={timezone}
               renderRow={(match) => (
                 <div className="match-list__fixture" data-match-id={match.id}>
                   <FixtureRow
                     match={match}
                     timezone={timezone}
+                    hidden={spoilers.has(spoilerKey('football', match.id))}
                     favorite={isFavoriteMatch(match)}
                     reserveBadge={hasAnyFavorite}
                     homeFavorite={isTeamFavorite(match.home_team.id)}
                     awayFavorite={isTeamFavorite(match.away_team.id)}
-                    onToggleHome={() => toggleTeam(match.home_team.id)}
-                    onToggleAway={() => toggleTeam(match.away_team.id)}
-                    onOpen={() => openMatchWithReviewDefault(match)}
+                    onToggleTeam={toggleTeam}
+                    onOpenMatch={openMatchWithReviewDefault}
                   />
                 </div>
               )}
@@ -423,54 +423,31 @@ export function MatchesView({
           />
         </>
       )}
-
-      <Dialog
-        open={menuOpen}
-        onClose={closeMenu}
-        title="Матчи"
-        footer={
-          <>
-            <Button onClick={closeMenu}>Закрыть</Button>
-            <Button
-              variant="primary"
-              busy={calendarBusy}
-              icon={<CalendarPlus size={15} aria-hidden="true" />}
-              onClick={() => void exportCalendar()}
-            >
-              Скачать .ics
-            </Button>
-          </>
-        }
-      >
-        <p>Будущие матчи избранных клубов или выбранной лиги.</p>
-        {calendarMessage && <p role="status">{calendarMessage}</p>}
-      </Dialog>
     </div>
   );
 }
 
-function FixtureRow({
+const FixtureRow = memo(function FixtureRow({
   match,
   timezone,
+  hidden,
   favorite,
   reserveBadge,
   homeFavorite,
   awayFavorite,
-  onToggleHome,
-  onToggleAway,
-  onOpen,
+  onToggleTeam,
+  onOpenMatch,
 }: {
   match: MatchSummary;
   timezone: string;
+  hidden: boolean;
   favorite: boolean;
   reserveBadge: boolean;
   homeFavorite: boolean;
   awayFavorite: boolean;
-  onToggleHome: () => void;
-  onToggleAway: () => void;
-  onOpen: () => void;
+  onToggleTeam: (teamId: string) => void;
+  onOpenMatch: (match: MatchSummary) => void;
 }) {
-  const hidden = useResultHidden('football', match.id);
   const state = classifyMatchStatus(match.status, match.status_text);
   const label = `${match.home_team.name} — ${match.away_team.name}`;
   return (
@@ -482,7 +459,7 @@ function FixtureRow({
           <IconButton
             small
             className={homeFavorite ? 'is-active' : undefined}
-            onClick={onToggleHome}
+            onClick={() => onToggleTeam(match.home_team.id)}
             aria-pressed={homeFavorite}
             title={`${homeFavorite ? 'Убрать из отслеживаемых' : 'Отслеживать'}: ${match.home_team.name}`}
             aria-label={`${homeFavorite ? 'Убрать из отслеживаемых' : 'Отслеживать'}: ${match.home_team.name}`}
@@ -497,7 +474,7 @@ function FixtureRow({
           <IconButton
             small
             className={awayFavorite ? 'is-active' : undefined}
-            onClick={onToggleAway}
+            onClick={() => onToggleTeam(match.away_team.id)}
             aria-pressed={awayFavorite}
             title={`${awayFavorite ? 'Убрать из отслеживаемых' : 'Отслеживать'}: ${match.away_team.name}`}
             aria-label={`${awayFavorite ? 'Убрать из отслеживаемых' : 'Отслеживать'}: ${match.away_team.name}`}
@@ -517,7 +494,7 @@ function FixtureRow({
           variant="quiet"
           small
           className="mt-open"
-          onClick={onOpen}
+          onClick={() => onOpenMatch(match)}
           aria-label={state === 'scheduled' ? `Открыть матч: ${label}` : `Разбор матча: ${label}`}
         >
           {state === 'scheduled' ? 'Открыть' : 'Разбор'}
@@ -525,4 +502,4 @@ function FixtureRow({
       }
     />
   );
-}
+});

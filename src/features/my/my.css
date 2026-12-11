@@ -113,9 +113,23 @@
   color: var(--color-text);
 }
 
+.my-card-media {
+  display: flex;
+  align-items: center;
+  gap: var(--space-12);
+  width: 100%;
+  min-width: 0;
+}
+
+.my-card-copy {
+  display: grid;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
 .my-tile strong,
 .my-row strong {
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 
 .my-f1-groups {
@@ -176,7 +190,7 @@
 }
 
 .my-scheme-main strong {
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 
 .my-notice {

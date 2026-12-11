@@ -23,7 +23,7 @@ import { teamColor } from './teamColors';
 import { useFavoriteDrivers, useFavoriteTeams } from './useFavorites';
 import { useSeason } from './SeasonContext';
 import { DriverName, RetryButton, SourceBar, State, TeamDot } from './shared';
-import { Badge, Button, IconButton, Panel, PanelHeader, Tooltip } from '../../kit';
+import { Badge, Button, Countdown, IconButton, Panel, PanelHeader, Tooltip } from '../../kit';
 import { useNow } from '../../lib/useNow';
 import { formatHumanDate } from '../../lib/humanDate';
 import { pluralRu } from '../../lib/plural';
@@ -32,6 +32,13 @@ import { EventCover } from '../../components/EventCover';
 import { countryLabel, grandPrixTitle, racePresentation } from './calendarModel';
 import { formatRaceGap, resultStatusLabel } from './analysisLabels';
 import { F1SeasonSpoilerGate, hiddenRoundsInSeason, parseRoundNumber } from './f1Spoilers';
+import {
+  classifyWeekendSessions,
+  nextUpcomingWeekendSession,
+  sessionStatusMeta,
+  weekendSchedule,
+  type WeekendSessionStatus,
+} from './weekendSchedule';
 import { SpoilerGate } from '../spoilers/SpoilerGate';
 import { SpoilerToggle } from '../spoilers/SpoilerToggle';
 import { f1SpoilerId, useResultHidden, useSpoilerSet } from '../spoilers/spoilerStore';
@@ -113,52 +120,77 @@ function parseRank(value: string | null | undefined): number {
 
 function SessionRow({
   label,
-  d,
+  date,
+  time,
+  status,
   timezone,
 }: {
   label: string;
-  d?: { date?: string; time?: string };
+  date: string | null;
+  time: string | null;
+  status: WeekendSessionStatus;
   timezone: string;
 }) {
+  const statusMeta = sessionStatusMeta(status);
   return (
-    <div className="f1-session-row">
+    <div className={`f1-session-row f1-session-row--${status}`}>
       <span className="f1-session-label">{label}</span>
-      <span className="f1-num">
-        {d?.date ? formatRaceDateTime(d.date, d.time, timezone) : DASH}
+      <span className="f1-session-time">
+        {statusMeta ? <Badge variant={statusMeta.variant}>{statusMeta.label}</Badge> : null}
+        <span className="f1-num">
+          {date ? formatRaceDateTime(date, time ?? undefined, timezone) : DASH}
+        </span>
       </span>
     </div>
   );
 }
 
-function WeekendBody({ race, timezone }: { race: JolpicaRace; timezone: string }) {
-  const sessions: Array<{ label: string; d?: { date?: string; time?: string } }> = [];
-  if (race.FirstPractice) sessions.push({ label: 'Практика 1', d: race.FirstPractice });
-  if (race.SprintQualifying || race.SprintShootout)
-    sessions.push({
-      label: 'Спринт-квалификация',
-      d: race.SprintQualifying ?? race.SprintShootout,
-    });
-  if (race.SecondPractice) sessions.push({ label: 'Практика 2', d: race.SecondPractice });
-  if (race.Sprint) sessions.push({ label: 'Спринт', d: race.Sprint });
-  if (race.ThirdPractice) sessions.push({ label: 'Практика 3', d: race.ThirdPractice });
-  if (race.Qualifying) sessions.push({ label: 'Квалификация', d: race.Qualifying });
-  sessions.push({ label: 'Гонка', d: { date: race.date, time: race.time } });
+function WeekendBody({
+  race,
+  timezone,
+  now,
+}: {
+  race: JolpicaRace;
+  timezone: string;
+  now: number;
+}) {
+  const sessions = useMemo(() => classifyWeekendSessions(weekendSchedule(race), now), [race, now]);
+  const nextSession = useMemo(() => nextUpcomingWeekendSession(sessions, now), [sessions, now]);
 
   const circuit = race.Circuit;
   const loc = circuit.Location;
   return (
     <div className="f1-weekend">
-      <div>
-        <strong className="ui-section-title">{racePresentation(race).title}</strong>
-        <div className="f1-muted">
-          {circuit.circuitName}
-          {loc?.locality ? ` · ${loc.locality}` : ''}
-          {loc?.country ? `, ${countryLabel(loc.country)}` : ''}
+      <div className="f1-weekend-head">
+        <div>
+          <strong className="ui-section-title">{racePresentation(race).title}</strong>
+          <div className="f1-muted">
+            {circuit.circuitName}
+            {loc?.locality ? ` · ${loc.locality}` : ''}
+            {loc?.country ? `, ${countryLabel(loc.country)}` : ''}
+          </div>
         </div>
+        {nextSession?.start ? (
+          <span className="f1-session-countdown">
+            <span className="f1-session-countdown__label">{nextSession.label}:</span>
+            <Countdown
+              target={nextSession.start.toISOString()}
+              endedLabel="В эфире"
+              now={() => now}
+            />
+          </span>
+        ) : null}
       </div>
       <div>
         {sessions.map((session) => (
-          <SessionRow key={session.label} label={session.label} d={session.d} timezone={timezone} />
+          <SessionRow
+            key={session.id}
+            label={session.label}
+            date={session.date}
+            time={session.time}
+            status={session.status}
+            timezone={timezone}
+          />
         ))}
       </div>
     </div>
@@ -742,7 +774,7 @@ export function Overview({
           {schedule.data && races.length > 0 && !next ? (
             <State kind="empty" title={`Сезон ${year} завершён`} message="Все гонки уже прошли." />
           ) : null}
-          {next ? <WeekendBody race={next} timezone={timezone} /> : null}
+          {next ? <WeekendBody race={next} timezone={timezone} now={now} /> : null}
         </Panel>
 
         <Panel className="f1-overview-panel" aria-label="Последняя гонка">

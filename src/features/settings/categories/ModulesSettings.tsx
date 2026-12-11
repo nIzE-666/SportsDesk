@@ -1,4 +1,5 @@
-import { Disclosure, Panel, Switch } from '../../../kit';
+import { LayoutGrid, Sparkles } from 'lucide-react';
+import { Disclosure, Panel, PanelHeader, Switch } from '../../../kit';
 import {
   CORE_MODULES,
   LEAGUE_MODULES,
@@ -11,20 +12,30 @@ import { AtmosphereSettings } from '../../atmosphere/AtmosphereSettings';
 export function ModulesSettings() {
   const modules = useModules();
   return (
-    <Panel aria-label="Модули">
-      <p className="settings-note settings-category-hint">Данные при выключении сохраняются.</p>
-      <div className="module-switches">
-        {CORE_MODULES.map((module) => (
-          <ModuleSwitch
-            key={module.id}
-            id={module.id}
-            label={module.label}
-            description={module.description}
-            checked={modules[module.id]}
-          />
-        ))}
-      </div>
-      <div className="module-group" role="group" aria-label="Лиги">
+    <div className="settings-group" aria-label="Модули">
+      <Panel className="settings-section">
+        <PanelHeader
+          title={
+            <>
+              <LayoutGrid size={16} aria-hidden="true" /> Разделы и инструменты
+            </>
+          }
+        />
+        <p className="settings-note settings-category-hint">Данные при выключении сохраняются.</p>
+        <div className="module-switches">
+          {CORE_MODULES.map((module) => (
+            <ModuleSwitch
+              key={module.id}
+              id={module.id}
+              label={module.label}
+              description={module.description}
+              checked={modules[module.id]}
+            />
+          ))}
+        </div>
+      </Panel>
+
+      <Panel className="settings-section" role="group" aria-label="Лиги">
         <h3 className="module-group-title">Лиги</h3>
         <div className="module-switches">
           {LEAGUE_MODULES.map((module) => (
@@ -36,13 +47,23 @@ export function ModulesSettings() {
             />
           ))}
         </div>
-      </div>
+      </Panel>
+
       {modules.atmosphere && (
-        <Disclosure label="Эффекты и звуки" className="module-options">
-          <AtmosphereSettings />
-        </Disclosure>
+        <Panel className="settings-section">
+          <PanelHeader
+            title={
+              <>
+                <Sparkles size={16} aria-hidden="true" /> Атмосфера эфира
+              </>
+            }
+          />
+          <Disclosure label="Эффекты и звуки">
+            <AtmosphereSettings />
+          </Disclosure>
+        </Panel>
       )}
-    </Panel>
+    </div>
   );
 }
 

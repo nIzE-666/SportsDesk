@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from 'react';
+import { useEffect, useMemo, type CSSProperties } from 'react';
 import {
   CalendarClock,
   Check,
@@ -17,8 +17,10 @@ import { WatchEventButton } from '../../lib/watchIntent';
 import { useViewState } from '../../lib/useViewState';
 import { EmptyBlock, ErrorBlock, LoadingBlock } from '../../components/StateViews';
 import { SourceLine } from '../../components/SourceLine';
-import { Badge, Button, SegmentedControl, StatTile } from '../../kit';
+import { Badge, Button, SegmentedControl, StatTile, Switch } from '../../kit';
 import TeamBadge from '../../components/TeamBadge';
+import { SpoilerToggle } from '../spoilers/SpoilerToggle';
+import { f1SpoilerId } from '../spoilers/spoilerStore';
 import { FavoritesProvider, useFavorites } from '../football/FavoritesProvider';
 import { useUserTimezone } from '../football/storage';
 import { isCompetitionVisible, useModules } from '../../lib/modules';
@@ -202,7 +204,7 @@ function PlannerBody({ onOpenMatch, onOpenWeekend }: Props) {
           <div className="planner-period">
             <SegmentedControl
               ariaLabel="Период плана"
-              value={range}
+              value={range === 'week' ? 'week' : day === today ? 'day' : 'custom'}
               onChange={(value) => {
                 if (value === 'day') setDay(today);
                 setRange(value as 'week' | 'day');
@@ -212,6 +214,9 @@ function PlannerBody({ onOpenMatch, onOpenWeekend }: Props) {
                 { id: 'day', label: 'Сегодня' },
               ]}
             />
+            {range === 'day' && day !== today && (
+              <Badge className="planner-custom-date-chip">{dayLabel(day, tz, now)}</Badge>
+            )}
             <label>
               <span>Выбрать день</span>
               <input
@@ -229,14 +234,12 @@ function PlannerBody({ onOpenMatch, onOpenWeekend }: Props) {
           </div>
         )}
         {!noEvents && (planFilterUseful(inRange, priorities) || onlyPlan) && (
-          <label className="planner-filter">
-            <input
-              type="checkbox"
-              checked={onlyPlan}
-              onChange={(e) => setOnlyPlan(e.target.checked)}
-            />{' '}
-            Только мой план
-          </label>
+          <Switch
+            className="planner-filter"
+            label="Только мой план"
+            checked={onlyPlan}
+            onChange={setOnlyPlan}
+          />
         )}
         <Button
           small
@@ -386,17 +389,80 @@ function PlannerBody({ onOpenMatch, onOpenWeekend }: Props) {
                         : 'Матч отслеживаемого клуба'}
                       {event.liveExtended ? ' · матч продолжается, окончание уточняется' : ''}
                     </p>
-                    {!!overlaps.length && (
-                      <div className="planner-overlaps">
-                        <TriangleAlert size={13} />
-                        <span>
-                          Пересекается: {overlaps.slice(0, 2).map(title).join('; ')}
-                          {overlaps.length > 2 ? ` и ещё ${overlaps.length - 2}` : ''}
-                        </span>
-                      </div>
-                    )}
+                    {!!overlaps.length &&
+                      (() => {
+                        const eventDuration = Math.max(1, event.end - event.start);
+                        const overlapStart = Math.max(
+                          event.start,
+                          Math.min(...overlaps.map((other) => Math.max(event.start, other.start))),
+                        );
+                        const overlapEnd = Math.min(
+                          event.end,
+                          Math.max(...overlaps.map((other) => Math.min(event.end, other.end))),
+                        );
+                        const startPct = Math.max(
+                          0,
+                          Math.min(
+                            100,
+                            Math.round(((overlapStart - event.start) / eventDuration) * 100),
+                          ),
+                        );
+                        const widthPct = Math.max(
+                          10,
+                          Math.min(
+                            100 - startPct,
+                            Math.round(((overlapEnd - overlapStart) / eventDuration) * 100),
+                          ),
+                        );
+                        const overlapMins = Math.max(
+                          1,
+                          Math.round((overlapEnd - overlapStart) / 60_000),
+                        );
+                        return (
+                          <div className="planner-overlaps">
+                            <div className="planner-overlaps-head">
+                              <TriangleAlert size={13} />
+                              <span>
+                                Пересекается: {overlaps.slice(0, 2).map(title).join('; ')}
+                                {overlaps.length > 2 ? ` и ещё ${overlaps.length - 2}` : ''}
+                              </span>
+                            </div>
+                            <div
+                              className="planner-overlap-track"
+                              title={`Пересечение ${time(overlapStart, tz)}–${time(overlapEnd, tz)} (≈ ${overlapMins} мин)`}
+                              style={
+                                {
+                                  '--overlap-start': `${startPct}%`,
+                                  '--overlap-width': `${widthPct}%`,
+                                } as CSSProperties
+                              }
+                            >
+                              <span className="planner-overlap-fill" />
+                            </div>
+                            <span className="planner-overlap-meta">
+                              Окно наложения: {time(overlapStart, tz)}–{time(overlapEnd, tz)} (≈{' '}
+                              {overlapMins} мин)
+                            </span>
+                          </div>
+                        );
+                      })()}
                   </div>
                   <div className="planner-event-actions">
+                    {!!overlaps.length && (
+                      <SpoilerToggle
+                        kind={event.kind}
+                        id={
+                          event.kind === 'football'
+                            ? event.match.id
+                            : f1SpoilerId(event.race.season, event.race.round)
+                        }
+                        label={title(event)}
+                        eventTime={new Date(event.start).toISOString()}
+                        scheduled={event.state === 'upcoming'}
+                        idleLabel="Скрыть спойлеры"
+                        compact
+                      />
+                    )}
                     <Button
                       small
                       variant="quiet"

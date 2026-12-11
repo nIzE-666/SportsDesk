@@ -1,4 +1,5 @@
-import { api, type ApiReply } from '../../lib/bridge';
+import * as bridge from '../../lib/bridge';
+import type { ApiReply } from '../../lib/bridge';
 import type { OpenF1Session } from './types';
 
 // Fields and units: https://openf1.org/docs/#laps, #pit and #stints.
@@ -152,8 +153,14 @@ async function readEndpoint(path: string, refresh: boolean): Promise<ApiReply> {
     return cached.reply;
   }
   const request = (async () => {
-    await requestSlot();
-    const reply = refresh ? await api('openf1', path, { force: true }) : await api('openf1', path);
+    const tauriNative =
+      typeof bridge.isTauriRuntime === 'function' && bridge.isTauriRuntime() === true;
+    if (!tauriNative) {
+      await requestSlot();
+    }
+    const reply = refresh
+      ? await bridge.api('openf1', path, { force: true })
+      : await bridge.api('openf1', path);
     if (!Array.isArray(reply.payload))
       throw new Error('Источник вернул некорректный список данных.');
     responseCache.delete(path);

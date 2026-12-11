@@ -1,4 +1,4 @@
-import { useId, type ReactNode } from 'react';
+import { useId, useMemo, useRef, type ReactNode } from 'react';
 import { formatHumanDate } from '../../lib/humanDate';
 import { tryGetDateTimeFormatter } from '../../lib/intlCache';
 import { cx } from '../../kit/classes';
@@ -54,22 +54,31 @@ function monthFormatter(timezone: string): Intl.DateTimeFormat | null {
   });
 }
 
-/** Local calendar day of a value: the date itself or the day of a timestamp in the timezone. */
-export function matchDayKey(value: string | null | undefined, timezone: string): string | null {
+function formatDayFromFormatter(
+  value: string | null | undefined,
+  formatter: Intl.DateTimeFormat | null,
+): string | null {
   if (!value) return null;
   if (/^\d{4}-\d{2}-\d{2}$/u.test(value)) return value;
+  if (!formatter) return null;
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return null;
-  const formatter = dayFormatter(timezone);
-  if (!formatter) return null;
   const parts = formatter.formatToParts(date);
-  const get = (type: Intl.DateTimeFormatPartTypes) =>
-    parts.find((part) => part.type === type)?.value;
-  const year = get('year');
-  const month = get('month');
-  const day = get('day');
+  let year: string | undefined;
+  let month: string | undefined;
+  let day: string | undefined;
+  for (const part of parts) {
+    if (part.type === 'year') year = part.value;
+    else if (part.type === 'month') month = part.value;
+    else if (part.type === 'day') day = part.value;
+  }
   if (!year || !month || !day) return null;
   return `${year}-${month}-${day}`;
+}
+
+/** Local calendar day of a value: the date itself or the day of a timestamp in the timezone. */
+export function matchDayKey(value: string | null | undefined, timezone: string): string | null {
+  return formatDayFromFormatter(value, dayFormatter(timezone));
 }
 
 function capitalize(value: string): string {
@@ -151,6 +160,24 @@ function orderGroups<T>(
   return ordered;
 }
 
+function sortGroupItems<T>(
+  ordered: MatchDayGroup<T>[],
+  getTime: (item: T) => string | null | undefined,
+): MatchDayGroup<T>[] {
+  for (const group of ordered) {
+    if (group.items.length > 1) {
+      const decorated = group.items.map((item, idx) => ({
+        item,
+        ts: sortValue(getTime(item)),
+        idx,
+      }));
+      decorated.sort((first, second) => first.ts - second.ts || first.idx - second.idx);
+      group.items = decorated.map((entry) => entry.item);
+    }
+  }
+  return ordered;
+}
+
 export function groupMatchesByDay<T>(
   items: readonly T[],
   getTime: (item: T) => string | null | undefined,
@@ -158,11 +185,12 @@ export function groupMatchesByDay<T>(
   now: number,
   dayOrder: 'nearest' | 'ascending' = 'nearest',
 ): MatchDayGroup<T>[] {
-  const today = matchDayKey(new Date(now).toISOString(), timezone);
+  const formatter = dayFormatter(timezone);
+  const today = formatDayFromFormatter(new Date(now).toISOString(), formatter);
   const todayNumber = today ? dayNumber(today) : null;
   const groups = new Map<string | null, MatchDayGroup<T>>();
   for (const item of items) {
-    const day = matchDayKey(getTime(item), timezone);
+    const day = formatDayFromFormatter(getTime(item), formatter);
     let group = groups.get(day);
     if (!group) {
       group = { key: day, label: matchDayLabel(day, timezone, now), items: [] };
@@ -171,11 +199,7 @@ export function groupMatchesByDay<T>(
     group.items.push(item);
   }
   const ordered = orderGroups(groups, dayNumber, todayNumber, dayOrder);
-  for (const group of ordered)
-    group.items = [...group.items].sort(
-      (first, second) => sortValue(getTime(first)) - sortValue(getTime(second)),
-    );
-  return ordered;
+  return sortGroupItems(ordered, getTime);
 }
 
 /** Month groups for a club season; the same ordering rules as the day list. */
@@ -186,11 +210,14 @@ export function groupMatchesByMonth<T>(
   now: number,
   dayOrder: 'nearest' | 'ascending' = 'nearest',
 ): MatchDayGroup<T>[] {
-  const today = matchMonthKey(new Date(now).toISOString(), timezone);
+  const formatter = dayFormatter(timezone);
+  const todayDay = formatDayFromFormatter(new Date(now).toISOString(), formatter);
+  const today = todayDay ? todayDay.slice(0, 7) : null;
   const todayNumber = today ? monthNumber(today) : null;
   const groups = new Map<string | null, MatchDayGroup<T>>();
   for (const item of items) {
-    const month = matchMonthKey(getTime(item), timezone);
+    const day = formatDayFromFormatter(getTime(item), formatter);
+    const month = day ? day.slice(0, 7) : null;
     let group = groups.get(month);
     if (!group) {
       group = { key: month, label: matchMonthLabel(month, timezone), items: [] };
@@ -199,11 +226,7 @@ export function groupMatchesByMonth<T>(
     group.items.push(item);
   }
   const ordered = orderGroups(groups, monthNumber, todayNumber, dayOrder);
-  for (const group of ordered)
-    group.items = [...group.items].sort(
-      (first, second) => sortValue(getTime(first)) - sortValue(getTime(second)),
-    );
-  return ordered;
+  return sortGroupItems(ordered, getTime);
 }
 
 function limitGroups<T>(groups: MatchDayGroup<T>[], limit: number | undefined): MatchDayGroup<T>[] {
@@ -223,18 +246,38 @@ export function MatchList<T>({
   getTime,
   renderRow,
   timezone,
-  now = Date.now(),
+  now,
   dayOrder = 'nearest',
   grouping = 'day',
   limit,
   className,
 }: MatchListProps<T>) {
   const baseId = useId().replace(/[^a-zA-Z0-9_-]/g, '');
-  const groups = limitGroups(
-    grouping === 'month'
-      ? groupMatchesByMonth(items, getTime, timezone, now, dayOrder)
-      : groupMatchesByDay(items, getTime, timezone, now, dayOrder),
-    limit,
+  const getTimeRef = useRef(getTime);
+  getTimeRef.current = getTime;
+
+  const rawNow = now ?? Date.now();
+  const dayBucket =
+    matchDayKey(new Date(rawNow).toISOString(), timezone) ?? String(Math.floor(rawNow / DAY_MS));
+  const nowBucketKey = `${timezone}|${dayBucket}`;
+  const quantizedNowRef = useRef<{ key: string; value: number }>({
+    key: nowBucketKey,
+    value: rawNow,
+  });
+  if (quantizedNowRef.current.key !== nowBucketKey) {
+    quantizedNowRef.current = { key: nowBucketKey, value: rawNow };
+  }
+  const quantizedNow = quantizedNowRef.current.value;
+
+  const groups = useMemo(
+    () =>
+      limitGroups(
+        grouping === 'month'
+          ? groupMatchesByMonth(items, getTimeRef.current, timezone, quantizedNow, dayOrder)
+          : groupMatchesByDay(items, getTimeRef.current, timezone, quantizedNow, dayOrder),
+        limit,
+      ),
+    [items, timezone, quantizedNow, dayOrder, grouping, limit],
   );
   return (
     <div className={cx('match-list', className)}>

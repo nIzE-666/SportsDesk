@@ -15,10 +15,16 @@ export function ComparisonChart({
   series,
   a,
   b,
+  colorA = 'var(--color-chart-7)',
+  colorB = 'var(--color-chart-1)',
+  sameTeam = false,
 }: {
   series: WeekendPoint[];
   a: string;
   b: string;
+  colorA?: string;
+  colorB?: string;
+  sameTeam?: boolean;
 }) {
   return (
     <Panel aria-label="Каждый этап сезона">
@@ -31,7 +37,7 @@ export function ComparisonChart({
         }
       />
       <div className="season-chart">
-        <ResponsiveContainer width="100%" height={260}>
+        <ResponsiveContainer width="100%" height={240}>
           <LineChart data={series} margin={{ top: 15, right: 20, bottom: 10, left: -20 }}>
             <CartesianGrid stroke="var(--color-border)" vertical={false} />
             <XAxis
@@ -58,21 +64,24 @@ export function ComparisonChart({
                 fontSize: 'var(--text-12)',
               }}
             />
-            <Legend wrapperStyle={{ fontSize: 'var(--text-12)', paddingTop: 15 }} />
+            <Legend wrapperStyle={{ fontSize: 'var(--text-12)', paddingTop: 12 }} />
             <Line
               name={a}
               dataKey="aPosition"
-              stroke="var(--color-chart-7)"
+              stroke={colorA}
               strokeWidth={2.5}
               connectNulls={false}
+              isAnimationActive={false}
               dot={{ r: 3 }}
             />
             <Line
               name={b}
               dataKey="bPosition"
-              stroke="var(--color-chart-1)"
+              stroke={colorB}
               strokeWidth={2.5}
+              strokeDasharray={sameTeam ? '6 4' : undefined}
               connectNulls={false}
+              isAnimationActive={false}
               dot={{ r: 3 }}
             />
           </LineChart>

@@ -38,21 +38,18 @@
 }
 .analysis-filters {
   margin: var(--space-16) 0;
+  gap: var(--space-12) var(--space-16);
 }
-.analysis-filters label {
-  display: grid;
-  gap: var(--space-4);
-  flex: 1;
-  min-width: 180px;
+.analysis-filter-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-8);
 }
-.analysis-filters select {
-  width: 100%;
-  padding: var(--space-8) var(--space-12);
-  font: inherit;
-  color: var(--color-text);
-  background: var(--color-surface-2);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
+.analysis-filter-label {
+  color: var(--color-text-secondary);
+  font-size: var(--text-12);
+  font-weight: var(--weight-medium);
 }
 .analysis-total {
   display: grid;
@@ -96,6 +93,10 @@
   fill: var(--analysis-home);
   stroke: var(--color-surface-1);
   stroke-width: 0.4;
+  cursor: pointer;
+}
+.analysis-shot:focus-visible {
+  outline: none;
 }
 .analysis-shot.away {
   fill: var(--analysis-away);
@@ -114,6 +115,19 @@
   stroke: var(--color-text);
   stroke-width: 0.6;
   stroke-dasharray: 1.5 1;
+}
+.analysis-pressure-goal-line {
+  stroke: color-mix(in srgb, var(--color-text) 35%, transparent);
+  stroke-width: 1.2;
+  stroke-dasharray: 3 3;
+}
+.analysis-pressure-goal-dot {
+  fill: var(--analysis-home);
+  stroke: var(--color-surface-1);
+  stroke-width: 1.5;
+}
+.analysis-pressure-goal-dot.away {
+  fill: var(--analysis-away);
 }
 .analysis-table-scroll .ui-table tr.selected {
   outline: 2px solid var(--color-accent);
@@ -147,6 +161,7 @@
 .analysis-pressure-bar {
   stroke: var(--analysis-home);
   stroke-width: 3;
+  stroke-linecap: round;
 }
 .analysis-pressure-bar.away {
   stroke: var(--analysis-away);

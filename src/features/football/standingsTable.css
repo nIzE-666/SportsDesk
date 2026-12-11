@@ -1,12 +1,27 @@
 /* The one standings table: league, Champions League phase and cup groups. */
+.standings-panel.ui-panel {
+  overflow: visible;
+}
 .standings-table-scroll {
-  max-height: min(68vh, 680px);
+  overflow: visible;
   scroll-padding-top: var(--control-md);
-  overscroll-behavior: contain;
+}
+@media (max-width: 760px) {
+  .standings-table-scroll {
+    overflow-x: auto;
+  }
 }
 .standings-view .ui-panel > .ui-table-scroll {
   border: 0;
   border-radius: 0;
+}
+.standings-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: var(--layer-sticky);
+  background: color-mix(in srgb, var(--color-surface-1) 82%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
 }
 .standings-table td {
   white-space: nowrap;
@@ -52,13 +67,21 @@
   background: var(--color-accent-soft);
   color: var(--color-accent);
 }
+.standings-table__position--qualification {
+  background: color-mix(in srgb, var(--color-chart-2) 16%, var(--color-surface-2));
+  color: var(--color-chart-2);
+}
+.standings-table__position--conference {
+  background: color-mix(in srgb, var(--color-win) 16%, var(--color-surface-2));
+  color: var(--color-win);
+}
 .standings-table__position--playoff {
   background: var(--color-surface-2);
   color: var(--color-text-secondary);
 }
-.standings-table__position--qualification {
-  background: color-mix(in srgb, var(--color-win) 14%, var(--color-surface-2));
-  color: var(--color-win);
+.standings-table__position--relegation-playoff {
+  background: color-mix(in srgb, var(--color-warning) 16%, var(--color-surface-2));
+  color: var(--color-warning);
 }
 .standings-table__position--relegation {
   background: color-mix(in srgb, var(--color-loss) 14%, var(--color-surface-2));
@@ -68,16 +91,96 @@
   box-shadow: inset var(--space-4) 0 var(--color-accent);
 }
 .standings-table__row--qualification td:first-child {
+  box-shadow: inset var(--space-4) 0 var(--color-chart-2);
+}
+.standings-table__row--conference td:first-child {
   box-shadow: inset var(--space-4) 0 var(--color-win);
 }
 .standings-table__row--playoff td:first-child {
   box-shadow: inset var(--space-4) 0 var(--color-text-secondary);
 }
+.standings-table__row--relegation-playoff td:first-child {
+  box-shadow: inset var(--space-4) 0 var(--color-warning);
+}
 .standings-table__row--relegation td:first-child {
   box-shadow: inset var(--space-4) 0 var(--color-loss);
 }
-.standings-table td:last-child strong {
+.standings-table__points strong {
   color: var(--color-text);
+}
+.standings-table__form-col {
+  text-align: center;
+}
+.standings-form {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+}
+.standings-form__pill {
+  display: inline-grid;
+  place-items: center;
+  width: calc(var(--space-24) - var(--space-4));
+  height: calc(var(--space-24) - var(--space-4));
+  border-radius: var(--radius-round);
+  font-size: var(--text-12);
+  font-weight: var(--weight-bold);
+  line-height: 1;
+}
+.standings-form__pill--w {
+  background: color-mix(in srgb, var(--color-win) 18%, var(--color-surface-2));
+  color: var(--color-win);
+}
+.standings-form__pill--d {
+  background: var(--color-surface-3);
+  color: var(--color-text-secondary);
+}
+.standings-form__pill--l {
+  background: color-mix(in srgb, var(--color-loss) 18%, var(--color-surface-2));
+  color: var(--color-loss);
+}
+.standings-form__pill--hidden {
+  border: 1px solid var(--color-border-strong);
+  background: var(--color-surface-2);
+  color: var(--color-text-secondary);
+}
+.standings-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-8) var(--space-16);
+  padding: var(--space-12) var(--space-16) var(--space-4);
+  border-top: 1px solid var(--color-border);
+  color: var(--color-text-secondary);
+  font-size: var(--text-12);
+}
+.standings-legend__item {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-8);
+}
+.standings-legend__dot {
+  width: var(--space-8);
+  height: var(--space-8);
+  border-radius: var(--radius-round);
+  flex-shrink: 0;
+}
+.standings-legend__dot--direct {
+  background: var(--color-accent);
+}
+.standings-legend__dot--qualification {
+  background: var(--color-chart-2);
+}
+.standings-legend__dot--conference {
+  background: var(--color-win);
+}
+.standings-legend__dot--playoff {
+  background: var(--color-text-secondary);
+}
+.standings-legend__dot--relegation-playoff {
+  background: var(--color-warning);
+}
+.standings-legend__dot--relegation {
+  background: var(--color-loss);
 }
 .standings-table__pos-wrap {
   display: inline-flex;

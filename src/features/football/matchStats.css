@@ -67,7 +67,7 @@
   font-size: var(--text-14);
   line-height: var(--line-body);
   font-weight: var(--weight-semibold);
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 .stats-home-team {
   color: var(--stat-home-color);
@@ -112,9 +112,12 @@
   border-radius: var(--radius-md) var(--radius-md) 0 0;
 }
 .match-stat-row {
-  min-height: 51px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+  min-height: 56px;
   border-bottom: 1px solid var(--color-border);
-  padding: var(--space-8) 0;
+  padding: var(--space-12) var(--space-8);
 }
 .match-stat-row:hover {
   background: color-mix(in srgb, var(--color-accent) 3%, transparent);
@@ -127,17 +130,66 @@
   text-align: center;
   font-family: var(--font-family);
   font-size: var(--text-16);
-  font-weight: var(--weight-semibold);
+  font-weight: var(--weight-medium);
   line-height: var(--line-body);
   font-variant-numeric: tabular-nums lining-nums;
   font-feature-settings: 'tnum';
   white-space: nowrap;
+  padding: 2px var(--space-8);
+  border-radius: var(--radius-round);
 }
 .match-stat-row .stat-home {
-  color: var(--stat-home-color);
+  color: color-mix(in srgb, var(--stat-home-color) 75%, var(--color-text-secondary));
 }
 .match-stat-row .stat-away {
+  color: color-mix(in srgb, var(--stat-away-color) 75%, var(--color-text-secondary));
+}
+.match-stat-row .stat-home.is-leading {
+  color: var(--stat-home-color);
+  font-weight: var(--weight-bold);
+  background: color-mix(in srgb, var(--stat-home-color) 12%, transparent);
+}
+.match-stat-row .stat-away.is-leading {
   color: var(--stat-away-color);
+  font-weight: var(--weight-bold);
+  background: color-mix(in srgb, var(--stat-away-color) 12%, transparent);
+}
+.match-stat-bars {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--space-8);
+  align-items: center;
+}
+.match-stat-track {
+  display: flex;
+  height: 7px;
+  border-radius: var(--radius-round);
+  background: var(--color-surface-3);
+  overflow: hidden;
+}
+.match-stat-track--home {
+  justify-content: flex-end;
+}
+.match-stat-track--away {
+  justify-content: flex-start;
+}
+.match-stat-fill {
+  display: block;
+  width: var(--stat-bar-pct, 50%);
+  height: 100%;
+  border-radius: var(--radius-round);
+}
+.match-stat-fill--home {
+  background: color-mix(in srgb, var(--stat-home-color) 38%, var(--color-surface-3));
+}
+.match-stat-fill--home.is-leading {
+  background: var(--stat-home-color);
+}
+.match-stat-fill--away {
+  background: color-mix(in srgb, var(--stat-away-color) 38%, var(--color-surface-3));
+}
+.match-stat-fill--away.is-leading {
+  background: var(--stat-away-color);
 }
 .match-stat-row .stat-label {
   justify-self: stretch;

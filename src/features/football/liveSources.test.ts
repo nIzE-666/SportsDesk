@@ -168,8 +168,16 @@ describe('LiveScore fixtures', () => {
       source: 'livescore',
       leagueId: 'l_4WFCIZ',
       competition: 'Premier League',
-      home: { name: 'Brighton', clubKey: 'brighton' },
-      away: { name: 'Brentford', clubKey: 'brentford' },
+      home: {
+        name: 'Brighton',
+        clubKey: 'brighton',
+        imageUrl: 'https://lsm-static-prod.livescore.com/medium/enet/10204.png',
+      },
+      away: {
+        name: 'Brentford',
+        clubKey: 'brentford',
+        imageUrl: 'https://lsm-static-prod.livescore.com/medium/enet/9937.png',
+      },
       kickoffUtc: '2026-11-08T14:00:00.000Z',
       state: 'finished',
       minute: null,

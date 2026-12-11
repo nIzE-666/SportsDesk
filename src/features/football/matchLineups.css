@@ -70,8 +70,8 @@
 .lineup-pitch {
   position: relative;
   width: 100%;
-  min-width: 960px;
-  min-height: 620px;
+  min-width: 660px;
+  min-height: 420px;
   aspect-ratio: 1.55;
   border: 1px solid color-mix(in srgb, var(--color-chart-3) 55%, var(--color-border));
   isolation: isolate;
@@ -286,7 +286,7 @@
   display: inline-block;
   width: 9px;
   height: 13px;
-  border-radius: 0;
+  border-radius: var(--radius-sm);
   box-shadow: var(--shadow-1);
   flex-shrink: 0;
 }
@@ -477,7 +477,7 @@
   gap: var(--space-4);
   font-size: var(--text-12);
   line-height: 1.4;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 .rated-lineup-name small {
   color: var(--color-text-secondary);

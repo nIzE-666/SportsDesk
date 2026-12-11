@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react';
+import { BookOpen, Download, Plus, Upload } from 'lucide-react';
 import { useViewState } from '../../lib/useViewState';
 import { formatHumanDate } from '../../lib/humanDate';
 import { getUserTimezone, useUserTimezone } from '../football/storage';
@@ -8,7 +9,7 @@ import { settle, usePredictions } from '../games/predictions';
 import { DiaryEntryForm } from './DiaryEntryForm';
 import { diarySpoiler } from './DiaryMarkButton';
 import { EmptyBlock } from '../../components/StateViews';
-import { Button, StatTile } from '../../kit';
+import { Button, Dialog, EmptyState, StatTile } from '../../kit';
 import { deleteDiaryEntry, importDiary, useDiary } from './diaryStore';
 import {
   diaryFilterActive,
@@ -130,6 +131,19 @@ export function DiaryView({ onOpen }: { onOpen: (reference: DiaryReference) => v
       ),
     );
   };
+  const exportDiaryJson = () =>
+    attempt(() => {
+      const blob = new Blob([JSON.stringify(state.store)], {
+        type: 'application/json',
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `sportsdesk-diary-${todayInTimezone(getUserTimezone())}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      setMessage('Экспорт дневника подготовлен. Он содержит все записи, включая скрытые заметки.');
+    });
   const common =
     preview?.entries.filter((e) => state.store.entries.some((current) => current.id === e.id))
       .length ?? 0;
@@ -141,33 +155,15 @@ export function DiaryView({ onOpen }: { onOpen: (reference: DiaryReference) => v
           <p className="muted">Ваши отметки и заметки хранятся на этом компьютере.</p>
         </div>
         <div className="diary-actions">
-          <Button small disabled={!state.writable || !!editing} onClick={newEntry}>
+          <Button
+            small
+            variant="primary"
+            icon={<Plus size={14} />}
+            disabled={!state.writable || !!editing}
+            onClick={newEntry}
+          >
             Добавить просмотр вручную
           </Button>
-          {state.store.entries.length > 0 && (
-            <Button
-              small
-              disabled={!state.writable || !state.store.entries.length}
-              onClick={() =>
-                attempt(() => {
-                  const blob = new Blob([JSON.stringify(state.store)], {
-                      type: 'application/json',
-                    }),
-                    url = URL.createObjectURL(blob),
-                    a = document.createElement('a');
-                  a.href = url;
-                  a.download = `sportsdesk-diary-${todayInTimezone(getUserTimezone())}.json`;
-                  a.click();
-                  URL.revokeObjectURL(url);
-                  setMessage(
-                    'Экспорт дневника подготовлен. Он содержит все записи, включая скрытые заметки.',
-                  );
-                })
-              }
-            >
-              Экспортировать дневник
-            </Button>
-          )}
         </div>
       </header>
       {state.error && (
@@ -185,20 +181,28 @@ export function DiaryView({ onOpen }: { onOpen: (reference: DiaryReference) => v
           {message}
         </p>
       )}
-      {editing && (
-        <EntryGate entry={editing}>
-          <DiaryEntryForm
-            key={editing.id}
-            entry={editing}
-            writable={state.writable}
-            onCancel={() => setEditing(null)}
-            onSaved={() => {
-              setEditing(null);
-              setMessage('Запись сохранена. Данные источника не изменены.');
-            }}
-          />
-        </EntryGate>
-      )}
+      <Dialog
+        open={Boolean(editing)}
+        onClose={() => setEditing(null)}
+        title={
+          editing?.note || editing?.rating !== null ? 'Моя запись о просмотре' : 'Отметить просмотр'
+        }
+      >
+        {editing && (
+          <EntryGate entry={editing}>
+            <DiaryEntryForm
+              key={editing.id}
+              entry={editing}
+              writable={state.writable}
+              onCancel={() => setEditing(null)}
+              onSaved={() => {
+                setEditing(null);
+                setMessage('Запись сохранена. Данные источника не изменены.');
+              }}
+            />
+          </EntryGate>
+        )}
+      </Dialog>
       {tiles.length > 0 && (
         <div className="diary-summary" aria-label="Итоги просмотра">
           {tiles.map((tile) => (
@@ -321,10 +325,16 @@ export function DiaryView({ onOpen }: { onOpen: (reference: DiaryReference) => v
           </div>
         )}
         {!state.store.entries.length ? (
-          <div className="panel">
-            <h3>Сохраните первый просмотр</h3>
-            <p>Отметить просмотр можно в карточке матча или гонки.</p>
-          </div>
+          <EmptyState
+            icon={<BookOpen size={20} aria-hidden="true" />}
+            title="Сохраните первый просмотр"
+            message="Отметить просмотр можно в карточке матча, гонки или вручную."
+            action={
+              <Button small disabled={!state.writable || !!editing} onClick={newEntry}>
+                Добавить просмотр вручную
+              </Button>
+            }
+          />
         ) : !entries.length ? (
           <EmptyBlock title="Таких просмотров нет">
             <Button small onClick={resetFilters}>
@@ -496,19 +506,33 @@ export function DiaryView({ onOpen }: { onOpen: (reference: DiaryReference) => v
         </section>
       )}
       <section className="panel diary-import" aria-label="Перенос дневника">
-        <h2>Перенести дневник</h2>
-        <p className="muted">
-          Экспорт — только записи дневника. Полная копия профиля — в настройках.
-        </p>
-        <div className="diary-actions">
-          <Button
-            small
-            disabled={!state.writable || !!editing}
-            onClick={() => fileInput.current?.click()}
-          >
-            Выбрать JSON-файл
-          </Button>
-          <span className="muted small">JSON · до 190 КБ</span>
+        <div className="diary-import-row">
+          <div>
+            <h2>Экспорт и импорт</h2>
+            <p className="muted small">
+              JSON до 190 КБ · только дневник. Полная копия профиля — в настройках.
+            </p>
+          </div>
+          <div className="diary-actions">
+            {state.store.entries.length > 0 && (
+              <Button
+                small
+                icon={<Download size={14} />}
+                disabled={!state.writable || !state.store.entries.length}
+                onClick={exportDiaryJson}
+              >
+                Экспортировать дневник
+              </Button>
+            )}
+            <Button
+              small
+              icon={<Upload size={14} />}
+              disabled={!state.writable || !!editing}
+              onClick={() => fileInput.current?.click()}
+            >
+              Выбрать JSON-файл
+            </Button>
+          </div>
         </div>
         <input
           ref={fileInput}

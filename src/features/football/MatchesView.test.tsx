@@ -223,17 +223,17 @@ it('opens the match page from «Разбор» and toggles a favourite star', as
   expect(localStorage.getItem('sportsdesk.football.favorites.teams')).toContain('arsenal');
 });
 
-it('keeps the calendar export in the matches menu', async () => {
+it('exposes direct .ics calendar export button without extra menu modal', async () => {
   await renderMatches();
   const menu = [...host.querySelectorAll<HTMLButtonElement>('button')].find(
     (button) => button.textContent?.trim() === 'Меню',
   );
-  expect(menu).toBeTruthy();
-  await act(async () => menu!.click());
-  const dialog = host.querySelector('[role="dialog"]');
-  expect(dialog?.getAttribute('aria-labelledby')).toBeTruthy();
-  expect(dialog?.textContent).toContain('Будущие матчи избранных клубов или выбранной лиги.');
-  expect(dialog?.textContent).toContain('Скачать .ics');
+  expect(menu).toBeUndefined();
+  expect(host.querySelector('[role="dialog"]')).toBeNull();
+  const exportBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find((button) =>
+    button.textContent?.includes('Скачать .ics'),
+  );
+  expect(exportBtn).toBeDefined();
 });
 
 it('opens the live feed under «Сейчас идут» and remembers the filter', async () => {

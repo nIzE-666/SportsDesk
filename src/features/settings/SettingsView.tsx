@@ -1,4 +1,15 @@
-import { useState, type ComponentType } from 'react';
+import { useState, type ComponentType, type ReactNode } from 'react';
+import {
+  Bell,
+  Database,
+  Info,
+  LayoutGrid,
+  Palette,
+  Radio,
+  SlidersHorizontal,
+  Star,
+  Tv,
+} from 'lucide-react';
 import { viewState } from '../../lib/viewState';
 import { Tabs } from '../../kit';
 import {
@@ -18,6 +29,18 @@ import { DataSettings } from './categories/DataSettings';
 import { SourcesSettings } from './categories/SourcesSettings';
 import { AboutSettings } from './categories/AboutSettings';
 import './settings.css';
+
+const SETTINGS_ICONS: Record<SettingsCategoryId, ReactNode> = {
+  general: <SlidersHorizontal size={15} />,
+  favorites: <Star size={15} />,
+  notifications: <Bell size={15} />,
+  appearance: <Palette size={15} />,
+  modules: <LayoutGrid size={15} />,
+  watch: <Tv size={15} />,
+  data: <Database size={15} />,
+  sources: <Radio size={15} />,
+  about: <Info size={15} />,
+};
 
 const SETTINGS_CONTENT: Record<SettingsCategoryId, ComponentType> = {
   general: GeneralSettings,
@@ -61,7 +84,11 @@ export function SettingsView({ category, onCategoryChange }: SettingsViewProps =
           className="settings-categories"
           active={activeCategory}
           onChange={(id) => chooseCategory(id as SettingsCategoryId)}
-          items={SETTINGS_CATEGORIES.map((item) => ({ id: item.id, label: item.label }))}
+          items={SETTINGS_CATEGORIES.map((item) => ({
+            id: item.id,
+            label: item.label,
+            icon: SETTINGS_ICONS[item.id],
+          }))}
         />
         <section className="settings-category" aria-labelledby="settings-category-title">
           <h2 id="settings-category-title" className="ui-section-title">

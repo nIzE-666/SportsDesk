@@ -3,6 +3,7 @@ import { ArrowUpRight, ChevronRight, EyeOff, GitBranch, Search, X } from 'lucide
 import { useViewState } from '../../lib/useViewState';
 import { usePageScroll } from '../../lib/usePageScroll';
 import { FeaturedMatchCover, selectFeaturedMatch } from '../football/FeaturedMatchCover';
+import { PersonAvatar } from '../../components/PersonAvatar';
 import TeamBadge from '../../components/TeamBadge';
 import {
   Badge,
@@ -81,6 +82,8 @@ export const UCL_ZONES: StandingsZone[] = [
   { from: 1, to: 8, tone: 'direct' },
   { from: 9, to: 24, tone: 'playoff' },
 ];
+
+const UEFA_LEAGUE_PHASE_IDS = new Set(['l_0bfbkO', 'l_38d9HA', 'l_2WZ2tt']);
 
 const STAT_CAPTIONS: Record<StatTileId, string> = {
   played: 'Матчей сыграно',
@@ -656,6 +659,15 @@ export function TournamentView({
         : (b.time_utc ?? '').localeCompare(a.time_utc ?? ''),
     );
 
+  const [cupSubTab, setCupSubTab] = useViewState<'matches' | 'clubs'>(
+    `cup.${competitionId}.subtab`,
+    'matches',
+    (v) => v === 'matches' || v === 'clubs',
+  );
+  const isUefaLeaguePhase = UEFA_LEAGUE_PHASE_IDS.has(competitionId);
+  const effectiveTab: TournamentTab =
+    !isUcl && tab === 'matches' && cupSubTab === 'clubs' ? 'clubs' : tab;
+
   const teamMatches = (name: string) => {
     const targetKey = clubKey(name);
     const normalized = normalizeTeam(name);
@@ -670,6 +682,7 @@ export function TournamentView({
     setQuery(exact?.name ?? name);
     setStatus('all');
     setSelectedMatch(null);
+    setCupSubTab('matches');
     onTabChange('matches');
   };
   const openMatch = (id: string) => {
@@ -704,8 +717,25 @@ export function TournamentView({
   const coverMatch = featured ? { ...featured, round_name: undefined } : undefined;
 
   return (
-    <div className="ucl-view">
+    <div className="ucl-view" data-competition={competitionId}>
       <div className="ucl-toolbar">
+        {!isUcl && tab === 'matches' && !loading && !error && data ? (
+          <SegmentedControl
+            className="ucl-toolbar__tabs"
+            ariaLabel="Раздел турнира"
+            value={cupSubTab}
+            onChange={(id) => setCupSubTab(id === 'clubs' ? 'clubs' : 'matches')}
+            items={[
+              { id: 'matches', label: 'Матчи' },
+              { id: 'clubs', label: 'Клубы' },
+            ]}
+          />
+        ) : (
+          <span className="ucl-competition-pill">
+            <i className="ucl-competition-pill__dot" aria-hidden="true" />
+            {title}
+          </span>
+        )}
         {singleSeason ? (
           <span className="ucl-season__value">Сезон {singleSeason}</span>
         ) : seasons.length > 1 ? (
@@ -730,7 +760,7 @@ export function TournamentView({
           variant="quiet"
           onClick={triggerManualRefresh}
           disabled={loading}
-          busy={refreshing || (tab === 'table' && tableBusy && tableGroups !== null)}
+          busy={refreshing || (effectiveTab === 'table' && tableBusy && tableGroups !== null)}
         >
           Обновить
         </Button>
@@ -748,7 +778,7 @@ export function TournamentView({
         <Badge variant="warning">Сохранённые данные · обновление временно недоступно</Badge>
       )}
 
-      {!loading && !error && data && tab === 'matches' && (
+      {!loading && !error && data && effectiveTab === 'matches' && (
         <>
           {matches.length === 0 ? (
             <EmptyState message="Матчи появятся после жеребьёвки." />
@@ -816,31 +846,12 @@ export function TournamentView({
                   <EmptyState message="Совпадений нет — измените команду или статус." />
                 )}
               </div>
-              {!isUcl && teams.length > 0 && (
-                <Panel>
-                  <PanelHeader title="Клубы турнира" />
-                  <div className="ucl-logo-wall">
-                    {teams.map((team) => (
-                      <Button
-                        key={team.id}
-                        variant="quiet"
-                        className="ucl-team-chip"
-                        onClick={() => teamMatches(team.name)}
-                        title={team.name}
-                      >
-                        <TeamBadge name={team.name} imageUrl={team.image_url} size={31} />
-                        <span>{team.name}</span>
-                      </Button>
-                    ))}
-                  </div>
-                </Panel>
-              )}
             </>
           )}
         </>
       )}
 
-      {!loading && !error && tab === 'table' && (
+      {!loading && !error && effectiveTab === 'table' && (
         <Panel>
           {season !== currentSeason ? (
             <EmptyState message="Архивная таблица недоступна — таблица есть только для текущего сезона." />
@@ -853,18 +864,17 @@ export function TournamentView({
           ) : tableGroups === null ? (
             <UclLoading label="Загрузка таблицы…" rows={8} />
           ) : tableGated ? (
-            <div className="spoiler-gate" role="region" aria-label="Таблица скрыта">
-              <div className="spoiler-gate-icon">
-                <EyeOff size={20} aria-hidden="true" />
-              </div>
-              <div className="spoiler-gate-body">
-                <strong>Таблица скрыта</strong>
-                <p>В этом сезоне есть скрытые матчи — очки и разница мячей могут раскрыть счёт.</p>
-              </div>
-              <Button onClick={() => setRevealedTableScope(tableSpoilerScope)}>
-                Показать таблицу
-              </Button>
-            </div>
+            <EmptyState
+              className="spoiler-gate"
+              icon={<EyeOff size={20} />}
+              title="Таблица скрыта"
+              message="В этом сезоне есть скрытые матчи — очки и разница мячей могут раскрыть счёт."
+              action={
+                <Button small onClick={() => setRevealedTableScope(tableSpoilerScope)}>
+                  Показать таблицу
+                </Button>
+              }
+            />
           ) : hasTableRows ? (
             <>
               {tableError && (
@@ -874,17 +884,17 @@ export function TournamentView({
                   </Badge>
                 </div>
               )}
-              {(isUcl || tableHasLive) && (
+              {(isUefaLeaguePhase || tableHasLive) && (
                 <div className="standings-legend">
-                  {isUcl && (
+                  {isUefaLeaguePhase && (
                     <>
                       <span>
                         <i className="standings-legend__dot standings-legend__dot--direct" />
-                        Места 1–8
+                        Места 1–8: прямой выход в 1/8 финала
                       </span>
                       <span>
                         <i className="standings-legend__dot standings-legend__dot--playoff" />
-                        Места 9–24
+                        Места 9–24: стыковые матчи
                       </span>
                     </>
                   )}
@@ -901,7 +911,7 @@ export function TournamentView({
                         ...row,
                         logo: teamLogos.get(clubKey(row.team)) ?? row.logo,
                       }))}
-                      zones={isUcl ? UCL_ZONES : []}
+                      zones={isUefaLeaguePhase ? UCL_ZONES : []}
                       onTeam={(row) => teamMatches(row.team)}
                     />
                   </div>
@@ -914,7 +924,7 @@ export function TournamentView({
         </Panel>
       )}
 
-      {!loading && !error && tab === 'bracket' && (
+      {!loading && !error && effectiveTab === 'bracket' && (
         <>
           <div className="bracket-intro">
             <GitBranch size={19} aria-hidden="true" />
@@ -950,7 +960,7 @@ export function TournamentView({
         </>
       )}
 
-      {!loading && !error && tab === 'clubs' && isUcl && (
+      {!loading && !error && effectiveTab === 'clubs' && (
         <Panel>
           {teams.length > 0 ? (
             <div className="ucl-logo-wall">
@@ -973,7 +983,7 @@ export function TournamentView({
         </Panel>
       )}
 
-      {!loading && !error && tab === 'players' && isUcl && (
+      {!loading && !error && effectiveTab === 'players' && isUcl && (
         <>
           {statTiles.length > 0 && (
             <div className="ucl-stat-summary">
@@ -1005,18 +1015,17 @@ export function TournamentView({
             {season !== currentSeason ? (
               <EmptyState message="Рейтинг игроков есть только для текущего розыгрыша." />
             ) : playersGated ? (
-              <div className="spoiler-gate" role="region" aria-label="Рейтинг скрыт">
-                <div className="spoiler-gate-icon">
-                  <EyeOff size={20} aria-hidden="true" />
-                </div>
-                <div className="spoiler-gate-body">
-                  <strong>Рейтинг скрыт</strong>
-                  <p>В этом сезоне есть скрытые матчи — статистика игроков может раскрыть счёт.</p>
-                </div>
-                <Button onClick={() => setRevealedPlayersScope(playersSpoilerScope)}>
-                  Показать рейтинг
-                </Button>
-              </div>
+              <EmptyState
+                className="spoiler-gate"
+                icon={<EyeOff size={20} />}
+                title="Рейтинг скрыт"
+                message="В этом сезоне есть скрытые матчи — статистика игроков может раскрыть счёт."
+                action={
+                  <Button small onClick={() => setRevealedPlayersScope(playersSpoilerScope)}>
+                    Показать рейтинг
+                  </Button>
+                }
+              />
             ) : scorerError ? (
               <UclError
                 title="Рейтинг недоступен"
@@ -1046,11 +1055,7 @@ export function TournamentView({
                     >
                       <span className="scorer-rank">{String(player.rank).padStart(2, '0')}</span>
                       <span className="scorer-photo">
-                        <TeamBadge
-                          name={player.name}
-                          imageUrl={player.photo || player.teamLogo}
-                          size={48}
-                        />
+                        <PersonAvatar name={player.name} src={player.photo} size={48} />
                       </span>
                       <strong>{player.name}</strong>
                       <small>{player.team}</small>
@@ -1131,13 +1136,18 @@ export function TournamentView({
         {selectedPlayer && (
           <div className="ucl-player">
             <div className="ucl-player__badge">
-              <TeamBadge
-                name={selectedPlayer.name}
-                imageUrl={selectedPlayer.photo || selectedPlayer.teamLogo}
-                size={72}
-              />
+              <PersonAvatar name={selectedPlayer.name} src={selectedPlayer.photo} size={72} />
             </div>
-            <p className="ucl-player__team">{selectedPlayer.team}</p>
+            <p className="ucl-player__team">
+              {selectedPlayer.teamLogo && (
+                <TeamBadge
+                  name={selectedPlayer.team}
+                  imageUrl={selectedPlayer.teamLogo}
+                  size={18}
+                />
+              )}{' '}
+              {selectedPlayer.team}
+            </p>
             <div className="ucl-player__metrics">
               {[
                 { label: 'Голы', value: selectedPlayer.goals },

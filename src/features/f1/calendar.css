@@ -82,12 +82,38 @@
 .calendar-next-sessions {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--space-16);
+  gap: var(--space-12) var(--space-16);
 }
 
 .calendar-next-sessions > div {
   display: grid;
+  gap: var(--space-4);
+}
+
+.calendar-next-session__head {
+  display: inline-flex;
+  align-items: center;
   gap: var(--space-8);
+}
+
+.weekend-meta-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8) var(--space-12);
+}
+
+.weekend-session-tile--next {
+  border-color: color-mix(in srgb, var(--color-accent) 36%, var(--color-border));
+}
+
+.weekend-session-tile--live {
+  border-color: color-mix(in srgb, var(--color-live) 48%, var(--color-border));
+}
+
+.weekend-session-tile--finished {
+  opacity: 0.86;
 }
 
 .calendar-next-sessions span {

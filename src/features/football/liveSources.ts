@@ -17,8 +17,8 @@ export interface LiveMatch {
   leagueId: string | null;
   /** The source's competition name. Empty when the source did not name it. */
   competition: string;
-  home: { name: string; clubKey: string };
-  away: { name: string; clubKey: string };
+  home: { name: string; clubKey: string; imageUrl?: string };
+  away: { name: string; clubKey: string; imageUrl?: string };
   /** ISO 8601 in UTC; null when the source did not give a readable time. */
   kickoffUtc: string | null;
   state: LiveState;
@@ -193,11 +193,25 @@ function espnState(type: Record<string, unknown> | undefined): LiveState {
   }
 }
 
-function liveScoreTeam(value: unknown): string | undefined {
+function liveScoreImageUrl(value: unknown): string | undefined {
+  const raw = asString(value);
+  if (!raw) return undefined;
+  if (/^https?:\/\//i.test(raw)) return raw;
+  const clean = raw.replace(/^\/+/, '');
+  if (!/^[a-z0-9/_.-]+\.(?:png|svg|webp|jpg|jpeg)$/i.test(clean) || clean.includes('..')) {
+    return undefined;
+  }
+  return `https://lsm-static-prod.livescore.com/medium/${clean}`;
+}
+
+function liveScoreTeamInfo(value: unknown): { name: string; imageUrl?: string } | undefined {
   for (const entry of asArray(value)) {
     if (!isRecord(entry)) continue;
     const name = asString(entry.Nm);
-    if (name) return name;
+    if (name) {
+      const imageUrl = liveScoreImageUrl(entry.Img);
+      return imageUrl ? { name, imageUrl } : { name };
+    }
   }
   return undefined;
 }
@@ -231,10 +245,26 @@ function espnCompetitor(
   return undefined;
 }
 
-function espnTeamName(competitor: Record<string, unknown> | undefined): string | undefined {
+function espnTeamLogo(team: Record<string, unknown>): string | undefined {
+  const direct = asString(team.logo);
+  if (direct && /^https?:\/\//i.test(direct)) return direct;
+  for (const logo of asArray(team.logos)) {
+    if (!isRecord(logo)) continue;
+    const href = asString(logo.href);
+    if (href && /^https?:\/\//i.test(href)) return href;
+  }
+  return undefined;
+}
+
+function espnTeamInfo(
+  competitor: Record<string, unknown> | undefined,
+): { name: string; imageUrl?: string } | undefined {
   const team = competitor?.team;
   if (!isRecord(team)) return undefined;
-  return asString(team.displayName) ?? asString(team.shortDisplayName);
+  const name = asString(team.displayName) ?? asString(team.shortDisplayName);
+  if (!name) return undefined;
+  const imageUrl = espnTeamLogo(team);
+  return imageUrl ? { name, imageUrl } : { name };
 }
 
 function espnMinute(
@@ -256,8 +286,8 @@ function parseLiveScoreEvent(
 ): LiveMatch | undefined {
   if (!isRecord(raw)) return undefined;
   const sourceId = asString(raw.Eid);
-  const home = liveScoreTeam(raw.T1);
-  const away = liveScoreTeam(raw.T2);
+  const home = liveScoreTeamInfo(raw.T1);
+  const away = liveScoreTeamInfo(raw.T2);
   if (!sourceId || !home || !away) return undefined;
 
   const label = asString(raw.Eps) ?? '';
@@ -267,8 +297,16 @@ function parseLiveScoreEvent(
     source: 'livescore',
     leagueId,
     competition,
-    home: { name: home, clubKey: clubKey(home) },
-    away: { name: away, clubKey: clubKey(away) },
+    home: {
+      name: home.name,
+      clubKey: clubKey(home.name),
+      ...(home.imageUrl ? { imageUrl: home.imageUrl } : {}),
+    },
+    away: {
+      name: away.name,
+      clubKey: clubKey(away.name),
+      ...(away.imageUrl ? { imageUrl: away.imageUrl } : {}),
+    },
     kickoffUtc: liveScoreKickoff(raw.Esd, utcOffsetHours),
     state,
     minute: state === 'live' ? label : null,
@@ -301,8 +339,8 @@ function parseEspnEvent(
   if (!sourceId || !competition) return undefined;
   const homeCompetitor = espnCompetitor(competition, 'home');
   const awayCompetitor = espnCompetitor(competition, 'away');
-  const home = espnTeamName(homeCompetitor);
-  const away = espnTeamName(awayCompetitor);
+  const home = espnTeamInfo(homeCompetitor);
+  const away = espnTeamInfo(awayCompetitor);
   if (!home || !away) return undefined;
 
   const status = isRecord(raw.status)
@@ -317,8 +355,16 @@ function parseEspnEvent(
     source: 'espn',
     leagueId: league ? (ESPN_LEAGUES.get(league.slug) ?? null) : null,
     competition: league?.name ?? '',
-    home: { name: home, clubKey: clubKey(home) },
-    away: { name: away, clubKey: clubKey(away) },
+    home: {
+      name: home.name,
+      clubKey: clubKey(home.name),
+      ...(home.imageUrl ? { imageUrl: home.imageUrl } : {}),
+    },
+    away: {
+      name: away.name,
+      clubKey: clubKey(away.name),
+      ...(away.imageUrl ? { imageUrl: away.imageUrl } : {}),
+    },
     kickoffUtc: parseUtcInstant(asString(raw.date) ?? competition.date),
     state,
     minute: state === 'live' && status ? espnMinute(status, type) : null,

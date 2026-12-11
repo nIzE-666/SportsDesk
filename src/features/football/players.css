@@ -87,7 +87,7 @@
   flex: 1;
   gap: var(--space-4);
   min-width: 0;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 
 .players-favorites__text strong {
@@ -278,7 +278,7 @@
 .players-squad__text strong {
   color: var(--color-text);
   font-size: var(--text-13);
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 
 .players-squad__text small {
