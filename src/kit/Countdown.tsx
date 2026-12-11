@@ -148,10 +148,27 @@ export function Countdown({
   const remaining = targetMs - current;
 
   useEffect(() => {
-    const tick = () => setCurrent((nowRef.current ?? Date.now)());
-    tick();
-    return subscribeSharedSecond(tick);
-  }, []);
+    if (!Number.isFinite(targetMs)) return;
+    const initial = (nowRef.current ?? Date.now)();
+    setCurrent(initial);
+    if (targetMs <= initial) return;
+    let unsubscribe: (() => void) | null = null;
+    const tick = () => {
+      const next = (nowRef.current ?? Date.now)();
+      setCurrent(next);
+      if (targetMs <= next && unsubscribe) {
+        unsubscribe();
+        unsubscribe = null;
+      }
+    };
+    unsubscribe = subscribeSharedSecond(tick);
+    return () => {
+      if (unsubscribe) {
+        unsubscribe();
+        unsubscribe = null;
+      }
+    };
+  }, [targetMs]);
 
   if (!Number.isFinite(targetMs)) return null;
 

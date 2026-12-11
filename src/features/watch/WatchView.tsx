@@ -7,6 +7,8 @@ import {
   History as HistoryIcon,
   LogOut,
   MonitorPlay,
+  PanelRightClose,
+  PanelRightOpen,
   RefreshCw,
   Search,
   Signal,
@@ -45,6 +47,8 @@ import {
   writeRecent,
   readFavorites,
   writeFavorites,
+  readTheaterMode,
+  writeTheaterMode,
 } from './watchShared';
 import { AuthDialog, LogoutConfirm } from './WatchAuth';
 import { PlayerPane } from './WatchPlayer';
@@ -58,15 +62,22 @@ import {
   settleKinoCancellations,
 } from './kinoAuth';
 import './watch.css';
+
 type AccountState =
   | { kind: 'loading' }
   | { kind: 'signed-out' }
   | { kind: 'signed-in' }
   | { kind: 'error'; message: string };
+
 export function WatchView({
   intent,
   requestedChannelId,
-}: { intent?: WatchIntent; requestedChannelId?: number } = {}) {
+  active = true,
+}: {
+  intent?: WatchIntent;
+  requestedChannelId?: number;
+  active?: boolean;
+} = {}) {
   const [account, setAccount] = useState<AccountState>({ kind: 'loading' });
   const statusGeneration = useRef(0);
   const [authPhase, setAuthPhase] = useState<AuthPhase>({ kind: 'idle' });
@@ -76,6 +87,8 @@ export function WatchView({
   const pollTimer = useRef<number | null>(null);
 
   const [channels, setChannels] = useState<KinoChannel[]>([]);
+  const channelsRef = useRef<KinoChannel[]>(channels);
+  channelsRef.current = channels;
   const channelsGeneration = useRef(0);
   const [channelsState, setChannelsState] = useState<'idle' | 'loading' | 'ready' | 'error'>(
     'idle',
@@ -88,7 +101,7 @@ export function WatchView({
   const [authOpen, setAuthOpen] = useState(false);
   const [showLogout, setShowLogout] = useState(false);
   const [logoutBusy, setLogoutBusy] = useState(false);
-  // №10: вид каналов (сетка картиночек / список) и недавние.
+  const [theaterMode, setTheaterMode] = useState<boolean>(() => readTheaterMode());
   const [viewMode, setViewMode] = useState<'grid' | 'list'>(() =>
     localStorage.getItem('sportsdesk.watch.view') === 'list' ? 'list' : 'grid',
   );
@@ -99,21 +112,62 @@ export function WatchView({
       ? (data as Record<string, number>)
       : {};
   });
+
   useEffect(() => {
     setQuery('');
     setFilter(intent ? 'sport' : 'all');
     setSelectedId(requestedChannelId ?? null);
   }, [intent?.key, requestedChannelId]);
+
+  // Index channels into global search ONLY when the id+title signature changes, ignoring stream-URL token refreshes.
+  const channelSearchSignature = useMemo(
+    () => channels.map((c) => `${c.id}\t${c.title}`).join('\n'),
+    [channels],
+  );
   useEffect(() => {
     rememberSearchItems(
-      channels.map((c) => ({
+      channelsRef.current.map((c) => ({
         key: `channel:${c.id}`,
         title: c.title,
         subtitle: 'ТВ-канал',
         target: { kind: 'channel', id: c.id },
       })),
     );
-  }, [channels]);
+  }, [channelSearchSignature]);
+
+  const toggleTheater = useCallback(() => {
+    setTheaterMode((prev) => {
+      const next = !prev;
+      writeTheaterMode(next);
+      return next;
+    });
+  }, []);
+
+  // Theater Mode keyboard shortcut T (outside inputs/modals while signed in & active).
+  useEffect(() => {
+    if (!active || account.kind !== 'signed-in') return;
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target instanceof Element ? e.target : null;
+      if (
+        e.defaultPrevented ||
+        e.isComposing ||
+        e.ctrlKey ||
+        e.altKey ||
+        e.metaKey ||
+        document.querySelector('[aria-modal="true"]') ||
+        target?.closest('input, textarea, select, [contenteditable]')
+      ) {
+        return;
+      }
+      if (e.key === 't' || e.key === 'T' || e.key === 'е' || e.key === 'Е') {
+        e.preventDefault();
+        toggleTheater();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [active, account.kind, toggleTheater]);
+
   const savePreferred = (checked: boolean) => {
     if (!intent || !selectedId) return;
     const next = { ...preferred };
@@ -122,6 +176,7 @@ export function WatchView({
     setPreferred(next);
     setJson('sportsdesk.watch.preferred', next);
   };
+
   const contextPanel = intent ? (
     <Panel className="watch-event-panel" aria-label="Просмотр события">
       <PanelHeader
@@ -359,7 +414,6 @@ export function WatchView({
             schedulePoll(interval * 1000);
             return;
           }
-          // Not pending, not authenticated: treat as still waiting briefly.
           schedulePoll(interval * 1000);
         } catch (e) {
           if (!valid()) return;
@@ -369,7 +423,6 @@ export function WatchView({
             setAuthPhase({ kind: 'error', message });
             return;
           }
-          // Network failures can be retried while the code remains valid.
           schedulePoll(Math.min(interval * 2000, 15000));
         }
       }, delayMs);
@@ -584,35 +637,116 @@ export function WatchView({
     );
   }
 
-  // signed-in
+  const subbarLeft = (
+    <>
+      <Badge>
+        <CheckCircle2 size={13} aria-hidden /> Kino
+      </Badge>
+      {selected ? (
+        <strong className="watch-infobar-channel">{selected.title}</strong>
+      ) : (
+        <span className="watch-infobar-status">Аккаунт подключён</span>
+      )}
+    </>
+  );
+
+  const subbarActions = (
+    <>
+      <Button
+        small
+        variant="quiet"
+        aria-pressed={theaterMode}
+        aria-label={theaterMode ? 'Обычный режим (T)' : 'Режим кинотеатра (T)'}
+        title={theaterMode ? 'Показать каталог каналов (T)' : 'Режим кинотеатра (T)'}
+        icon={
+          theaterMode ? (
+            <PanelRightOpen size={14} aria-hidden />
+          ) : (
+            <PanelRightClose size={14} aria-hidden />
+          )
+        }
+        onClick={toggleTheater}
+      >
+        Кинотеатр
+      </Button>
+      <Button
+        small
+        variant="quiet"
+        icon={<RefreshCw size={14} aria-hidden />}
+        busy={channelsState === 'loading'}
+        onClick={() => void loadChannels()}
+      >
+        Обновить
+      </Button>
+      <Button
+        small
+        variant="quiet"
+        icon={<LogOut size={14} aria-hidden />}
+        onClick={() => setShowLogout(true)}
+      >
+        Выйти
+      </Button>
+    </>
+  );
+
+  // signed-in: Modern YouTube layout (Video stage on the left, rounded catalog card on the right)
   return (
     <div className="watch-root">
-      <header className="watch-topbar">
-        <div className="watch-topbar-left">
-          <Badge>
-            <Tv size={16} aria-hidden /> Kino
-          </Badge>
-          <Badge>
-            <CheckCircle2 size={14} aria-hidden /> Аккаунт подключён
-          </Badge>
-        </div>
-        <div className="watch-topbar-right">
-          <Button
-            small
-            icon={<RefreshCw size={14} aria-hidden />}
-            busy={channelsState === 'loading'}
-            onClick={() => void loadChannels()}
-          >
-            Обновить
-          </Button>
-          <Button small icon={<LogOut size={14} aria-hidden />} onClick={() => setShowLogout(true)}>
-            Выйти
-          </Button>
-        </div>
-      </header>
+      <div className={`watch-layout${theaterMode ? ' watch-layout--theater' : ''}`}>
+        <section className="watch-stage" aria-label="Трансляция">
+          {contextPanel}
+          {requestedChannelId &&
+            channelsState === 'ready' &&
+            !channels.some((c) => c.id === requestedChannelId) && (
+              <p role="status" className="watch-muted">
+                Этот канал больше недоступен в каталоге. Выберите другой.
+              </p>
+            )}
+          {intent && selected && (
+            <label className="channel-preference">
+              <input
+                type="checkbox"
+                checked={preferred[intent.sport] === selected.id}
+                onChange={(e) => savePreferred(e.target.checked)}
+              />
+              Предпочитаемый канал для {intent.sport === 'f1' ? 'Формулы 1' : 'футбола'}
+            </label>
+          )}
+          {selected ? (
+            <PlayerPane
+              key={selected.id}
+              channel={selected}
+              active={active}
+              onOpenSite={() => undefined}
+              onOpenSitePage={() => openSite(siteUrlForChannel(selected))}
+              onRefreshStream={() => refreshChannelStream(selected.id)}
+              subbarLeft={subbarLeft}
+              subbarActions={subbarActions}
+            />
+          ) : (
+            <div className="watch-stage-card">
+              {channelsState === 'ready' ? (
+                <ChannelInfoPanel
+                  channelsCount={channels.length}
+                  favoritesCount={favoriteChannels.length}
+                />
+              ) : channelsState === 'loading' ? (
+                <div className="watch-center-state" aria-hidden>
+                  <Skeleton className="watch-center-skeleton" />
+                  <Skeleton className="watch-center-skeleton" />
+                </div>
+              ) : (
+                <div className="watch-center-state" />
+              )}
+              <div className="watch-infobar">
+                <div className="watch-infobar-left">{subbarLeft}</div>
+                <div className="watch-infobar-right">{subbarActions}</div>
+              </div>
+            </div>
+          )}
+        </section>
 
-      <div className="watch-layout">
-        <aside className="watch-rail" aria-label="Каналы">
+        <aside className="watch-rail" aria-label="Каналы" hidden={theaterMode || undefined}>
           <h2 className="visually-hidden">Каналы</h2>
 
           {channelsState === 'ready' && channels.length > 0 && (
@@ -730,8 +864,8 @@ export function WatchView({
                           active={c.id === selectedId}
                           favorite={favorites.has(c.id)}
                           layout={viewMode === 'grid' ? 'tile' : 'row'}
-                          onSelect={() => selectChannel(c.id)}
-                          onToggleFavorite={() => toggleFavorite(c.id)}
+                          onSelectId={selectChannel}
+                          onToggleFavoriteId={toggleFavorite}
                         />
                       ))}
                     </ul>
@@ -741,46 +875,6 @@ export function WatchView({
             )}
           </div>
         </aside>
-
-        <section className="watch-stage" aria-label="Трансляция">
-          {contextPanel}
-          {requestedChannelId &&
-            channelsState === 'ready' &&
-            !channels.some((c) => c.id === requestedChannelId) && (
-              <p role="status" className="watch-muted">
-                Этот канал больше недоступен в каталоге. Выберите другой.
-              </p>
-            )}
-          {intent && selected && (
-            <label className="channel-preference">
-              <input
-                type="checkbox"
-                checked={preferred[intent.sport] === selected.id}
-                onChange={(e) => savePreferred(e.target.checked)}
-              />
-              Предпочитаемый канал для {intent.sport === 'f1' ? 'Формулы 1' : 'футбола'}
-            </label>
-          )}
-          {selected ? (
-            <PlayerPane
-              key={selected.id}
-              channel={selected}
-              onOpenSite={() => undefined}
-              onOpenSitePage={() => openSite(siteUrlForChannel(selected))}
-              onRefreshStream={() => refreshChannelStream(selected.id)}
-            />
-          ) : channelsState === 'ready' ? (
-            <ChannelInfoPanel
-              channelsCount={channels.length}
-              favoritesCount={favoriteChannels.length}
-            />
-          ) : channelsState === 'loading' ? (
-            <div className="watch-center-state" aria-hidden>
-              <Skeleton className="watch-center-skeleton" />
-              <Skeleton className="watch-center-skeleton" />
-            </div>
-          ) : null}
-        </section>
       </div>
 
       {showLogout && (
@@ -793,5 +887,3 @@ export function WatchView({
     </div>
   );
 }
-
-// Shown before a channel is picked — real account/channel counts only, no fake stats.

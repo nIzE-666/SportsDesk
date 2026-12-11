@@ -211,7 +211,7 @@ export function FirstRunWizard({
           />
         </div>
       </div>
-      <div className="onboarding-body" ref={body}>
+      <div key={step} className="onboarding-body" ref={body}>
         {step === 'welcome' && <WelcomeStep />}
         {step === 'football' && <FootballStep onLeagueChange={onLeagueChange} />}
         {step === 'f1' && <F1Step />}
@@ -245,12 +245,45 @@ function FootballStep({ onLeagueChange }: { onLeagueChange?: (id: string) => voi
   return (
     <>
       <Field label="Основная лига — откроется первой">
-        <SegmentedControl
-          ariaLabel="Основная лига"
-          value={league}
-          onChange={choose}
-          items={LEAGUES.map((item) => ({ id: item.id, label: item.label }))}
-        />
+        <div className="onboarding-league-grid" role="radiogroup" aria-label="Основная лига">
+          {LEAGUES.map((item, idx) => {
+            const active = league === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                role="radio"
+                aria-checked={active}
+                tabIndex={active ? 0 : -1}
+                className={`onboarding-league-pill${active ? ' is-active' : ''}`}
+                onClick={() => choose(item.id)}
+                onKeyDown={(e) => {
+                  let nextIndex = -1;
+                  if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+                    nextIndex = (idx + 1) % LEAGUES.length;
+                  } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+                    nextIndex = (idx - 1 + LEAGUES.length) % LEAGUES.length;
+                  } else if (e.key === 'Home') {
+                    nextIndex = 0;
+                  } else if (e.key === 'End') {
+                    nextIndex = LEAGUES.length - 1;
+                  }
+                  if (nextIndex >= 0) {
+                    e.preventDefault();
+                    const target = LEAGUES[nextIndex]!;
+                    choose(target.id);
+                    e.currentTarget.parentElement
+                      ?.querySelectorAll<HTMLButtonElement>('[role="radio"]')
+                      .item(nextIndex)
+                      ?.focus();
+                  }
+                }}
+              >
+                {item.label}
+              </button>
+            );
+          })}
+        </div>
       </Field>
       <div>
         <FavoriteClubsEditor compact />

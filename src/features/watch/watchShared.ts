@@ -83,6 +83,7 @@ export const FAV_KEY = 'sportsdesk.watch.favorites';
 export const RECENT_KEY = 'sportsdesk.watch.recent';
 export const BUFFER_PRESET_KEY = 'sportsdesk.watch.bufferPreset';
 export const VOLUME_KEY = 'sportsdesk.watch.volume';
+export const THEATER_KEY = 'sportsdesk.watch.theater';
 
 export type BufferPresetId = 'fast' | 'smooth' | 'max';
 
@@ -112,7 +113,7 @@ export const BUFFER_PRESETS: Record<BufferPresetId, BufferPresetConfig> = {
     liveMaxLatencyDuration: 30,
     maxBufferLength: 30,
     maxMaxBufferLength: 60,
-    backBufferLength: 45,
+    backBufferLength: 15,
   },
   smooth: {
     label: 'Плавный (~15 с)',
@@ -123,7 +124,7 @@ export const BUFFER_PRESETS: Record<BufferPresetId, BufferPresetConfig> = {
     liveMaxLatencyDuration: 90,
     maxBufferLength: 60,
     maxMaxBufferLength: 120,
-    backBufferLength: 60,
+    backBufferLength: 15,
   },
   max: {
     label: 'Макс. (~30 с)',
@@ -134,7 +135,7 @@ export const BUFFER_PRESETS: Record<BufferPresetId, BufferPresetConfig> = {
     liveMaxLatencyDuration: 180,
     maxBufferLength: 120,
     maxMaxBufferLength: 240,
-    backBufferLength: 60,
+    backBufferLength: 15,
   },
 };
 
@@ -218,6 +219,22 @@ export function writeFavorites(ids: Set<number>): void {
     setString(FAV_KEY, JSON.stringify([...ids]));
   } catch {
     // Storage full or disabled — favourites are non-critical.
+  }
+}
+
+export function readTheaterMode(): boolean {
+  try {
+    return localStorage.getItem(THEATER_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function writeTheaterMode(enabled: boolean): void {
+  try {
+    setString(THEATER_KEY, enabled ? '1' : '0');
+  } catch {
+    // non-critical
   }
 }
 

@@ -39,36 +39,36 @@
   clip-path: inset(50%);
 }
 
-/* Buttons: slanted plates. The kit Button keeps its props; only the look changes. */
+/* Buttons: YouTube pill geometry without slanted skew plates. */
 
 .showcase .ui-button:not(.ui-button--icon, .ui-button--quiet) {
   position: relative;
   isolation: isolate;
-  height: 46px;
-  padding: 0 26px;
+  height: var(--control-lg);
+  padding: 0 var(--space-24);
   border: 0;
+  border-radius: var(--radius-round);
   background: none;
   color: var(--showcase-text);
-  font-family: var(--showcase-font-display);
-  font-size: var(--text-16);
-  font-style: italic;
-  font-weight: 700;
+  font-family: var(--font-family);
+  font-size: var(--text-14);
+  font-style: normal;
+  font-weight: var(--weight-semibold);
 }
 
 .showcase .ui-button:not(.ui-button--icon, .ui-button--quiet)::before {
   position: absolute;
   z-index: -1;
   inset: 0;
-  border: 1.5px solid var(--showcase-panel-border-strong);
-  border-radius: var(--radius-sm);
+  border: 1px solid var(--showcase-panel-border-strong);
+  border-radius: var(--radius-round);
   background: var(--showcase-ghost);
   content: '';
-  transform: skewX(-14deg);
   transition:
-    background-color 0.15s,
-    border-color 0.15s,
-    box-shadow 0.15s,
-    filter 0.15s;
+    background-color var(--duration-hover) var(--ease),
+    border-color var(--duration-hover) var(--ease),
+    opacity var(--duration-hover) var(--ease),
+    transform var(--duration-hover) var(--ease);
 }
 
 .showcase .ui-button:not(.ui-button--icon, .ui-button--quiet):hover:not(:disabled) {
@@ -81,9 +81,9 @@
 }
 
 .showcase .ui-button.ui-button--small:not(.ui-button--icon, .ui-button--quiet) {
-  height: 38px;
-  padding: 0 20px;
-  font-size: var(--text-14);
+  height: var(--control-md);
+  padding: 0 var(--space-16);
+  font-size: var(--text-13);
 }
 
 .showcase .ui-button--primary:not(.ui-button--icon) {
@@ -95,7 +95,7 @@
   border: 0;
   background: linear-gradient(180deg, var(--showcase-plate-top), var(--showcase-plate-bottom));
   box-shadow:
-    0 10px 24px var(--showcase-accent-glow),
+    0 8px 20px var(--showcase-accent-glow),
     inset 0 1px 0 var(--showcase-inset-highlight);
 }
 
@@ -105,7 +105,7 @@
 
 .showcase .ui-button--primary:not(.ui-button--icon):hover:not(:disabled)::before {
   background: linear-gradient(180deg, var(--showcase-plate-top), var(--showcase-plate-bottom));
-  filter: brightness(1.08);
+  opacity: 0.92;
 }
 
 .showcase .ui-button.ui-button--icon {
@@ -114,20 +114,20 @@
   height: 34px;
   min-height: 34px;
   padding: 0;
-  border: 1px solid var(--showcase-panel-border-strong);
-  border-radius: var(--radius-sm);
+  border: 1px solid var(--showcase-panel-border);
+  border-radius: var(--radius-round);
   background: var(--showcase-panel);
   color: var(--showcase-text-secondary);
 }
 
 .showcase .ui-button.ui-button--icon:hover:not(:disabled) {
-  border-color: var(--showcase-text-tertiary);
-  background: var(--showcase-panel);
+  border-color: var(--showcase-panel-border-strong);
+  background: var(--showcase-panel-raised);
   color: var(--showcase-text);
 }
 
 .showcase .ui-button.ui-button--icon:disabled {
-  border-color: var(--showcase-panel-border-strong);
+  border-color: var(--showcase-panel-border);
   background: var(--showcase-panel);
   opacity: 0.35;
 }
@@ -273,20 +273,11 @@
   contain: layout paint;
   min-height: 316px;
   overflow: hidden;
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-xl);
   background:
-    conic-gradient(
-      from 165deg at 78% -30%,
-      transparent 0deg,
-      var(--showcase-ray) 6deg,
-      transparent 13deg,
-      var(--showcase-ray) 21deg,
-      transparent 27deg,
-      var(--showcase-ray) 34deg,
-      transparent 40deg
-    ),
-    radial-gradient(40% 90% at 60% 55%, var(--showcase-hero-glow), transparent 70%),
-    linear-gradient(100deg, var(--showcase-hero-top) 0%, var(--showcase-hero-bottom) 62%);
+    radial-gradient(52% 95% at 72% 45%, var(--showcase-hero-glow), transparent 72%),
+    radial-gradient(46% 70% at 16% 10%, var(--showcase-glow-a), transparent 68%),
+    linear-gradient(135deg, var(--showcase-hero-top) 0%, var(--showcase-hero-bottom) 100%);
   box-shadow: var(--showcase-shadow-lg);
   container-type: inline-size;
 }
@@ -448,23 +439,22 @@
 .showcase .ui-showcase-hero__kicker-text {
   position: relative;
   isolation: isolate;
-  padding: 6px 18px 6px 14px;
+  padding: 6px 16px;
   color: var(--showcase-on-accent);
-  font: italic 800 var(--showcase-font-15) / 1.1 var(--showcase-font-display);
+  font: 700 var(--showcase-font-13) / 1.1 var(--font-family);
 }
 
 .showcase .ui-showcase-hero__kicker-text::before {
   position: absolute;
   z-index: -1;
   inset: 0;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-round);
   background: linear-gradient(180deg, var(--showcase-plate-top), var(--showcase-plate-bottom));
   box-shadow: 0 6px 16px var(--showcase-accent-glow);
   content: '';
-  transform: skewX(-18deg);
 }
 
-/* «//» drawn as two slanted bars, as on the shelf titles and the band plate. */
+/* Accent indicator bars on shelf titles and the band plate. */
 .showcase .ui-showcase-hero__kicker-marks,
 .showcase .ui-showcase-band__marks {
   display: inline-flex;
@@ -475,17 +465,16 @@
 .showcase .ui-showcase-band__mark {
   display: block;
   width: 3px;
-  height: 17px;
-  border-radius: 0;
+  height: 16px;
+  border-radius: var(--radius-round);
   background: var(--showcase-accent);
-  transform: skewX(-24deg);
 }
 
 .showcase .ui-showcase-hero__title {
   margin: 2px 0 0;
   color: var(--showcase-text);
-  font: italic 700 var(--showcase-font-hero) / 1.1 var(--showcase-font-display);
-  letter-spacing: -0.015em;
+  font: 800 var(--showcase-font-hero) / 1.12 var(--showcase-font-display);
+  letter-spacing: -0.02em;
   overflow-wrap: anywhere;
   text-wrap: balance;
   text-shadow: var(--showcase-title-shadow);
@@ -508,11 +497,11 @@
 .showcase .ui-showcase-hero__tag,
 .showcase .ui-showcase-card__chip {
   padding: 4px 10px;
-  border: 1px solid var(--showcase-accent-line);
-  border-radius: var(--radius-sm);
+  border: 1px solid var(--showcase-panel-border);
+  border-radius: var(--radius-round);
   background: var(--showcase-accent-soft);
   color: var(--showcase-text);
-  font: 700 var(--showcase-font-12-5) / var(--line-body) var(--font-family);
+  font: 600 var(--showcase-font-12-5) / var(--line-body) var(--font-family);
   white-space: nowrap;
 }
 
@@ -592,9 +581,9 @@
   min-width: 54px;
   height: 58px;
   padding: 0 6px;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   background: linear-gradient(180deg, var(--showcase-cell-top), var(--showcase-cell-bottom));
-  box-shadow: inset 0 0 0 1px var(--showcase-panel-border-strong);
+  box-shadow: inset 0 0 0 1px var(--showcase-panel-border);
 }
 
 .showcase .ui-countdown__value {
@@ -744,7 +733,7 @@
   border-radius: var(--radius-round);
   background: color-mix(in srgb, var(--showcase-text) 50%, var(--showcase-bg));
   box-shadow: 0 0 0 3px var(--showcase-bg);
-  transition: box-shadow 0.15s;
+  transition: transform var(--duration-hover) var(--ease);
 }
 
 .showcase .ui-week-track__dot--interest-1 {
@@ -991,11 +980,11 @@
   display: inline-flex;
   flex-direction: row-reverse;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   margin: 0;
   color: var(--showcase-text);
-  font: italic 800 var(--showcase-font-25) / 1 var(--showcase-font-display);
-  letter-spacing: -0.01em;
+  font: 800 var(--showcase-font-24) / 1.15 var(--showcase-font-display);
+  letter-spacing: -0.015em;
   white-space: nowrap;
 }
 
@@ -1090,8 +1079,9 @@
 .showcase .ui-showcase-shelf__empty {
   margin: 0;
   padding: 18px 20px;
-  border: 1px dashed var(--showcase-panel-border-strong);
-  border-radius: var(--radius-md);
+  border: 1px solid var(--showcase-panel-border);
+  border-radius: var(--radius-lg);
+  background: var(--showcase-panel);
   color: var(--showcase-text-secondary);
   font-size: var(--text-14);
 }
@@ -1117,10 +1107,9 @@
 
 .showcase .ui-interest__segment {
   width: 12px;
-  height: 8px;
-  border-radius: 0;
+  height: 6px;
+  border-radius: var(--radius-round);
   background: var(--showcase-meter-off);
-  transform: skewX(-20deg);
 }
 
 .showcase .ui-interest__segment--on {
@@ -1239,24 +1228,27 @@
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding: 14px 16px 10px;
+  padding: 16px;
   overflow: hidden;
-  border-radius: var(--radius-lg);
-  background: linear-gradient(180deg, var(--showcase-panel-raised), var(--showcase-panel));
+  border-radius: var(--radius-xl);
+  background:
+    radial-gradient(85% 90% at 85% 0%, var(--showcase-glow-a), transparent 72%),
+    var(--showcase-panel);
   box-shadow:
     var(--showcase-shadow-sm),
     inset 0 0 0 1px var(--showcase-panel-border);
   transition:
-    transform 0.2s cubic-bezier(0.2, 0.7, 0.2, 1),
-    box-shadow 0.2s;
+    transform var(--duration-page) var(--ease),
+    background-color var(--duration-hover) var(--ease);
 }
 
 .showcase .ui-showcase-card::before {
   position: absolute;
   top: 0;
-  left: 0;
-  width: 72px;
-  height: 3px;
+  left: 20px;
+  width: 56px;
+  height: 2px;
+  border-radius: var(--radius-round);
   background: linear-gradient(90deg, var(--showcase-accent), transparent);
   content: '';
 }
@@ -1267,11 +1259,13 @@
 
 .showcase .ui-showcase-card--open:hover,
 .showcase .ui-showcase-card--open:focus-visible {
+  background:
+    radial-gradient(85% 90% at 85% 0%, var(--showcase-accent-soft), transparent 72%),
+    var(--showcase-panel-raised);
   box-shadow:
     var(--showcase-shadow-lg),
-    inset 0 0 0 1px var(--showcase-accent-line),
-    0 0 28px var(--showcase-accent-soft);
-  transform: translateY(-4px);
+    inset 0 0 0 1px var(--showcase-accent-line);
+  transform: translateY(-2px);
 }
 
 .showcase .ui-showcase-card__top {
@@ -1354,13 +1348,12 @@
   position: absolute;
   z-index: -1;
   inset: 0;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   background: linear-gradient(180deg, var(--showcase-board-top), var(--showcase-board-bottom));
   box-shadow:
-    inset 0 0 0 1px var(--showcase-accent-line),
-    0 6px 16px var(--showcase-board-shadow);
+    inset 0 0 0 1px var(--showcase-panel-border-strong),
+    0 4px 12px var(--showcase-board-shadow);
   content: '';
-  transform: skewX(-10deg);
 }
 
 .showcase .ui-showcase-board::after {
@@ -1386,7 +1379,7 @@
   text-shadow: none;
 }
 
-/* Upcoming: slanted plates ------------------------------------------------- */
+/* Upcoming: rounded ambient cards ------------------------------------------ */
 
 .showcase .ui-showcase-upcoming {
   position: relative;
@@ -1396,23 +1389,24 @@
   align-items: center;
   gap: 16px;
   min-height: 112px;
-  padding: 14px 30px;
+  padding: 16px 20px;
 }
 
 .showcase .ui-showcase-upcoming::before {
   position: absolute;
   z-index: -1;
   inset: 0;
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-xl);
   background:
-    linear-gradient(100deg, var(--showcase-accent-soft) 0%, transparent 40%),
-    linear-gradient(180deg, var(--showcase-panel-raised), var(--showcase-panel));
+    radial-gradient(80% 100% at 0% 0%, var(--showcase-accent-soft), transparent 55%),
+    var(--showcase-panel);
   box-shadow:
     var(--showcase-shadow-sm),
     inset 0 0 0 1px var(--showcase-panel-border);
   content: '';
-  transform: skewX(-10deg);
-  transition: box-shadow 0.2s;
+  transition:
+    background-color var(--duration-hover) var(--ease),
+    opacity var(--duration-hover) var(--ease);
 }
 
 .showcase .ui-showcase-upcoming--open {
@@ -1421,10 +1415,12 @@
 
 .showcase .ui-showcase-upcoming--open:hover::before,
 .showcase .ui-showcase-upcoming--open:focus-visible::before {
+  background:
+    radial-gradient(80% 100% at 0% 0%, var(--showcase-accent-soft), transparent 65%),
+    var(--showcase-panel-raised);
   box-shadow:
     var(--showcase-shadow-lg),
-    inset 0 0 0 1px var(--showcase-accent-line),
-    0 0 26px var(--showcase-accent-soft);
+    inset 0 0 0 1px var(--showcase-accent-line);
 }
 
 .showcase .ui-showcase-upcoming__body {
@@ -1522,27 +1518,28 @@
   position: relative;
   isolation: isolate;
   display: grid;
-  grid-template-columns: auto 150px minmax(0, 1fr) auto;
+  grid-template-columns: auto 120px minmax(0, 1fr) auto;
   align-items: center;
   gap: 24px;
   min-height: 100px;
-  margin: 0 8px;
-  padding-right: 34px;
+  margin: 0;
+  padding-right: 24px;
+  overflow: hidden;
+  border-radius: var(--radius-xl);
 }
 
 .showcase .ui-showcase-band::before {
   position: absolute;
   z-index: -2;
   inset: 0;
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-xl);
   background:
-    linear-gradient(90deg, transparent 60%, var(--showcase-accent-soft)),
-    linear-gradient(180deg, var(--showcase-panel-raised), var(--showcase-panel));
+    radial-gradient(65% 120% at 95% 50%, var(--showcase-accent-soft), transparent 70%),
+    var(--showcase-panel);
   box-shadow:
     var(--showcase-shadow-lg),
     inset 0 0 0 1px var(--showcase-panel-border);
   content: '';
-  transform: skewX(-12deg);
 }
 
 .showcase .ui-showcase-band__plate {
@@ -1551,11 +1548,11 @@
   display: flex;
   align-items: center;
   align-self: stretch;
-  gap: 14px;
+  gap: 12px;
   margin: 0;
-  padding: 0 30px 0 36px;
+  padding: 0 28px;
   color: var(--showcase-on-accent);
-  font: italic 800 var(--showcase-font-30) / 1 var(--showcase-font-display);
+  font: 800 var(--showcase-font-28) / 1 var(--showcase-font-display);
   white-space: nowrap;
 }
 
@@ -1563,17 +1560,16 @@
   position: absolute;
   z-index: -1;
   inset: 0;
-  border-radius: var(--radius-md) 0 0 var(--radius-md);
-  background: linear-gradient(90deg, var(--showcase-plate-bottom), var(--showcase-plate-top));
-  box-shadow: 10px 0 28px var(--showcase-accent-glow);
+  border-radius: var(--radius-xl) 0 0 var(--radius-xl);
+  background: linear-gradient(135deg, var(--showcase-plate-top), var(--showcase-plate-bottom));
+  box-shadow: 10px 0 24px var(--showcase-accent-glow);
   content: '';
-  transform: skewX(-12deg);
 }
 
 .showcase .ui-showcase-band__mark {
-  height: 22px;
+  height: 20px;
   background: currentColor;
-  opacity: 0.6;
+  opacity: 0.65;
 }
 
 .showcase .ui-showcase-band__checks {
@@ -1592,8 +1588,7 @@
     var(--showcase-mask) 50%,
     transparent
   );
-  opacity: 0.35;
-  transform: skewX(-12deg);
+  opacity: 0.28;
 }
 
 .showcase .ui-showcase-band__items {
@@ -1641,10 +1636,14 @@
 
 .showcase .ui-showcase-band__sep {
   flex: none;
-  width: 2px;
-  height: 58px;
-  background: linear-gradient(180deg, transparent, var(--showcase-accent), transparent);
-  transform: skewX(-12deg);
+  width: 1px;
+  height: 52px;
+  background: linear-gradient(
+    180deg,
+    transparent,
+    var(--showcase-panel-border-strong),
+    transparent
+  );
 }
 
 .showcase .ui-showcase-band__action {

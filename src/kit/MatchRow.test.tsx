@@ -130,17 +130,28 @@ describe('MatchRow', () => {
     expect(onClick).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps a team action next to its own name and out of a clickable row', async () => {
+  it('keeps a team action next to its own name and delegates row clicks outside nested buttons', async () => {
     const onClick = vi.fn();
+    const onHomeStar = vi.fn();
     await app.render(
       <MatchRow
-        home={{ ...HOME, action: <button type="button">Дом</button> }}
+        home={{
+          ...HOME,
+          action: (
+            <button type="button" onClick={onHomeStar}>
+              Дом
+            </button>
+          ),
+        }}
         away={{ ...AWAY, action: <button type="button">Гости</button> }}
+        actions={<button type="button">Смотреть</button>}
+        ariaLabel="Открыть Арсенал — Челси"
         onClick={onClick}
       />,
     );
-    const row = app.host.querySelector('.ui-match-row')!;
+    const row = app.host.querySelector<HTMLElement>('.ui-match-row')!;
     expect(row.tagName).toBe('DIV');
+    expect(row.getAttribute('aria-label')).toBe('Открыть Арсенал — Челси');
     const homeTeam = row.querySelector('.ui-match-row__team--home')!;
     const awayTeam = row.querySelector('.ui-match-row__team--away')!;
     const classes = (element: Element) => [...element.children].map((child) => child.className);
@@ -152,6 +163,16 @@ describe('MatchRow', () => {
     );
     expect(homeTeam.querySelector('.ui-match-row__team-action')?.textContent).toBe('Дом');
     expect(awayTeam.querySelector('.ui-match-row__team-action')?.textContent).toBe('Гости');
+
+    await click(homeTeam.querySelector('button')!);
+    expect(onHomeStar).toHaveBeenCalledTimes(1);
+    expect(onClick).not.toHaveBeenCalled();
+
+    await click(row.querySelector('.ui-match-row__actions button')!);
+    expect(onClick).not.toHaveBeenCalled();
+
+    await click(homeTeam.querySelector<HTMLElement>('.ui-match-row__team-name')!);
+    expect(onClick).toHaveBeenCalledTimes(1);
   });
 
   it('shows one badge next to the competition and reserves its track', async () => {

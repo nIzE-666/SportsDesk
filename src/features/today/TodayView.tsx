@@ -253,13 +253,29 @@ function WeekView({
 function LiveNowBlock({
   matches,
   pitchMatches,
+  teams,
   onOpenMatch,
 }: {
   matches: readonly LiveMatch[];
   pitchMatches: readonly PitchMatchReference[];
+  teams: readonly TeamCatalogueEntry[];
   onOpenMatch: (matchId: string, leagueId?: string) => void;
 }) {
   const spoilers = useSpoilerSet();
+  const imageByClubKey = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const team of teams) {
+      if (team.image_url) map.set(clubKey(team.name), team.image_url);
+    }
+    for (const { match } of pitchMatches) {
+      if (match.home_team.image_url)
+        map.set(clubKey(match.home_team.name), match.home_team.image_url);
+      if (match.away_team.image_url)
+        map.set(clubKey(match.away_team.name), match.away_team.image_url);
+    }
+    return map;
+  }, [teams, pitchMatches]);
+
   if (!matches.length) return null;
   return (
     <section className="panel today-block" data-block="live">
@@ -270,6 +286,13 @@ function LiveNowBlock({
         {matches.map((match) => {
           const minute = minuteLabel(match.minute);
           const pitchMatchId = findPitchMatchId(match, pitchMatches);
+          const pitchRef = pitchMatchId
+            ? pitchMatches.find((item) => item.match.id === pitchMatchId)
+            : undefined;
+          const homeImageUrl =
+            pitchRef?.match.home_team.image_url ?? imageByClubKey.get(match.home.clubKey) ?? null;
+          const awayImageUrl =
+            pitchRef?.match.away_team.image_url ?? imageByClubKey.get(match.away.clubKey) ?? null;
           const hidden =
             spoilers.has(spoilerKey('football', pitchMatchId ?? match.id)) ||
             spoilers.has(spoilerKey('football', match.id));
@@ -279,11 +302,16 @@ function LiveNowBlock({
                 size="compact"
                 status="live"
                 minute={minute}
-                home={{ name: match.home.name }}
-                away={{ name: match.away.name }}
+                home={{ name: match.home.name, imageUrl: homeImageUrl }}
+                away={{ name: match.away.name, imageUrl: awayImageUrl }}
                 score={{ home: match.score.home, away: match.score.away }}
                 hideScore={hidden}
                 competition={competitionLabel(match)}
+                onClick={
+                  pitchMatchId
+                    ? () => onOpenMatch(pitchMatchId, match.leagueId ?? undefined)
+                    : undefined
+                }
                 actions={
                   <>
                     {pitchMatchId && (
@@ -503,7 +531,12 @@ function TodayOverview({
       <CatchUpPanel block onOpen={openCatchUpEvent} onVisibilityChange={setCatchupVisible} />
     ),
     live: (
-      <LiveNowBlock matches={liveMatches} pitchMatches={pitchMatches} onOpenMatch={onOpenMatch} />
+      <LiveNowBlock
+        matches={liveMatches}
+        pitchMatches={pitchMatches}
+        teams={data.football.teams}
+        onOpenMatch={onOpenMatch}
+      />
     ),
     upcoming: <UpcomingBlock data={data} onOpenMatch={onOpenMatch} onOpenWeekend={onOpenWeekend} />,
     teams: <MyTeamsBlock data={data} onOpenTeam={onOpenTeam} onOpenF1={onOpenF1} />,

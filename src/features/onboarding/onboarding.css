@@ -1,7 +1,8 @@
-/* First-run wizard: a kit dialog with its own steps. */
+/* First-run wizard: a Liquid Glass --radius-xl dialog with its own steps. */
 .ui-dialog.onboarding-card {
   max-width: 640px;
   padding-bottom: 0;
+  border-radius: var(--radius-xl);
   overflow: hidden;
 }
 
@@ -19,8 +20,8 @@
 .ui-dialog.onboarding-card .ui-dialog__footer {
   flex-shrink: 0;
   padding: var(--space-16) 0 var(--space-24);
-  border-top: 1px solid var(--color-border);
-  background: var(--color-surface-3);
+  border-top: 1px solid var(--surface-stroke);
+  background: transparent;
 }
 
 .onboarding-meta {
@@ -33,7 +34,7 @@
 .onboarding-progress {
   height: 4px;
   border-radius: var(--radius-round);
-  background: var(--color-border);
+  background: var(--color-surface-2);
   overflow: hidden;
 }
 
@@ -41,6 +42,7 @@
   display: block;
   width: var(--value);
   height: 100%;
+  border-radius: var(--radius-round);
   background: var(--color-accent);
   transition: width var(--duration-page) var(--ease);
 }
@@ -51,6 +53,64 @@
   gap: var(--space-12);
   font-size: var(--text-13);
   line-height: 1.55;
+  animation: onboarding-step-in var(--duration-page) var(--ease);
+}
+
+@keyframes onboarding-step-in {
+  from {
+    opacity: 0;
+    transform: translateY(var(--space-4));
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* Responsive pill-card grid for selecting the primary football league. */
+.onboarding-league-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(156px, 1fr));
+  gap: var(--space-8);
+}
+
+.onboarding-league-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--control-md);
+  padding: var(--space-8) var(--space-16);
+  border: 1px solid var(--surface-stroke);
+  border-radius: var(--radius-round);
+  background: var(--color-surface-2);
+  color: var(--color-text);
+  font-family: var(--font-family);
+  font-size: var(--text-13);
+  font-weight: var(--weight-medium);
+  text-align: center;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-hover) var(--ease),
+    border-color var(--duration-hover) var(--ease),
+    color var(--duration-hover) var(--ease),
+    transform var(--duration-hover) var(--ease);
+}
+
+.onboarding-league-pill:hover {
+  border-color: var(--surface-stroke-strong);
+  background: var(--color-surface-3);
+}
+
+.onboarding-league-pill:active {
+  transform: scale(var(--press-scale));
+}
+
+.onboarding-league-pill.is-active,
+.onboarding-league-pill[aria-checked='true'] {
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+  font-weight: var(--weight-semibold);
 }
 
 .onboarding-body p {
@@ -84,7 +144,7 @@
 
 .onboarding-module-group {
   padding-top: var(--space-12);
-  border-top: 1px solid var(--color-border);
+  border-top: 1px solid var(--surface-stroke);
 }
 
 .onboarding-module-title {

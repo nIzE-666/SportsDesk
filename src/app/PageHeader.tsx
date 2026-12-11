@@ -12,6 +12,7 @@ interface PageHeaderProps {
   leagueId: string;
   sport: 'football' | 'f1';
   canBack: boolean;
+  scrolled?: boolean;
   onBack: () => void;
   onNavigate: (route: ShellRoute) => void;
   onSearchTarget: (target: SearchTarget) => void;
@@ -24,6 +25,7 @@ export function PageHeader({
   leagueId,
   sport,
   canBack,
+  scrolled = false,
   onBack,
   onNavigate,
   onSearchTarget,
@@ -41,7 +43,7 @@ export function PageHeader({
   };
   const football = route.kind === 'football' || route.kind === 'football-match';
   return (
-    <header className="shell-header">
+    <header className="shell-header" data-scrolled={scrolled ? 'true' : undefined}>
       <div className="shell-header-bar">
         {canBack && (
           <IconButton

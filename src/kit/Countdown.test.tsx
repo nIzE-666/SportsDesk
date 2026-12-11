@@ -186,4 +186,25 @@ describe('Countdown', () => {
     });
     expect(digits()).toBe('00:00:17');
   });
+
+  it('unsubscribes from the 1-second timer once targetMs <= current', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    const clock = vi.fn(() => Date.now());
+    await app.render(
+      <Countdown target={targetFrom(2 * SECOND)} endedLabel="Матч начался" now={clock} />,
+    );
+    clock.mockClear();
+
+    await act(async () => {
+      vi.advanceTimersByTime(2 * SECOND);
+    });
+    expect(digits()).toBe('Матч начался');
+    const callsAtEnd = clock.mock.calls.length;
+
+    await act(async () => {
+      vi.advanceTimersByTime(5 * SECOND);
+    });
+    expect(clock.mock.calls.length).toBe(callsAtEnd);
+  });
 });

@@ -1,12 +1,19 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import { MonitorPlay, Star, Tv, Wifi, WifiOff } from 'lucide-react';
 
 import { Button, EmptyState, IconButton, StatTile } from '../../kit';
 import type { KinoChannel } from './watchShared';
 
-function ChannelLogo({ channel, tile = false }: { channel: KinoChannel; tile?: boolean }) {
+const ChannelLogo = memo(function ChannelLogo({
+  channel,
+  tile = false,
+}: {
+  channel: KinoChannel;
+  tile?: boolean;
+}) {
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
   const showImage = Boolean(channel.logo && failedUrl !== channel.logo);
+  const size = tile ? 48 : 30;
   return (
     <span className={tile ? 'watch-channel-logo watch-channel-logo--tile' : 'watch-channel-logo'}>
       {showImage ? (
@@ -14,39 +21,48 @@ function ChannelLogo({ channel, tile = false }: { channel: KinoChannel; tile?: b
           key={channel.logo}
           src={channel.logo}
           alt=""
+          width={size}
+          height={size}
           loading="lazy"
+          decoding="async"
           onError={() => setFailedUrl(channel.logo ?? null)}
         />
       ) : (
-        <Tv size={tile ? 26 : 16} aria-hidden />
+        <Tv size={tile ? 24 : 16} aria-hidden />
       )}
     </span>
   );
+});
+
+export interface ChannelItemProps {
+  channel: KinoChannel;
+  active: boolean;
+  favorite: boolean;
+  layout: 'row' | 'tile';
+  onSelect?: () => void;
+  onToggleFavorite?: () => void;
+  onSelectId?: (id: number) => void;
+  onToggleFavoriteId?: (id: number) => void;
 }
 
 /** One catalog entry; `layout` only changes the shape, not the content or actions. */
-export function ChannelItem({
+export const ChannelItem = memo(function ChannelItem({
   channel,
   active,
   favorite,
   layout,
   onSelect,
   onToggleFavorite,
-}: {
-  channel: KinoChannel;
-  active: boolean;
-  favorite: boolean;
-  layout: 'row' | 'tile';
-  onSelect: () => void;
-  onToggleFavorite: () => void;
-}) {
+  onSelectId,
+  onToggleFavoriteId,
+}: ChannelItemProps) {
   const available = Boolean(channel.url);
   return (
     <li className={`watch-channel watch-channel--${layout}${active ? ' is-active' : ''}`}>
       <Button
         variant="quiet"
         className="watch-channel-main"
-        onClick={onSelect}
+        onClick={() => (onSelectId ? onSelectId(channel.id) : onSelect?.())}
         aria-current={active ? 'true' : undefined}
         title={channel.title}
       >
@@ -67,11 +83,11 @@ export function ChannelItem({
         icon={<Star size={14} aria-hidden fill={favorite ? 'currentColor' : 'none'} />}
         aria-label={`${favorite ? 'Убрать из избранного' : 'В избранное'}: ${channel.title}`}
         aria-pressed={favorite}
-        onClick={onToggleFavorite}
+        onClick={() => (onToggleFavoriteId ? onToggleFavoriteId(channel.id) : onToggleFavorite?.())}
       />
     </li>
   );
-}
+});
 
 /** The stage before a channel is picked: a kit empty state, real counts and the shortcuts. */
 export function ChannelInfoPanel({
@@ -87,7 +103,7 @@ export function ChannelInfoPanel({
         className="watch-info-empty"
         icon={<MonitorPlay size={20} aria-hidden />}
         title="Выберите канал"
-        message="Список каналов слева."
+        message="Выберите канал из каталога."
       />
       <div className="watch-info-facts">
         <StatTile label="Каналов в каталоге" value={channelsCount} />
@@ -99,6 +115,9 @@ export function ChannelInfoPanel({
         </li>
         <li>
           <kbd>M</kbd> звук вкл / выкл
+        </li>
+        <li>
+          <kbd>T</kbd> режим кинотеатра
         </li>
         <li>
           <kbd>F</kbd> на весь экран, <kbd>Esc</kbd> выйти

@@ -1,4 +1,4 @@
-import { X } from 'lucide-react';
+import { AlertCircle, X } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { IconButton } from './Button';
 import { cx } from './classes';
@@ -24,10 +24,15 @@ export function Toast({
 }: ToastProps) {
   return (
     <div
-      className={cx('ui-toast', className)}
+      className={cx('ui-toast', tone === 'error' && 'ui-toast--error', className)}
       role={tone === 'error' ? 'alert' : 'status'}
       aria-live={tone === 'error' ? 'assertive' : 'polite'}
     >
+      {tone === 'error' && (
+        <span className="ui-toast__icon" aria-hidden="true">
+          <AlertCircle size={16} />
+        </span>
+      )}
       <span className="ui-toast__message">{message}</span>
       {action != null && <span className="ui-toast__action">{action}</span>}
       {onDismiss && (

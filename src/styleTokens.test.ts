@@ -46,7 +46,13 @@ const TEXT_TOKENS = new Set([
     ...readFileSync(join(ROOT, TOKENS_FILE), 'utf8').matchAll(/^\s*(--showcase-font-[\d-]+):/gm),
   ].map((match) => match[1]!),
 ]);
-const RADIUS_TOKENS = new Set(['--radius-sm', '--radius-md', '--radius-lg', '--radius-round']);
+const RADIUS_TOKENS = new Set([
+  '--radius-sm',
+  '--radius-md',
+  '--radius-lg',
+  '--radius-xl',
+  '--radius-round',
+]);
 const TOKEN_VALUE = /^var\((--[a-z0-9-]+)\)$/i;
 
 /** Old element classes that the kit replaced; no screen may name them again. */
@@ -220,7 +226,7 @@ describe('style tokens', () => {
           border-color: currentColor;
           outline-color: inherit;
           font-size: var(--text-14);
-          border-radius: var(--radius-md) 0 inherit;
+          border-radius: var(--radius-md) var(--radius-xl) 0 inherit;
         }`,
       ),
     ).toEqual({ colors: 0, fontSizes: 0, radii: 0 });
@@ -231,7 +237,7 @@ describe('style tokens', () => {
       countInFile(
         `.sample {
           font-size: var(--text-15);
-          border-radius: var(--radius-xl) 50%;
+          border-radius: var(--radius-2xl) 50%;
         }`,
       ),
     ).toEqual({ colors: 0, fontSizes: 1, radii: 1 });

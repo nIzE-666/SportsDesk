@@ -116,7 +116,9 @@ describe('Toast', () => {
 
   it('is an alert for an error', async () => {
     await app.render(<Toast message="Не удалось сохранить" tone="error" />);
-    expect(app.host.querySelector('.ui-toast')?.getAttribute('role')).toBe('alert');
+    const toast = app.host.querySelector('.ui-toast');
+    expect(toast?.getAttribute('role')).toBe('alert');
+    expect(toast?.classList.contains('ui-toast--error')).toBe(true);
   });
 });
 

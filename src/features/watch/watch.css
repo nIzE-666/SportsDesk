@@ -1,4 +1,4 @@
-/* «Смотреть»: the channel catalog, the player stage and its dialogs.
+/* «Смотреть»: Modern YouTube theater layout + Optical Liquid Glass controls.
    Every colour, font size and radius comes from src/tokens.css. */
 
 .watch-root {
@@ -7,14 +7,16 @@
   display: flex;
   flex-direction: column;
   color: var(--color-text);
-  background: var(--color-bg);
+  background: transparent;
 }
 
-/* The catalog and the player fill the content area; lists scroll inside it. */
-main.shell-content:has(.watch-root) {
+/* Fill the content viewport cleanly without double scrollbars when Watch is active. */
+main.shell-content:has(> .content-inner > .route-watch-slot:not([hidden])) {
   flex: 1;
+  padding-bottom: var(--space-16);
 }
 
+.content-inner:has(> .route-watch-slot:not([hidden])),
 .content-inner:has(> .watch-root) {
   height: 100%;
 }
@@ -82,9 +84,9 @@ main.shell-content:has(.watch-root) {
   gap: var(--space-8);
   align-items: center;
   padding: var(--space-16);
-  border-radius: var(--radius-md);
-  background: var(--color-bg);
-  border: 1px dashed var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-2);
+  border: 1px solid var(--surface-stroke);
 }
 
 .watch-code-label {
@@ -151,39 +153,29 @@ main.shell-content:has(.watch-root) {
   justify-content: center;
 }
 
-/* Top bar --------------------------------------------------------------- */
-.watch-topbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-12);
-  padding: var(--space-12) var(--space-16);
-  border-bottom: 1px solid var(--color-border);
-  flex: none;
-}
-
-.watch-topbar-left,
-.watch-topbar-right {
-  display: flex;
-  align-items: center;
-  gap: var(--space-8);
-}
-
-/* Layout ----------------------------------------------------------------- */
+/* Modern YouTube Layout (Left: Stage, Right: Rounded Catalog Card) ------ */
 .watch-layout {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: 300px minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) 336px;
+  gap: var(--space-16);
 }
 
-/* Catalog ---------------------------------------------------------------- */
+.watch-layout--theater {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* Right Channel Catalog Card -------------------------------------------- */
 .watch-rail {
-  border-right: 1px solid var(--color-border);
   display: flex;
   flex-direction: column;
   min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--surface-stroke);
+  border-radius: var(--radius-xl);
   background: var(--color-surface-1);
+  box-shadow: var(--shadow-card);
 }
 
 .watch-rail-search {
@@ -204,11 +196,11 @@ main.shell-content:has(.watch-root) {
   width: 100%;
   height: var(--control-md);
   padding: 0 var(--control-md) 0 var(--space-32);
-  border-radius: var(--radius-md);
-  border: 1px solid var(--color-border);
-  background: var(--color-bg);
+  border-radius: var(--radius-round);
+  border: 1px solid var(--surface-stroke);
+  background: var(--color-surface-2);
   color: var(--color-text);
-  font-size: var(--text-14);
+  font-size: var(--text-13);
 }
 
 .watch-rail-search input::-webkit-search-cancel-button {
@@ -216,15 +208,15 @@ main.shell-content:has(.watch-root) {
   appearance: none;
 }
 
-.watch-rail-search input:focus {
-  border-color: var(--color-accent);
+.watch-rail-search input:focus-visible {
+  border-color: transparent;
   outline: 2px solid var(--color-accent);
   outline-offset: 1px;
 }
 
 .watch-search-clear {
   position: absolute;
-  right: var(--space-12);
+  right: var(--space-16);
 }
 
 .watch-filter-row {
@@ -273,11 +265,16 @@ main.shell-content:has(.watch-root) {
 }
 
 .watch-catalog {
-  padding: var(--space-8);
+  padding: var(--space-8) var(--space-12) var(--space-12);
+}
+
+.watch-group {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 220px;
 }
 
 .watch-group + .watch-group {
-  margin-top: var(--space-12);
+  margin-top: var(--space-16);
 }
 
 .watch-group-title {
@@ -304,7 +301,7 @@ main.shell-content:has(.watch-root) {
 
 .watch-catalog--grid .watch-channel-list {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(124px, 1fr));
   gap: var(--space-8);
 }
 
@@ -316,15 +313,15 @@ main.shell-content:has(.watch-root) {
   min-width: 0;
   padding-right: var(--space-4);
   border-radius: var(--radius-md);
+  transition: background-color var(--duration-hover) var(--ease);
 }
 
 .watch-channel:hover {
-  background: var(--color-surface-2);
+  background: var(--surface-hover);
 }
 
 .watch-channel.is-active {
   background: var(--color-accent-soft);
-  outline: 1px solid var(--color-accent);
 }
 
 .ui-button.watch-channel-main {
@@ -334,6 +331,7 @@ main.shell-content:has(.watch-root) {
   min-height: var(--control-lg);
   justify-content: flex-start;
   padding: var(--space-8);
+  border-radius: var(--radius-md);
   color: var(--color-text);
   font-size: var(--text-13);
   text-align: left;
@@ -366,9 +364,9 @@ main.shell-content:has(.watch-root) {
   width: 30px;
   height: 30px;
   overflow: hidden;
-  border: 1px solid var(--color-border);
+  border: 1px solid var(--surface-stroke);
   border-radius: var(--radius-sm);
-  background: var(--color-bg);
+  background: var(--color-surface-2);
   color: var(--color-text-tertiary);
 }
 
@@ -393,36 +391,39 @@ main.shell-content:has(.watch-root) {
 }
 
 .watch-channel-availability.is-off {
-  color: var(--color-text-secondary);
+  color: var(--color-text-tertiary);
 }
 
 .watch-channel--tile {
   flex-direction: column;
   padding: 0;
-  border: 1px solid var(--color-border);
+  border: 1px solid var(--surface-stroke);
+  border-radius: var(--radius-lg);
   background: var(--color-surface-2);
   transition:
     border-color var(--duration-hover) var(--ease),
-    background var(--duration-hover) var(--ease);
+    background-color var(--duration-hover) var(--ease);
 }
 
 .watch-channel--tile:hover {
-  border-color: var(--color-accent);
+  border-color: var(--surface-stroke-strong);
+  background: var(--color-surface-3);
 }
 
 .watch-channel--tile.is-active {
   border-color: var(--color-accent);
-  outline: 0;
-  box-shadow: 0 0 0 1px var(--color-accent);
+  background: var(--color-accent-soft);
 }
 
+/* Reserve top 32px inside the tile for availability & favourite star so they never overlap the logo. */
 .watch-channel--tile .ui-button.watch-channel-main {
   flex-direction: column;
   align-items: center;
   justify-content: flex-start;
   width: 100%;
   min-height: 0;
-  padding: var(--space-12) var(--space-8);
+  padding: var(--space-32) var(--space-8) var(--space-12);
+  border-radius: var(--radius-lg);
   white-space: normal;
 }
 
@@ -449,7 +450,7 @@ main.shell-content:has(.watch-root) {
 .watch-channel--tile .watch-channel-availability {
   position: absolute;
   top: var(--space-8);
-  left: var(--space-8);
+  left: var(--space-12);
 }
 
 .watch-channel--tile .watch-fav-toggle {
@@ -458,18 +459,47 @@ main.shell-content:has(.watch-root) {
   right: var(--space-4);
 }
 
-/* Stage ------------------------------------------------------------------ */
+/* Stage & Static Ambient Light (0% GPU cost) ---------------------------- */
 .watch-stage {
+  position: relative;
+  isolation: isolate;
   min-width: 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  background: var(--color-bg);
-  overflow: hidden;
+  gap: var(--space-12);
 }
 
-.watch-stage > .watch-event-panel {
-  margin: var(--space-16) var(--space-16) 0;
+.watch-stage::before {
+  position: absolute;
+  z-index: -1;
+  inset: calc(-1 * var(--space-16));
+  background: var(--watch-ambient-glow);
+  pointer-events: none;
+  content: '';
+}
+
+.watch-stage-card {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+}
+
+.watch-stage-card > .watch-info-panel {
+  border: 1px solid var(--surface-stroke);
+  border-radius: var(--radius-xl);
+  background: var(--color-surface-1);
+  box-shadow: var(--shadow-card);
+}
+
+.watch-player-pane {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
 }
 
 .watch-player-shell {
@@ -479,8 +509,16 @@ main.shell-content:has(.watch-root) {
   flex-direction: column;
 }
 
-.watch-player-shell.is-fullscreen {
-  background: var(--color-bg);
+/* Fullscreen: pure dark scrim canvas, zero rounded corners, no bottom info bar! */
+.watch-player-shell.is-fullscreen,
+.watch-player-shell:fullscreen {
+  gap: 0;
+  background: var(--color-scrim);
+}
+
+.watch-player-shell.is-fullscreen .watch-infobar,
+.watch-player-shell:fullscreen .watch-infobar {
+  display: none;
 }
 
 .watch-player-canvas {
@@ -490,8 +528,19 @@ main.shell-content:has(.watch-root) {
   display: flex;
   align-items: center;
   justify-content: center;
+  overflow: hidden;
+  border-radius: var(--radius-xl);
   background: var(--color-scrim);
+  box-shadow:
+    var(--shadow-card),
+    inset 0 0 0 1px var(--glass-stroke);
   cursor: default;
+}
+
+.watch-player-shell.is-fullscreen .watch-player-canvas,
+.watch-player-shell:fullscreen .watch-player-canvas {
+  border-radius: 0;
+  box-shadow: none;
 }
 
 .watch-player-canvas.is-interactive {
@@ -505,7 +554,8 @@ main.shell-content:has(.watch-root) {
   background: var(--color-scrim);
 }
 
-.watch-player-shell.is-fullscreen .watch-video {
+.watch-player-shell.is-fullscreen .watch-video,
+.watch-player-shell:fullscreen .watch-video {
   max-height: 100vh;
 }
 
@@ -568,37 +618,51 @@ main.shell-content:has(.watch-root) {
   gap: var(--space-8);
   padding: var(--space-8) var(--space-16);
   border-radius: var(--radius-round);
-  background: color-mix(in srgb, var(--color-scrim) 78%, transparent);
-  border: 1px solid color-mix(in srgb, var(--color-border-strong) 70%, transparent);
+  background: var(--glass-player-bg);
+  box-shadow:
+    var(--shadow-1),
+    inset 0 1px 0 var(--glass-highlight),
+    inset 0 0 0 1px var(--glass-stroke);
   color: var(--color-text);
   font-size: var(--text-13);
   font-weight: var(--weight-medium);
-  box-shadow: var(--shadow-1);
   pointer-events: none;
   z-index: var(--layer-sticky);
 }
 
-.watch-player-title {
+.watch-player-title.ui-badge {
   position: absolute;
   top: var(--space-16);
   left: var(--space-16);
+  padding: var(--space-8) var(--space-12);
+  border: 0;
+  background: var(--glass-player-bg);
+  color: var(--color-text);
+  box-shadow:
+    var(--shadow-1),
+    inset 0 1px 0 var(--glass-highlight),
+    inset 0 0 0 1px var(--glass-stroke);
   transition: opacity var(--duration-page) var(--ease);
   z-index: var(--layer-sticky);
   pointer-events: none;
 }
 
+/* Floating Optical Dark Glass Controls — ZERO backdrop-filter over video! */
 .watch-player-controls {
   position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
+  inset: auto var(--space-16) var(--space-16) var(--space-16);
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-8);
-  padding: var(--space-12) var(--space-16);
-  background: var(--color-surface-2);
-  border-top: 1px solid var(--color-border);
+  padding: var(--space-8) var(--space-12);
+  border: 0;
+  border-radius: var(--radius-lg);
+  background: var(--glass-player-bg);
+  box-shadow:
+    var(--shadow-2),
+    inset 0 1px 0 var(--glass-highlight),
+    inset 0 0 0 1px var(--glass-stroke);
   transition:
     opacity var(--duration-page) var(--ease),
     transform var(--duration-page) var(--ease);
@@ -619,7 +683,7 @@ main.shell-content:has(.watch-root) {
 }
 
 .watch-volume {
-  width: 80px;
+  width: 72px;
   accent-color: var(--color-accent);
 }
 
@@ -642,8 +706,8 @@ main.shell-content:has(.watch-root) {
   align-items: center;
   padding: 2px var(--space-8);
   border-radius: var(--radius-round);
-  border: 1px solid var(--color-border);
-  background: var(--color-surface-3);
+  border: 1px solid var(--glass-stroke);
+  background: var(--glass-pill-bg);
   color: var(--color-text-secondary);
   font-size: var(--text-12);
   font-weight: var(--weight-medium);
@@ -653,22 +717,22 @@ main.shell-content:has(.watch-root) {
 
 .watch-buffer-pill.is-low {
   border-color: color-mix(in srgb, var(--color-warning) 55%, transparent);
-  background: color-mix(in srgb, var(--color-warning) 14%, transparent);
+  background: color-mix(in srgb, var(--color-warning) 16%, transparent);
   color: var(--color-warning);
 }
 
 .watch-buffer-pill.is-healthy {
   border-color: color-mix(in srgb, var(--color-win) 40%, transparent);
-  background: color-mix(in srgb, var(--color-win) 12%, transparent);
+  background: color-mix(in srgb, var(--color-win) 14%, transparent);
   color: var(--color-text-secondary);
 }
 
 .ui-button.watch-live-jump {
   height: var(--control-sm);
-  padding: 0 var(--space-8);
+  padding: 0 var(--space-12);
   border-radius: var(--radius-round);
   border: 1px solid color-mix(in srgb, var(--color-live) 45%, transparent);
-  background: color-mix(in srgb, var(--color-live) 12%, transparent);
+  background: color-mix(in srgb, var(--color-live) 14%, transparent);
   color: var(--color-text);
   font-size: var(--text-12);
   font-weight: var(--weight-semibold);
@@ -677,7 +741,7 @@ main.shell-content:has(.watch-root) {
 
 .ui-button.watch-live-jump:hover:not(:disabled) {
   border-color: var(--color-live);
-  background: color-mix(in srgb, var(--color-live) 22%, transparent);
+  background: color-mix(in srgb, var(--color-live) 24%, transparent);
 }
 
 .watch-player-spacer {
@@ -685,40 +749,135 @@ main.shell-content:has(.watch-root) {
   min-width: 0;
 }
 
-.watch-level-select {
+/* Custom Optical Glass Pill Popovers for Buffer & Quality ---------------- */
+.watch-pill-menu {
+  position: relative;
   display: inline-flex;
-  align-items: center;
-  gap: var(--space-4);
   flex-shrink: 0;
-  font-size: var(--text-12);
 }
 
-.watch-level-select select {
-  background: var(--color-surface-3);
+.ui-button.watch-pill-menu__trigger {
+  gap: var(--space-4);
+  padding: 0 var(--space-12);
+  border: 1px solid var(--glass-stroke);
+  background: var(--glass-pill-bg);
   color: var(--color-text);
-  border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-sm);
-  padding: var(--space-4) var(--space-8);
   font-size: var(--text-12);
 }
 
-.watch-level-select select:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 1px;
+.ui-button.watch-pill-menu__trigger:hover:not(:disabled) {
+  border-color: var(--glass-stroke-strong);
+  background: var(--surface-active);
 }
 
-.watch-player-foot {
+.watch-pill-menu__prefix {
+  color: var(--color-text-secondary);
+  font-weight: var(--weight-medium);
+}
+
+.watch-pill-menu__value {
+  font-weight: var(--weight-semibold);
+}
+
+.watch-pill-menu__trigger svg {
+  color: var(--color-text-secondary);
+  transition: transform var(--duration-hover) var(--ease);
+}
+
+.watch-pill-menu__trigger svg.is-open {
+  transform: rotate(180deg);
+}
+
+.watch-pill-menu__popover {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + var(--space-8));
+  z-index: var(--layer-dialog);
+  display: grid;
+  gap: var(--space-4);
+  min-width: 176px;
+  padding: var(--space-8);
+  border-radius: var(--radius-lg);
+  background: var(--glass-player-bg);
+  box-shadow:
+    var(--shadow-2),
+    inset 0 1px 0 var(--glass-highlight),
+    inset 0 0 0 1px var(--glass-stroke);
+}
+
+.watch-pill-menu__item {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
+  justify-content: space-between;
   gap: var(--space-12);
-  padding: var(--space-8) var(--space-16);
-  border-top: 1px solid var(--color-border);
-  background: var(--color-surface-1);
-  flex-wrap: wrap;
+  width: 100%;
+  padding: var(--space-8) var(--space-12);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-text);
+  font-family: var(--font-family);
+  font-size: var(--text-13);
+  font-weight: var(--weight-medium);
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
 }
 
-/* Info panel ------------------------------------------------------------- */
+.watch-pill-menu__item:hover {
+  background: var(--surface-hover);
+}
+
+.watch-pill-menu__item[aria-checked='true'] {
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+  font-weight: var(--weight-semibold);
+}
+
+/* YouTube Info Panel Below Video Stage ----------------------------------- */
+.watch-infobar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8) var(--space-12);
+  padding: var(--space-12) var(--space-16);
+  border: 1px solid var(--surface-stroke);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-1);
+  box-shadow: var(--shadow-card);
+  flex-shrink: 0;
+}
+
+.watch-infobar-left,
+.watch-infobar-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-8);
+  min-width: 0;
+}
+
+.watch-infobar-right {
+  margin-left: auto;
+}
+
+.watch-infobar-channel {
+  overflow: hidden;
+  color: var(--color-text);
+  font-size: var(--text-14);
+  font-weight: var(--weight-bold);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.watch-infobar-status {
+  color: var(--color-text-secondary);
+  font-size: var(--text-13);
+  font-weight: var(--weight-medium);
+}
+
+/* Info panel (before picking a channel) ---------------------------------- */
 .watch-info-panel {
   flex: 1;
   display: flex;
@@ -759,7 +918,7 @@ main.shell-content:has(.watch-root) {
   margin-right: var(--space-4);
   padding: 1px var(--space-8);
   border-radius: var(--radius-sm);
-  border: 1px solid var(--color-border);
+  border: 1px solid var(--surface-stroke);
   background: var(--color-surface-2);
   color: var(--color-text);
   font-size: var(--text-12);
@@ -768,46 +927,50 @@ main.shell-content:has(.watch-root) {
 
 /* Scrollbar -------------------------------------------------------------- */
 .watch-rail-list-wrap::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
 }
 
 .watch-rail-list-wrap::-webkit-scrollbar-thumb {
-  background: var(--color-border);
+  background: var(--surface-stroke-strong);
   border-radius: var(--radius-sm);
 }
 
 /* Responsive ------------------------------------------------------------- */
-@media (max-width: 1080px) {
-  .watch-layout {
-    grid-template-columns: 268px minmax(0, 1fr);
+@media (max-width: 1120px) {
+  .watch-layout:not(.watch-layout--theater) {
+    grid-template-columns: minmax(0, 1fr) 308px;
   }
+
   .watch-filter-row {
     gap: var(--space-4);
     padding: 0 var(--space-8) var(--space-8);
     flex-wrap: nowrap;
   }
+
   .watch-filter-row .ui-segmented__option {
-    padding: 0 var(--space-4);
+    padding: 0 var(--space-8);
   }
+
   .watch-view-toggle {
     flex-shrink: 0;
   }
+
   .watch-volume {
-    width: 60px;
+    width: 56px;
   }
 }
 
-@media (max-width: 760px) {
-  .watch-layout {
-    grid-template-columns: 1fr;
-    grid-template-rows: 240px minmax(0, 1fr);
+@media (max-width: 900px) {
+  .watch-layout:not(.watch-layout--theater) {
+    grid-template-columns: minmax(0, 1fr);
   }
+
+  .watch-player-canvas {
+    min-height: 280px;
+  }
+
   .watch-rail {
-    border-right: none;
-    border-bottom: 1px solid var(--color-border);
-  }
-  .watch-topbar {
-    flex-wrap: wrap;
+    max-height: 440px;
   }
 }

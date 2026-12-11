@@ -1,8 +1,5 @@
-/* Base elements of the single SportsDesk design.
-   Every colour, size, radius, spacing and duration comes from src/tokens.css.
-   The classes never change screens by themselves: the screens opt in later. */
-
-@import './showcase.css';
+/* Base elements of the single SportsDesk design (Modern YouTube + Liquid Glass).
+   Every colour, size, radius, spacing and duration comes from src/tokens.css. */
 
 .ui-button,
 .ui-tabs,
@@ -43,8 +40,8 @@
   height: var(--control-md);
   min-height: var(--control-md);
   padding: 0 var(--space-16);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
+  border: 1px solid transparent;
+  border-radius: var(--radius-round);
   background: var(--color-surface-2);
   color: var(--color-text);
   font-family: var(--font-family);
@@ -56,12 +53,17 @@
   transition:
     background-color var(--duration-hover) var(--ease),
     border-color var(--duration-hover) var(--ease),
-    color var(--duration-hover) var(--ease);
+    color var(--duration-hover) var(--ease),
+    transform var(--duration-hover) var(--ease);
 }
 
 .ui-button:hover:not(:disabled) {
-  border-color: var(--color-border-strong);
+  border-color: transparent;
   background: var(--color-surface-3);
+}
+
+.ui-button:active:not(:disabled) {
+  transform: scale(var(--press-scale));
 }
 
 .ui-button:focus-visible {
@@ -71,27 +73,26 @@
 
 /* A toggle that is on: the accent-soft surface and the accent text in both schemes. */
 .ui-button[aria-pressed='true']:not(.ui-button--primary, :disabled) {
-  border-color: var(--color-accent);
+  border-color: color-mix(in srgb, var(--color-accent) 32%, transparent);
   background: var(--color-accent-soft);
   color: var(--color-accent);
 }
 
 .ui-button[aria-pressed='true']:not(.ui-button--primary):hover:not(:disabled) {
-  border-color: var(--color-accent);
-  background: color-mix(in srgb, var(--color-accent) 22%, var(--color-surface-2));
+  border-color: color-mix(in srgb, var(--color-accent) 45%, transparent);
+  background: color-mix(in srgb, var(--color-accent) 20%, var(--color-surface-2));
   color: var(--color-accent);
 }
 
 .ui-button--primary {
-  border-color: var(--color-accent);
+  border-color: transparent;
   background: var(--color-accent);
   color: var(--color-on-accent);
 }
 
 .ui-button--primary:hover:not(:disabled) {
-  border-color: var(--color-accent);
-  background: var(--color-accent);
-  filter: brightness(1.08);
+  border-color: transparent;
+  background: color-mix(in srgb, var(--color-on-accent) 8%, var(--color-accent));
 }
 
 .ui-button--quiet {
@@ -122,17 +123,17 @@
 }
 
 .ui-button--danger {
-  border-color: color-mix(in srgb, var(--color-error) 55%, var(--color-border));
-  background: color-mix(in srgb, var(--color-error) 10%, var(--color-surface-2));
+  border-color: color-mix(in srgb, var(--color-error) 36%, transparent);
+  background: color-mix(in srgb, var(--color-error) 12%, var(--color-surface-2));
   color: var(--color-error);
 }
 
 .ui-button--danger:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--color-error) 18%, var(--color-surface-2));
+  background: color-mix(in srgb, var(--color-error) 20%, var(--color-surface-2));
 }
 
 .ui-button--primary.ui-button--danger {
-  border-color: var(--color-error);
+  border-color: transparent;
   background: var(--color-error);
   color: var(--color-on-accent);
 }
@@ -150,10 +151,9 @@
   padding: 0;
 }
 
-/* Disabled is one neutral state for every variant, primary included: no accent
-   fill and no opacity that would turn the label into a weaker colour. */
+/* Disabled is one neutral state for every variant, primary included. */
 .ui-button:disabled {
-  border-color: var(--color-border);
+  border-color: transparent;
   background: var(--color-surface-2);
   color: var(--color-text-tertiary);
   opacity: 1;
@@ -187,15 +187,16 @@
   }
 }
 
-/* Tabs and navigation strips ------------------------------------------------ */
+/* Tabs (YouTube chip capsules) and navigation strips ----------------------- */
 
 .ui-tabs {
   display: flex;
-  align-items: flex-end;
-  gap: var(--space-4);
+  align-items: center;
+  gap: var(--space-8);
   min-width: 0;
+  padding: var(--space-4) 0;
   overflow-x: auto;
-  border-bottom: 1px solid var(--color-border);
+  border-bottom: 0;
   scrollbar-width: none;
 }
 
@@ -206,6 +207,7 @@
 .ui-tabs--nav {
   align-items: center;
   gap: var(--space-8);
+  padding: 0;
   border-bottom: 0;
   overflow: visible;
 }
@@ -215,15 +217,14 @@
   align-items: center;
   gap: var(--space-8);
   min-height: var(--control-md);
-  padding: 0 var(--space-12);
-  border: 0;
-  border-bottom: 2px solid transparent;
-  border-radius: 0;
-  background: transparent;
+  padding: 0 var(--space-16);
+  border: 1px solid transparent;
+  border-radius: var(--radius-round);
+  background: var(--color-surface-2);
   color: var(--color-text-secondary);
   font-family: var(--font-family);
   font-size: var(--text-14);
-  font-weight: var(--weight-medium);
+  font-weight: var(--weight-semibold);
   line-height: var(--line-heading);
   white-space: nowrap;
   text-decoration: none;
@@ -231,21 +232,32 @@
   transition:
     color var(--duration-hover) var(--ease),
     background-color var(--duration-hover) var(--ease),
-    border-color var(--duration-hover) var(--ease);
+    border-color var(--duration-hover) var(--ease),
+    transform var(--duration-hover) var(--ease);
 }
 
-.ui-tab:hover {
+.ui-tab:hover:not(:disabled, [aria-disabled='true']) {
+  background: var(--color-surface-3);
   color: var(--color-text);
+}
+
+.ui-tab:active:not(:disabled, [aria-disabled='true']) {
+  transform: scale(var(--press-scale));
 }
 
 .ui-tab:focus-visible {
   outline: 2px solid var(--color-accent);
-  outline-offset: -2px;
+  outline-offset: 2px;
 }
 
 .ui-tab[aria-selected='true'] {
-  border-bottom-color: var(--color-accent);
-  color: var(--color-text);
+  background: var(--color-text);
+  color: var(--color-bg);
+}
+
+.ui-tab[aria-selected='true']:hover:not(:disabled, [aria-disabled='true']) {
+  background: var(--color-text);
+  color: var(--color-bg);
 }
 
 .ui-tab:disabled,
@@ -256,15 +268,16 @@
 
 .ui-tabs--nav .ui-tab {
   border: 1px solid transparent;
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-round);
+  background: transparent;
 }
 
-.ui-tabs--nav .ui-tab:hover {
+.ui-tabs--nav .ui-tab:hover:not(:disabled, [aria-disabled='true']) {
   background: var(--color-surface-2);
 }
 
 .ui-tabs--nav .ui-tab[aria-current='page'] {
-  border-color: var(--color-border-strong);
+  border-color: transparent;
   background: var(--color-accent-soft);
   color: var(--color-accent);
 }
@@ -281,38 +294,50 @@
   flex-wrap: wrap;
   gap: var(--space-4);
   padding: var(--space-4);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  background: var(--color-surface-1);
+  border: 1px solid var(--surface-stroke);
+  border-radius: var(--radius-round);
+  background: var(--color-surface-2);
 }
 
 .ui-segmented__option {
   min-height: var(--control-sm);
   padding: 0 var(--space-12);
   border: 1px solid transparent;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-round);
   background: transparent;
   color: var(--color-text-secondary);
   font-family: var(--font-family);
   font-size: var(--text-13);
-  font-weight: var(--weight-medium);
+  font-weight: var(--weight-semibold);
   line-height: 1;
   white-space: nowrap;
   cursor: pointer;
   transition:
     background-color var(--duration-hover) var(--ease),
     border-color var(--duration-hover) var(--ease),
-    color var(--duration-hover) var(--ease);
+    color var(--duration-hover) var(--ease),
+    transform var(--duration-hover) var(--ease);
 }
 
 .ui-segmented__option:hover:not(:disabled) {
+  background: var(--surface-hover);
   color: var(--color-text);
 }
 
+.ui-segmented__option:active:not(:disabled) {
+  transform: scale(var(--press-scale));
+}
+
 .ui-segmented__option[aria-checked='true'] {
-  border-color: var(--color-border-strong);
-  background: var(--color-accent-soft);
+  border-color: var(--surface-stroke);
+  background: var(--color-surface-1);
   color: var(--color-text);
+  box-shadow: var(--shadow-card);
+}
+
+.app-root:not([data-scheme='light']) .ui-segmented__option[aria-checked='true'],
+.scheme-dark .ui-segmented__option[aria-checked='true'] {
+  background: var(--color-surface-3);
 }
 
 .ui-segmented__option:focus-visible {
@@ -344,7 +369,7 @@
   min-width: 0;
   min-height: var(--control-lg);
   padding: var(--space-8) var(--space-12);
-  border: 1px solid var(--color-border);
+  border: 1px solid transparent;
   border-radius: var(--radius-md);
   background: var(--color-surface-1);
   color: var(--color-text);
@@ -355,7 +380,12 @@
   container-type: inline-size;
   transition:
     background-color var(--duration-hover) var(--ease),
-    border-color var(--duration-hover) var(--ease);
+    border-color var(--duration-hover) var(--ease),
+    transform var(--duration-hover) var(--ease);
+}
+
+:is(.panel, .ui-panel) .ui-match-row {
+  background: var(--color-surface-2);
 }
 
 .ui-match-row--with-badge {
@@ -370,13 +400,21 @@
   --match-row-meta: calc(var(--space-48) * 4);
 }
 
-button.ui-match-row {
+button.ui-match-row,
+.ui-match-row--clickable {
   cursor: pointer;
 }
 
+button.ui-match-row:active {
+  transform: scale(var(--press-scale));
+}
+
 .ui-match-row:hover {
-  border-color: var(--color-border-strong);
-  background: var(--color-surface-2);
+  background: color-mix(in srgb, var(--color-text) 5%, var(--color-surface-1));
+}
+
+:is(.panel, .ui-panel) .ui-match-row:hover {
+  background: color-mix(in srgb, var(--color-text) 5%, var(--color-surface-2));
 }
 
 .ui-match-row:focus-visible {
@@ -411,6 +449,7 @@ button.ui-match-row {
 
 .ui-match-row__state.ui-match-row__state--live {
   color: var(--color-live);
+  font-weight: var(--weight-semibold);
 }
 
 .ui-match-row__team {
@@ -436,15 +475,28 @@ button.ui-match-row {
   white-space: nowrap;
 }
 
-/* A team action sits next to its own name, facing the score. */
+/* A team action sits next to its own name, facing the score. Inactive stars stay subdued until hover/focus. */
 .ui-match-row__team-action {
   display: inline-flex;
   flex-shrink: 0;
   align-items: center;
 }
 
-/* TeamBadge lives in components; inside the kit row it is centred and keeps
-   its own fallback readable even without the old design.css. */
+.ui-match-row__team-action button[aria-pressed='false'] {
+  opacity: 0.42;
+  transition:
+    opacity var(--duration-hover) var(--ease),
+    background-color var(--duration-hover) var(--ease),
+    color var(--duration-hover) var(--ease),
+    transform var(--duration-hover) var(--ease);
+}
+
+.ui-match-row:is(:hover, :focus-within) .ui-match-row__team-action button[aria-pressed='false'],
+.ui-match-row__team-action button[aria-pressed='false']:focus-visible {
+  opacity: 1;
+}
+
+/* TeamBadge lives in components; inside the kit row it is centred. */
 .ui-match-row__team :is(.team-badge, .team-badge-fallback),
 .ui-table__team :is(.team-badge, .team-badge-fallback) {
   flex-shrink: 0;
@@ -462,7 +514,7 @@ button.ui-match-row {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border: 1px solid var(--color-border);
+  border: 1px solid var(--surface-stroke);
   border-radius: var(--radius-sm);
   background: var(--color-accent-soft);
   color: var(--color-accent);
@@ -471,7 +523,15 @@ button.ui-match-row {
 
 .ui-match-row__score {
   grid-column: 3;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
   min-width: 0;
+  min-height: var(--control-sm);
+  padding: 0 var(--space-8);
+  border-radius: var(--radius-round);
+  background: var(--glass-pill-bg);
   color: var(--color-text);
   font-size: var(--text-16);
   font-weight: var(--weight-bold);
@@ -480,13 +540,32 @@ button.ui-match-row {
   white-space: nowrap;
 }
 
-.ui-match-row__score.ui-match-row__score--hidden {
-  letter-spacing: 0.08em;
-  opacity: 0.75;
+.ui-match-row__score--finished {
+  background: var(--color-surface-2);
+  box-shadow: inset 0 0 0 1px var(--surface-stroke-strong);
 }
 
-/* Competition and one badge share the meta track, so the score keeps its place.
-   The meta element has the track width itself, so an empty track collapses. */
+:is(.panel, .ui-panel) .ui-match-row__score--finished {
+  background: var(--color-surface-3);
+}
+
+.ui-match-row__score--live {
+  background: color-mix(in srgb, var(--color-live) 16%, var(--color-surface-2));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-live) 42%, transparent);
+  color: var(--color-text);
+}
+
+/* Frosted optical pill without backdrop-filter for 60/120 FPS on long match lists. */
+.ui-match-row__score.ui-match-row__score--hidden {
+  background: var(--glass-spoiler-bg);
+  box-shadow:
+    inset 0 1px 0 var(--glass-highlight),
+    inset 0 0 0 1px var(--glass-stroke);
+  color: var(--color-text-secondary);
+  letter-spacing: 0.08em;
+}
+
+/* Competition and one badge share the meta track, so the score keeps its place. */
 .ui-match-row__meta {
   grid-column: 5;
   display: flex;
@@ -513,8 +592,7 @@ button.ui-match-row {
   align-items: center;
 }
 
-/* A narrow panel: the meta keeps its width on a second line instead of
-   squeezing the team names to nothing. */
+/* A narrow panel: the meta keeps its width on a second line. */
 @container (max-width: 480px) {
   .ui-match-row__meta {
     grid-column: 1 / -1;
@@ -544,7 +622,7 @@ button.ui-match-row {
 
 .ui-match-row--compact {
   --match-row-when: calc(var(--space-48) * 2 - var(--space-12));
-  --match-row-score: calc(var(--space-8) * 7);
+  --match-row-score: calc(var(--space-8) * 8);
   gap: var(--space-8);
   min-height: var(--control-md);
   padding: var(--space-8) var(--space-12);
@@ -559,6 +637,8 @@ button.ui-match-row {
 }
 
 .ui-match-row--compact .ui-match-row__score {
+  min-height: calc(var(--control-sm) - var(--space-4));
+  padding: 0 var(--space-8);
   font-size: var(--text-14);
 }
 
@@ -582,6 +662,7 @@ button.ui-match-row {
 }
 
 .ui-match-row--large .ui-match-row__score {
+  min-height: var(--control-md);
   font-size: var(--text-24);
 }
 
@@ -592,10 +673,10 @@ button.ui-match-row {
   flex-direction: column;
   gap: var(--space-16);
   padding: var(--space-24);
-  border: 1px solid var(--color-border);
+  border: 1px solid var(--surface-stroke);
   border-radius: var(--radius-lg);
   background: var(--color-surface-1);
-  box-shadow: var(--shadow-1);
+  box-shadow: var(--shadow-card);
 }
 
 .ui-panel__header {
@@ -644,7 +725,7 @@ button.ui-match-row {
 
 .ui-table-scroll {
   overflow: auto;
-  border: 1px solid var(--color-border);
+  border: 1px solid var(--surface-stroke);
   border-radius: var(--radius-md);
 }
 
@@ -662,7 +743,7 @@ button.ui-match-row {
   top: 0;
   z-index: var(--layer-sticky);
   padding: var(--space-8) var(--space-12);
-  border-bottom: 1px solid var(--color-border);
+  border-bottom: 1px solid var(--surface-stroke);
   background: var(--color-surface-2);
   color: var(--color-text-secondary);
   font-size: var(--text-12);
@@ -673,7 +754,7 @@ button.ui-match-row {
 
 .ui-table td {
   padding: var(--space-12);
-  border-bottom: 1px solid var(--color-border);
+  border-bottom: 1px solid var(--surface-stroke);
   vertical-align: middle;
 }
 
@@ -682,7 +763,7 @@ button.ui-match-row {
 }
 
 .ui-table tbody tr:hover {
-  background: var(--color-surface-2);
+  background: var(--surface-hover);
 }
 
 .ui-table tr.ui-table__favorite,
@@ -730,7 +811,7 @@ button.ui-match-row {
   gap: var(--space-4);
   min-width: 0;
   padding: var(--space-12) var(--space-16);
-  border: 1px solid var(--color-border);
+  border: 1px solid var(--surface-stroke);
   border-radius: var(--radius-md);
   background: var(--color-surface-2);
 }
@@ -761,25 +842,29 @@ button.ui-match-row {
   align-items: center;
   gap: var(--space-12);
   padding: var(--space-32) var(--space-24);
-  border: 1px dashed var(--color-border-strong);
+  border: 1px solid var(--surface-stroke);
   border-radius: var(--radius-lg);
   background: var(--color-surface-1);
   color: var(--color-text-secondary);
   text-align: center;
 }
 
+:is(.panel, .ui-panel) .ui-empty {
+  background: var(--color-surface-2);
+}
+
 .ui-empty__icon {
   display: grid;
   place-items: center;
-  width: var(--control-md);
-  height: var(--control-md);
+  width: var(--control-lg);
+  height: var(--control-lg);
   border-radius: var(--radius-round);
   background: var(--color-accent-soft);
   color: var(--color-accent);
 }
 
 .ui-empty--error .ui-empty__icon {
-  background: color-mix(in srgb, var(--color-error) 12%, var(--color-surface-2));
+  background: color-mix(in srgb, var(--color-error) 14%, var(--color-surface-2));
   color: var(--color-error);
 }
 
@@ -820,9 +905,9 @@ button.ui-match-row {
   display: inline-flex;
   align-items: center;
   gap: var(--space-4);
-  padding: var(--space-4) var(--space-8);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
+  padding: var(--space-4) var(--space-12);
+  border: 1px solid transparent;
+  border-radius: var(--radius-round);
   background: var(--color-surface-2);
   color: var(--color-text-secondary);
   font-family: var(--font-family);
@@ -833,36 +918,36 @@ button.ui-match-row {
 }
 
 .ui-badge--live {
-  border-color: color-mix(in srgb, var(--color-live) 45%, var(--color-border));
-  background: color-mix(in srgb, var(--color-live) 12%, var(--color-surface-2));
+  border-color: color-mix(in srgb, var(--color-live) 38%, transparent);
+  background: color-mix(in srgb, var(--color-live) 14%, var(--color-surface-2));
   color: var(--color-live);
 }
 
 .ui-badge--win {
-  border-color: color-mix(in srgb, var(--color-win) 45%, var(--color-border));
-  background: color-mix(in srgb, var(--color-win) 12%, var(--color-surface-1));
+  border-color: color-mix(in srgb, var(--color-win) 38%, transparent);
+  background: color-mix(in srgb, var(--color-win) 14%, var(--color-surface-1));
   color: var(--color-win);
 }
 
 .ui-badge--draw {
-  border-color: color-mix(in srgb, var(--color-draw) 45%, var(--color-border));
+  border-color: color-mix(in srgb, var(--color-draw) 32%, transparent);
   background: color-mix(in srgb, var(--color-draw) 12%, var(--color-surface-2));
   color: var(--color-draw);
 }
 
 .ui-badge--loss {
-  border-color: color-mix(in srgb, var(--color-loss) 45%, var(--color-border));
-  background: color-mix(in srgb, var(--color-loss) 12%, var(--color-surface-2));
+  border-color: color-mix(in srgb, var(--color-loss) 38%, transparent);
+  background: color-mix(in srgb, var(--color-loss) 14%, var(--color-surface-2));
   color: var(--color-loss);
 }
 
 .ui-badge--warning {
-  border-color: color-mix(in srgb, var(--color-warning) 45%, var(--color-border));
-  background: color-mix(in srgb, var(--color-warning) 12%, var(--color-surface-1));
+  border-color: color-mix(in srgb, var(--color-warning) 38%, transparent);
+  background: color-mix(in srgb, var(--color-warning) 14%, var(--color-surface-1));
   color: var(--color-warning);
 }
 
-/* Tooltip ------------------------------------------------------------------ */
+/* Tooltip (Liquid Glass) --------------------------------------------------- */
 
 .ui-tooltip {
   position: relative;
@@ -878,11 +963,15 @@ button.ui-match-row {
   max-width: min(calc(var(--space-48) * 4), calc(100vw - var(--space-32)));
   padding: var(--space-8) var(--space-12);
   transform: translateX(-50%);
-  border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-sm);
-  background: var(--color-surface-3);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: var(--glass-float-bg);
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
   color: var(--color-text);
-  box-shadow: var(--shadow-1);
+  box-shadow:
+    var(--shadow-1),
+    inset 0 1px 0 var(--glass-highlight),
+    inset 0 0 0 1px var(--glass-stroke);
   font-size: var(--text-12);
   line-height: var(--line-body);
   text-align: left;
@@ -918,7 +1007,7 @@ button.ui-match-row {
   opacity: 1;
 }
 
-/* Dialog ------------------------------------------------------------------- */
+/* Dialog (Liquid Glass) ---------------------------------------------------- */
 
 .ui-dialog-scrim {
   position: fixed;
@@ -927,8 +1016,14 @@ button.ui-match-row {
   display: grid;
   place-items: center;
   padding: var(--space-24);
-  background: color-mix(in srgb, var(--color-bg) 72%, transparent);
-  backdrop-filter: blur(8px);
+  background: var(--glass-scrim-bg);
+  backdrop-filter: blur(10px);
+}
+
+/* GPU guardrail: avoid full-window backdrop blur over active video playback. */
+body:has(.watch-player-canvas video) .ui-dialog-scrim {
+  background: var(--glass-scrim-solid);
+  backdrop-filter: none;
 }
 
 .ui-dialog {
@@ -940,10 +1035,14 @@ button.ui-match-row {
   max-height: 100%;
   padding: var(--space-24);
   overflow: auto;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg);
-  background: var(--color-surface-3);
-  box-shadow: var(--shadow-2);
+  border: 0;
+  border-radius: var(--radius-xl);
+  background: var(--glass-float-bg);
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  box-shadow:
+    var(--shadow-2),
+    inset 0 1px 0 var(--glass-highlight),
+    inset 0 0 0 1px var(--glass-stroke);
 }
 
 .ui-dialog__header {
@@ -975,7 +1074,7 @@ button.ui-match-row {
   gap: var(--space-8);
 }
 
-/* Toast -------------------------------------------------------------------- */
+/* Toast (Liquid Glass) ----------------------------------------------------- */
 
 .ui-toast {
   position: fixed;
@@ -987,13 +1086,31 @@ button.ui-match-row {
   gap: var(--space-12);
   max-width: calc(var(--space-48) * 9);
   padding: var(--space-12) var(--space-16);
-  border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-md);
-  background: var(--color-surface-3);
+  border: 0;
+  border-radius: var(--radius-lg);
+  background: var(--glass-float-bg);
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
   color: var(--color-text);
-  box-shadow: var(--shadow-2);
+  box-shadow:
+    var(--shadow-2),
+    inset 0 1px 0 var(--glass-highlight),
+    inset 0 0 0 1px var(--glass-stroke);
   font-size: var(--text-13);
   line-height: var(--line-body);
+}
+
+.ui-toast--error {
+  background: color-mix(in srgb, var(--color-error) 14%, var(--glass-float-bg));
+  box-shadow:
+    var(--shadow-2),
+    inset 0 1px 0 var(--glass-highlight),
+    inset 0 0 0 1px color-mix(in srgb, var(--color-error) 46%, var(--glass-stroke));
+}
+
+.ui-toast__icon {
+  display: inline-flex;
+  flex-shrink: 0;
+  color: var(--color-error);
 }
 
 .ui-toast__message {
@@ -1042,7 +1159,7 @@ button.ui-match-row {
   width: 100%;
   height: var(--control-md);
   padding: 0 var(--space-12);
-  border: 1px solid var(--color-border);
+  border: 1px solid var(--surface-stroke);
   border-radius: var(--radius-md);
   background: var(--color-surface-2);
   color: var(--color-text);
@@ -1059,7 +1176,7 @@ button.ui-match-row {
 }
 
 .ui-field__control :is(input, select, textarea):focus-visible {
-  border-color: var(--color-accent);
+  border-color: transparent;
   outline: 2px solid var(--color-accent);
   outline-offset: 1px;
 }
@@ -1070,7 +1187,7 @@ button.ui-match-row {
     select,
     textarea
   ):disabled {
-  border-color: var(--color-border);
+  border-color: var(--surface-stroke);
   background: var(--color-surface-2);
   color: var(--color-text-tertiary);
   opacity: 1;
@@ -1121,9 +1238,7 @@ button.ui-match-row {
 }
 
 .ui-switch__input:focus-visible {
-  border-radius: var(--radius-round);
-  outline: 2px solid var(--color-accent);
-  outline-offset: 2px;
+  outline: none;
 }
 
 .ui-switch__input:focus-visible + .ui-switch__track {
@@ -1135,7 +1250,7 @@ button.ui-match-row {
   display: block;
   width: 100%;
   height: 100%;
-  border: 1px solid var(--color-border-strong);
+  border: 1px solid var(--surface-stroke-strong);
   border-radius: var(--radius-round);
   background: var(--color-surface-3);
   transition:
@@ -1194,7 +1309,7 @@ button.ui-match-row {
 
 .ui-switch--disabled .ui-switch__track,
 .ui-switch--disabled .ui-switch__input:checked + .ui-switch__track {
-  border-color: var(--color-border);
+  border-color: var(--surface-stroke);
   background: var(--color-surface-2);
   opacity: 1;
 }
@@ -1216,7 +1331,8 @@ button.ui-match-row {
   min-height: var(--control-md);
   justify-content: flex-start;
   gap: var(--space-12);
-  padding: var(--space-4) 0;
+  padding: var(--space-4) var(--space-8);
+  border-radius: var(--radius-md);
   color: var(--color-text);
   font-size: var(--text-14);
   font-weight: var(--weight-semibold);
@@ -1224,7 +1340,7 @@ button.ui-match-row {
 }
 
 .ui-disclosure__trigger.ui-button:hover:not(:disabled) {
-  background: transparent;
+  background: var(--surface-hover);
   color: var(--color-text);
 }
 
@@ -1247,34 +1363,36 @@ button.ui-match-row {
   padding-left: var(--space-24);
 }
 
-/* Skeleton ----------------------------------------------------------------- */
+/* Skeleton (GPU-composited transform shimmer) ------------------------------ */
 
 .ui-skeleton {
+  position: relative;
   display: block;
   width: 100%;
   height: var(--space-12);
+  overflow: hidden;
   border-radius: var(--radius-sm);
-  background: linear-gradient(
-    90deg,
-    var(--color-surface-2) 25%,
-    var(--color-surface-3) 50%,
-    var(--color-surface-2) 75%
-  );
-  background-size: 200% 100%;
-  animation: ui-skeleton-shimmer 1.4s infinite;
+  background: var(--color-surface-2);
+}
+
+.ui-skeleton::after {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent 0%, var(--surface-hover) 50%, transparent 100%);
+  content: '';
+  transform: translateX(-100%);
+  will-change: transform;
+  animation: ui-skeleton-shimmer 1.4s var(--ease) infinite;
 }
 
 @keyframes ui-skeleton-shimmer {
-  0% {
-    background-position: 200% 0;
-  }
   100% {
-    background-position: -200% 0;
+    transform: translateX(100%);
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .ui-skeleton,
+  .ui-skeleton::after,
   .ui-button__spinner {
     animation: none;
   }

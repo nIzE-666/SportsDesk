@@ -21,8 +21,10 @@ const UCL = CUP_COMPETITIONS[0]!.id;
 let host: HTMLDivElement;
 let root: Root;
 let current: HomeWeekData;
+let renderCount = 0;
 
 function Probe({ now }: { now: number }) {
+  renderCount += 1;
   current = useHomeWeek(now);
   return null;
 }
@@ -117,6 +119,7 @@ async function drainEvents(
 
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  renderCount = 0;
   localStorage.clear();
   localStorage.setItem('sportsdesk.timezone', 'UTC');
   vi.mocked(api).mockReset();
@@ -540,5 +543,105 @@ describe('useHomeWeek', () => {
             (opts as { force?: boolean } | undefined)?.force === true,
         ),
     ).toBe(true);
+  });
+
+  it('applies synchronous archive hits in a single batch and caps automatic events prefetch to top-20 finished matches', async () => {
+    const matches = Array.from({ length: 28 }, (_, index) =>
+      fixture(
+        `cap-${index}`,
+        index < 5 ? UCL : EPL,
+        `2026-11-${String(10 + (index % 6)).padStart(2, '0')}T${String(10 + (index % 12)).padStart(2, '0')}:00:00Z`,
+      ),
+    );
+    // Pre-archive 4 finished matches synchronously in localStorage
+    for (let i = 0; i < 4; i += 1) {
+      const m = matches[i]!;
+      archiveEvents(m, [{ event_type: 'goal', minute: 10 + i, team_id: m.home_team.id }]);
+    }
+
+    vi.mocked(api).mockImplementation((_source, path) => {
+      if (path.startsWith('date/')) return Promise.resolve(reply({ data: { matches } }));
+      if (path.startsWith('leagues/')) return Promise.resolve(reply({ data: { matches: [] } }));
+      return Promise.resolve(reply({ data: { events: [{ event_type: 'goal', minute: 44 }] } }));
+    });
+
+    await act(async () => root.render(<Probe now={NOW} />));
+    await flush();
+
+    const eventCalls = vi
+      .mocked(api)
+      .mock.calls.map(([, path]) => path)
+      .filter((path) => path.startsWith('matches/'));
+    // 28 finished matches: 4 served synchronously from archive + top-20 unarchived prefetched over network (4 overflow skipped)
+    expect(eventCalls).toHaveLength(20);
+    expect(current.loading).toBe(false);
+    expect(current.progress).toEqual({ loaded: 24, total: 24, label: 'загружено 24 из 24' });
+    // Total hook renders across 15 days + 7 seasons + 4 archive hits + 20 events stay tightly batched (< 15 instead of 50+)
+    expect(renderCount).toBeLessThan(15);
+  });
+
+  it('buffers mid-stream network replies within a 60ms window into a single React state flush', async () => {
+    vi.useFakeTimers();
+    try {
+      const pendingDates = new Map<string, Deferred<ApiReply>>();
+      vi.mocked(api).mockImplementation((_source, path) => {
+        if (path.startsWith('date/')) {
+          const request = deferred<ApiReply>();
+          pendingDates.set(path, request);
+          return request.promise;
+        }
+        return Promise.resolve(reply({ data: { matches: [] } }));
+      });
+
+      await act(async () => root.render(<Probe now={NOW} />));
+      const keys = [...pendingDates.keys()];
+      expect(keys.length).toBe(4);
+
+      // 1st reply flushes immediately on leading edge
+      await act(async () => {
+        const k0 = keys[0]!;
+        const r0 = pendingDates.get(k0)!;
+        pendingDates.delete(k0);
+        r0.resolve(
+          reply({ data: { matches: [fixture('d0', EPL, '2026-11-11T12:00:00Z', 'scheduled')] } }),
+        );
+        await Promise.resolve();
+      });
+      const rendersAfterFirst = renderCount;
+      expect(current.days.flatMap((d) => d.matches.map((m) => m.summary.id))).toContain('d0');
+
+      // 2nd and 3rd replies arriving 10ms and 20ms later are buffered without extra renders
+      await act(async () => {
+        vi.advanceTimersByTime(10);
+        const k1 = keys[1]!;
+        const r1 = pendingDates.get(k1)!;
+        pendingDates.delete(k1);
+        r1.resolve(
+          reply({ data: { matches: [fixture('d1', EPL, '2026-11-12T12:00:00Z', 'scheduled')] } }),
+        );
+        await Promise.resolve();
+
+        vi.advanceTimersByTime(10);
+        const k2 = keys[2]!;
+        const r2 = pendingDates.get(k2)!;
+        pendingDates.delete(k2);
+        r2.resolve(
+          reply({ data: { matches: [fixture('d2', EPL, '2026-11-13T12:00:00Z', 'scheduled')] } }),
+        );
+        await Promise.resolve();
+      });
+      expect(renderCount).toBe(rendersAfterFirst);
+
+      // Advancing past the 60ms batch window flushes both buffered days in ONE single render
+      await act(async () => {
+        vi.advanceTimersByTime(50);
+      });
+      expect(renderCount).toBe(rendersAfterFirst + 1);
+      const loadedIds = current.days.flatMap((d) => d.matches.map((m) => m.summary.id));
+      expect(loadedIds).toContain('d1');
+      expect(loadedIds).toContain('d2');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -322,6 +322,7 @@ export function LiveCard({
       competition={competition}
       badge={favorite ? <FavoriteMark /> : undefined}
       actions={actions}
+      onClick={match ? () => opening.open(match.summary.id, match.leagueId) : undefined}
     />
   );
 }

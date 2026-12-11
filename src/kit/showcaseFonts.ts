@@ -2,6 +2,7 @@
    face, restricted to cyrillic, latin and latin-ext subsets (omitting
    vietnamese and cyrillic-ext). Loaded lazily by HomeView (via useHomeWeek)
    and by the dev galleries. */
+import './showcase.css';
 import cyrillicNormal from '@fontsource-variable/exo-2/files/exo-2-cyrillic-wght-normal.woff2';
 import cyrillicItalic from '@fontsource-variable/exo-2/files/exo-2-cyrillic-wght-italic.woff2';
 import latinExtNormal from '@fontsource-variable/exo-2/files/exo-2-latin-ext-wght-normal.woff2';

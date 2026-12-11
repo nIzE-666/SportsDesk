@@ -98,6 +98,7 @@ it('syncs theme and density from storage and appearance events', async () => {
   localStorage.setItem('sportsdesk.density', 'compact');
   await act(async () => root.render(<MiniWindow />));
   const miniRoot = host.querySelector('.mini-root');
+  expect(miniRoot?.getAttribute('data-theme')).toBe('neutral');
   expect(miniRoot?.getAttribute('data-scheme')).toBe('light');
   expect(miniRoot?.getAttribute('data-density')).toBe('compact');
   expect(document.documentElement.dataset.scheme).toBe('light');

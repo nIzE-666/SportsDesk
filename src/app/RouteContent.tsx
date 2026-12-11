@@ -1,4 +1,4 @@
-import { Suspense, useEffect } from 'react';
+import { Suspense, useEffect, useRef, useState } from 'react';
 import ConnectivityBanner from '../components/ConnectivityBanner';
 import { PageFrame } from '../components/PageFrame';
 import { SectionBoundary, retryableLazy } from '../components/SectionBoundary';
@@ -18,6 +18,7 @@ import {
   type ShellRoute,
   type Sport,
 } from '../lib/navigation';
+import type { WatchIntent } from '../lib/watchIntent';
 import type { FootballSection } from '../features/football/FootballView';
 import type { TabId as F1Tab } from '../features/f1/F1View';
 import type { UclTab } from '../features/ucl/ChampionsView';
@@ -84,6 +85,39 @@ export function RouteContent({
   onOpenWeekend,
 }: RouteContentProps) {
   const timezone = useUserTimezone();
+  const [pipHoldingWatch, setPipHoldingWatch] = useState(false);
+  const lastWatchPropsRef = useRef<{ intent?: WatchIntent; channelId?: number }>({});
+
+  if (route.kind === 'watch') {
+    lastWatchPropsRef.current = {
+      intent: route.intent,
+      channelId: route.channelId,
+    };
+  }
+
+  useEffect(() => {
+    const onWatchPip = (event: Event) => {
+      const detail = (event as CustomEvent<{ active?: boolean }>).detail;
+      setPipHoldingWatch(Boolean(detail?.active));
+    };
+    const onEnterPip = (event: Event) => {
+      if (event.target instanceof Element && event.target.closest('.watch-root')) {
+        setPipHoldingWatch(true);
+      }
+    };
+    const onLeavePip = () => {
+      setPipHoldingWatch(false);
+    };
+    window.addEventListener('sportsdesk-watch-pip', onWatchPip);
+    document.addEventListener('enterpictureinpicture', onEnterPip, true);
+    document.addEventListener('leavepictureinpicture', onLeavePip, true);
+    return () => {
+      window.removeEventListener('sportsdesk-watch-pip', onWatchPip);
+      document.removeEventListener('enterpictureinpicture', onEnterPip, true);
+      document.removeEventListener('leavepictureinpicture', onLeavePip, true);
+    };
+  }, []);
+
   const competitionId =
     route.kind === 'football' || route.kind === 'football-match' ? route.competitionId : leagueId;
   const competition = competitionKind(competitionId);
@@ -105,11 +139,9 @@ export function RouteContent({
       : 'matches';
   const myTab: MyTab = route.kind === 'my' ? (route.tab ?? 'favorites') : 'favorites';
   const shownMyTab = resolveMyTab(myTab);
-  const auxiliary =
-    route.kind === 'watch' ||
-    route.kind === 'settings' ||
-    route.kind === 'events' ||
-    route.kind === 'my';
+  const isWatchRoute = route.kind === 'watch';
+  const keepWatchMounted = isWatchRoute || pipHoldingWatch;
+  const auxiliary = route.kind === 'settings' || route.kind === 'events' || route.kind === 'my';
 
   const setF1Tab = (tab: F1Tab) => {
     rememberAnalysisMode(tab);
@@ -133,10 +165,7 @@ export function RouteContent({
         sources={
           route.kind === 'today' || route.kind === 'home'
             ? ['pitch', 'jolpica', 'livescore', 'espn']
-            : route.kind === 'settings' ||
-                route.kind === 'watch' ||
-                route.kind === 'events' ||
-                route.kind === 'my'
+            : isWatchRoute || auxiliary
               ? []
               : sport === 'f1'
                 ? ['jolpica', 'openf1']
@@ -145,12 +174,25 @@ export function RouteContent({
       />
       <UpdateNotice />
       <Suspense fallback={<LoadingBlock label="Открываем раздел…" rows={3} />}>
+        {keepWatchMounted && (
+          <div className="route-watch-slot" hidden={!isWatchRoute || undefined}>
+            <SectionBoundary name="Смотреть" resetKey="watch">
+              <WatchView
+                active={isWatchRoute}
+                intent={isWatchRoute ? route.intent : lastWatchPropsRef.current.intent}
+                requestedChannelId={
+                  isWatchRoute ? route.channelId : lastWatchPropsRef.current.channelId
+                }
+              />
+            </SectionBoundary>
+          </div>
+        )}
         {route.kind === 'home' && (
           <SectionBoundary name="Главное" resetKey="home">
             <HomeView onOpenMatch={onOpenMatch} onOpenWeekend={onOpenWeekend} />
           </SectionBoundary>
         )}
-        {!auxiliary && route.kind === 'today' && (
+        {!auxiliary && !isWatchRoute && route.kind === 'today' && (
           <SectionBoundary name="Сегодня" resetKey={`today.${route.mode ?? 'today'}`}>
             <TodayView
               mode={route.mode ?? 'today'}
@@ -170,6 +212,7 @@ export function RouteContent({
           </SectionBoundary>
         )}
         {!auxiliary &&
+          !isWatchRoute &&
           (route.kind === 'football' || route.kind === 'football-match') &&
           competition === 'league' && (
             <SectionBoundary
@@ -200,28 +243,34 @@ export function RouteContent({
               />
             </SectionBoundary>
           )}
-        {!auxiliary && route.kind === 'football-match' && competition !== 'league' && (
-          <SectionBoundary name="Раздел" resetKey={`tournament.${competitionId}.${route.matchId}`}>
-            <TournamentView
-              key={competitionId}
-              competitionId={competitionId}
-              tab="matches"
-              onTabChange={(next) => {
-                if (competition === 'ucl') setUclTab(next);
-                else if (next === 'matches' || next === 'table' || next === 'bracket')
-                  setCupTab(next);
-              }}
-              matchId={route.matchId}
-              onOpenMatch={onOpenMatch}
-            />
-          </SectionBoundary>
-        )}
-        {!auxiliary && route.kind === 'football' && competition === 'ucl' && (
+        {!auxiliary &&
+          !isWatchRoute &&
+          route.kind === 'football-match' &&
+          competition !== 'league' && (
+            <SectionBoundary
+              name="Раздел"
+              resetKey={`tournament.${competitionId}.${route.matchId}`}
+            >
+              <TournamentView
+                key={competitionId}
+                competitionId={competitionId}
+                tab="matches"
+                onTabChange={(next) => {
+                  if (competition === 'ucl') setUclTab(next);
+                  else if (next === 'matches' || next === 'table' || next === 'bracket')
+                    setCupTab(next);
+                }}
+                matchId={route.matchId}
+                onOpenMatch={onOpenMatch}
+              />
+            </SectionBoundary>
+          )}
+        {!auxiliary && !isWatchRoute && route.kind === 'football' && competition === 'ucl' && (
           <SectionBoundary name="Раздел" resetKey={`ucl.${uclTab}.${cupId}`}>
             <ChampionsView tab={uclTab} onTabChange={setUclTab} onOpenMatch={onOpenMatch} />
           </SectionBoundary>
         )}
-        {!auxiliary && route.kind === 'football' && competition === 'cup' && (
+        {!auxiliary && !isWatchRoute && route.kind === 'football' && competition === 'cup' && (
           <SectionBoundary name="Раздел" resetKey={`cup.${cupTab}.${cupId}`}>
             <CupsView
               competitionId={route.competitionId}
@@ -231,7 +280,7 @@ export function RouteContent({
             />
           </SectionBoundary>
         )}
-        {!auxiliary && route.kind === 'f1' && (
+        {!auxiliary && !isWatchRoute && route.kind === 'f1' && (
           <SectionBoundary name="Раздел" resetKey={`f1.${f1Tab}.${cupId}`}>
             <F1View tab={f1Tab} onTabChange={setF1Tab} />
           </SectionBoundary>
@@ -248,9 +297,7 @@ export function RouteContent({
                 : route.kind
             }
           >
-            {route.kind === 'watch' ? (
-              <WatchView intent={route.intent} requestedChannelId={route.channelId} />
-            ) : route.kind === 'my' ? (
+            {route.kind === 'my' ? (
               <MyView
                 tab={myTab}
                 onTabChange={(tab) => onNavigate({ kind: 'my', tab })}
@@ -288,12 +335,14 @@ export function RouteContent({
           </PageFrame>
         )}
       </Suspense>
-      <footer className="app-footer">
-        <span>
-          SPORTSDESK <span className="app-footer-dot" aria-hidden="true" />
-        </span>
-        <span>Время событий · {timezone}</span>
-      </footer>
+      {!isWatchRoute && (
+        <footer className="app-footer">
+          <span>
+            SPORTSDESK <span className="app-footer-dot" aria-hidden="true" />
+          </span>
+          <span>Время событий · {timezone}</span>
+        </footer>
+      )}
     </>
   );
 }

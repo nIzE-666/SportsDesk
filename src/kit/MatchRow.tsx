@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import type { KeyboardEvent, MouseEvent, ReactNode } from 'react';
 import TeamBadge from '../components/TeamBadge';
 import { SPOILER_MASK } from '../features/spoilers/spoilerStore';
 import { cx } from './classes';
@@ -39,7 +39,7 @@ export interface MatchRowProps {
   badge?: ReactNode;
   /** Reserves the meta track width even on rows without competition/badge so scores stay aligned. */
   reserveMeta?: 'badge' | 'competition';
-  /** Buttons and links of the row. With actions the row itself is not clickable. */
+  /** Buttons and links of the row. Nested controls keep their own click handlers without blocking row clicks. */
   actions?: ReactNode;
   size?: MatchRowSize;
   onClick?: () => void;
@@ -48,6 +48,15 @@ export interface MatchRowProps {
   /** Set on a clickable row that expands a group, e.g. the legs of a tie. */
   ariaExpanded?: boolean;
   className?: string;
+}
+
+const NESTED_INTERACTIVE =
+  'button, a[href], input, select, textarea, summary, [role="button"], [role="link"], [role="checkbox"], [role="switch"]';
+
+function isNestedControl(target: EventTarget | null, container: HTMLElement): boolean {
+  if (!(target instanceof Element)) return false;
+  const match = target.closest(NESTED_INTERACTIVE);
+  return match !== null && match !== container && container.contains(match);
 }
 
 function scoreLabel(score: MatchRowScore | null | undefined, hidden: boolean): string {
@@ -107,13 +116,15 @@ export function MatchRow({
     typeof minute === 'number' ? `${minute}′` : minute?.trim() ? minute.trim() : null;
   const when = whenLabel(cleanTime, status, cleanMinute, timeNote);
   const badgeSize = size === 'compact' ? 20 : size === 'large' ? 36 : 28;
-  const hidden = hideScore && (score?.home != null || score?.away != null);
+  const hasScore = score != null && (score.home != null || score.away != null);
+  const hidden = hideScore && hasScore;
   const hasCompetition = competition != null && competition !== '';
   const hasBadge = badge != null && badge !== '';
   const showMeta = hasCompetition || hasBadge;
   const reserveCompetition = hasCompetition || reserveMeta === 'competition';
   const reserveBadge = hasBadge || reserveMeta === 'badge';
   const hasTeamAction = home.action != null || away.action != null;
+
   const content = (
     <>
       <span className="ui-match-row__when">
@@ -132,7 +143,12 @@ export function MatchRow({
         {home.action != null && <span className="ui-match-row__team-action">{home.action}</span>}
       </span>
       <span
-        className={cx('ui-match-row__score', hidden && 'ui-match-row__score--hidden')}
+        className={cx(
+          'ui-match-row__score',
+          status === 'live' && !hidden && 'ui-match-row__score--live',
+          status === 'finished' && !hidden && hasScore && 'ui-match-row__score--finished',
+          hidden && 'ui-match-row__score--hidden',
+        )}
         title={hidden ? 'Результат скрыт' : undefined}
       >
         {scoreLabel(score, hidden)}
@@ -161,6 +177,7 @@ export function MatchRow({
     size === 'large' && 'ui-match-row--large',
     reserveCompetition && 'ui-match-row--with-competition',
     reserveBadge && 'ui-match-row--with-badge',
+    onClick && 'ui-match-row--clickable',
     className,
   );
 
@@ -177,5 +194,33 @@ export function MatchRow({
       </button>
     );
   }
+
+  if (onClick) {
+    const handleClick = (event: MouseEvent<HTMLDivElement>) => {
+      if (isNestedControl(event.target, event.currentTarget)) return;
+      onClick();
+    };
+    const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+      if (event.target !== event.currentTarget) return;
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        onClick();
+      }
+    };
+    return (
+      <div
+        className={rootClass}
+        role="button"
+        tabIndex={0}
+        aria-label={ariaLabel ?? `${home.name} — ${away.name}`}
+        aria-expanded={ariaExpanded}
+        onClick={handleClick}
+        onKeyDown={handleKeyDown}
+      >
+        {content}
+      </div>
+    );
+  }
+
   return <div className={rootClass}>{content}</div>;
 }

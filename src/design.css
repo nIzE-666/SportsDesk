@@ -24,12 +24,16 @@
   background: color-mix(in srgb, var(--color-text-tertiary) 22%, transparent);
 }
 
-/* Mica (№8): когда Rust применил эффект, корневой фон остаётся сплошным. */
+/* Mica (№8): системный DWM Mica просвечивает сквозь каркас (NavRail и шапку) за 0 мс WebView2. */
 html.mica body {
   background: transparent;
 }
 html.mica .app-root {
-  background: var(--color-bg);
+  background: color-mix(in srgb, var(--color-bg) 82%, transparent);
+}
+html.mica .nav-rail,
+html.mica .shell-header:not([data-scrolled='true']) {
+  background: transparent;
 }
 button,
 input,
@@ -38,20 +42,12 @@ select {
 }
 button {
   -webkit-tap-highlight-color: transparent;
-}
-button:focus-visible,
-a:focus-visible,
-input:focus-visible,
-select:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 3px;
-}
-button {
   transition:
-    background var(--duration-page) var(--ease),
-    border-color var(--duration-page) var(--ease),
-    color var(--duration-page) var(--ease),
-    box-shadow var(--duration-page) var(--ease);
+    background-color var(--duration-hover) var(--ease),
+    border-color var(--duration-hover) var(--ease),
+    color var(--duration-hover) var(--ease),
+    opacity var(--duration-hover) var(--ease),
+    transform var(--duration-hover) var(--ease);
 }
 button:disabled {
   cursor: not-allowed;
@@ -60,7 +56,7 @@ select,
 input {
   color: var(--color-text);
   background: var(--color-surface-2);
-  border: 1px solid var(--color-border);
+  border: 1px solid var(--surface-stroke);
   border-radius: var(--radius-md);
   padding: var(--space-8) var(--space-12);
   min-width: 0;
@@ -80,25 +76,24 @@ img {
   display: flex;
   align-items: center;
   gap: var(--space-8);
-  background: color-mix(in srgb, var(--color-text) 3%, transparent);
-  border: 1px solid color-mix(in srgb, var(--color-text) 8%, transparent);
-  border-radius: var(--radius-md);
+  background: var(--color-surface-2);
+  border: 1px solid transparent;
+  border-radius: var(--radius-round);
   padding: var(--space-8) var(--space-12);
-  color: var(--color-text-secondary);
+  color: var(--color-text);
   font-size: var(--text-12);
 }
 .watch-shortcut:hover,
 .watch-shortcut.active {
-  background: color-mix(in srgb, var(--color-accent) 13%, transparent);
-  border-color: var(--color-accent);
-  color: var(--color-accent);
+  background: var(--color-surface-3);
+  border-color: transparent;
+  color: var(--color-text);
 }
 
 .content {
   padding: var(--content-pad-y, var(--space-24)) var(--content-pad-x, var(--space-24))
     var(--space-32);
   background: none;
-  scroll-behavior: smooth;
 }
 .content-inner {
   max-width: 1520px;
@@ -182,13 +177,11 @@ img {
 }
 
 .panel {
-  border: 1px solid var(--color-border);
-  background:
-    linear-gradient(125deg, color-mix(in srgb, var(--color-text) 2%, transparent), transparent 55%),
-    var(--color-surface-1);
-  box-shadow: var(--shadow-1);
+  border: 1px solid var(--surface-stroke);
+  background: var(--color-surface-1);
+  box-shadow: var(--shadow-card);
   border-radius: var(--radius-lg);
-  padding: 21px;
+  padding: var(--space-16);
 }
 .section-title {
   margin: 0 0 var(--space-16);
@@ -343,11 +336,15 @@ img {
   display: flex;
   align-items: center;
   gap: var(--space-8);
-  border: 1px solid var(--color-border);
+  border: 1px solid var(--surface-stroke);
   background: var(--color-surface-2);
   border-radius: var(--radius-md);
   padding: 0 var(--space-12);
   color: var(--color-text-secondary);
+}
+.input-wrap:has(input:focus-visible) {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
 }
 .input-wrap input {
   border: 0;
@@ -809,23 +806,10 @@ img {
   max-width: 750px;
 }
 
-.content-inner {
-  animation: content-enter var(--duration-page) var(--ease);
-}
-@keyframes content-enter {
-  from {
-    opacity: 0;
-    transform: translateY(5px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
 .backup-folder {
   overflow-wrap: anywhere;
   padding: var(--space-12);
-  border: 1px solid var(--color-border);
+  border: 1px solid var(--surface-stroke);
   border-radius: var(--radius-md);
   background: var(--color-surface-2);
 }
@@ -845,7 +829,13 @@ img {
 .app-root[data-theme] .watch-shortcut {
   background: var(--color-surface-2);
   color: var(--color-text);
-  border-color: var(--color-border);
+  border-color: transparent;
+}
+.app-root[data-theme] .watch-shortcut:hover,
+.app-root[data-theme] .watch-shortcut.active {
+  background: var(--color-surface-3);
+  color: var(--color-text);
+  border-color: transparent;
 }
 .app-root[data-theme] .content-inner {
   max-width: 1440px;
@@ -878,17 +868,11 @@ img {
   font-weight: 500;
   letter-spacing: 0.02em;
 }
-.app-root[data-theme] .panel,
 .app-root[data-theme] .f1-card {
   background: var(--color-surface-1);
-  border: 1px solid var(--color-border);
+  border: 1px solid var(--surface-stroke);
   border-radius: var(--radius-lg);
-  box-shadow: none;
-}
-.app-root[data-theme] .panel {
-  padding: var(--space-16);
-}
-.app-root[data-theme] .f1-card {
+  box-shadow: var(--shadow-card);
   padding: var(--space-16);
 }
 .app-root[data-theme] :is(.section-title h2, .panel > h2) {
@@ -899,7 +883,8 @@ img {
 
 .app-root[data-theme] .insights-row {
   background: var(--color-surface-1);
-  border-color: var(--color-border);
+  border-color: var(--surface-stroke);
+  box-shadow: var(--shadow-card);
   padding: var(--space-16);
 }
 .app-root[data-theme] .insights-row strong {
@@ -907,15 +892,21 @@ img {
 }
 
 .event-cover {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  min-height: 224px;
   background: var(--color-surface-1);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg);
+  border: 1px solid var(--surface-stroke);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-card);
   overflow: hidden;
   isolation: isolate;
 }
 .event-cover-content {
+  position: relative;
+  z-index: 1;
+  max-width: min(64%, 640px);
   padding: var(--space-24);
   min-width: 0;
   display: flex;
@@ -943,8 +934,19 @@ img {
   line-height: 20px;
 }
 .event-cover-art {
-  min-height: 224px;
+  position: absolute;
+  inset: 0 0 0 28%;
+  z-index: 0;
+  min-height: 0;
+  pointer-events: none;
   background: url('/art/stadium.webp') 70% center / cover;
+  -webkit-mask-image: linear-gradient(
+    90deg,
+    transparent 0%,
+    transparent 16%,
+    var(--showcase-mask) 76%
+  );
+  mask-image: linear-gradient(90deg, transparent 0%, transparent 16%, var(--showcase-mask) 76%);
 }
 .event-cover-f1 .event-cover-art {
   background-image: url('/art/racing.webp');
@@ -1075,10 +1077,18 @@ img {
     padding: var(--space-16) var(--space-12);
   }
   .event-cover {
-    grid-template-columns: minmax(0, 1fr);
+    flex-direction: column;
+    min-height: 0;
+  }
+  .event-cover-content {
+    max-width: 100%;
   }
   .event-cover-art {
+    position: relative;
+    inset: auto;
     min-height: 160px;
+    -webkit-mask-image: linear-gradient(180deg, transparent 0%, var(--showcase-mask) 36%);
+    mask-image: linear-gradient(180deg, transparent 0%, var(--showcase-mask) 36%);
   }
   .app-root[data-theme] .section-heading h2 {
     font-size: var(--text-24);

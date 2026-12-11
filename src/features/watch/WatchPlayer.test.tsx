@@ -16,6 +16,8 @@ const hls = vi.hoisted(() => ({
   liveSyncPosition: null as number | null,
   latency: 0,
   targetLatency: null as number | null,
+  currentLevel: -1,
+  nextLevel: -1,
 }));
 
 vi.mock('hls.js', () => ({
@@ -49,6 +51,18 @@ vi.mock('hls.js', () => ({
     get targetLatency() {
       return hls.targetLatency;
     }
+    get currentLevel() {
+      return hls.currentLevel;
+    }
+    set currentLevel(value: number) {
+      hls.currentLevel = value;
+    }
+    get nextLevel() {
+      return hls.nextLevel;
+    }
+    set nextLevel(value: number) {
+      hls.nextLevel = value;
+    }
     attachMedia() {}
   },
 }));
@@ -65,8 +79,11 @@ function setVideoBuffered(video: HTMLVideoElement, ranges: Array<[number, number
   });
 }
 
-function createSelectChangeEvent() {
-  return new Event('change', { bubbles: true });
+function setVideoPaused(video: HTMLVideoElement, paused: boolean) {
+  Object.defineProperty(video, 'paused', {
+    configurable: true,
+    get: () => paused,
+  });
 }
 
 beforeEach(() => {
@@ -81,6 +98,8 @@ beforeEach(() => {
   hls.liveSyncPosition = null;
   hls.latency = 0;
   hls.targetLatency = null;
+  hls.currentLevel = -1;
+  hls.nextLevel = -1;
 });
 
 afterEach(() => {
@@ -307,20 +326,23 @@ it('passes smooth preset config by default and recreates stream when buffer mode
       maxLiveSyncPlaybackRate: 1,
       maxBufferLength: 60,
       maxMaxBufferLength: 120,
-      backBufferLength: 60,
+      backBufferLength: 15,
     });
 
-    const select = host.querySelector<HTMLSelectElement>('select[aria-label="Режим буфера"]')!;
-    expect(select).not.toBeNull();
-    expect(select.value).toBe('smooth');
+    const trigger = host.querySelector<HTMLButtonElement>('button[aria-label="Режим буфера"]')!;
+    expect(trigger).not.toBeNull();
+    expect(trigger.textContent).toContain('Плавный');
 
     await act(async () => {
-      const valueSetter = Object.getOwnPropertyDescriptor(
-        HTMLSelectElement.prototype,
-        'value',
-      )!.set!;
-      valueSetter.call(select, 'max');
-      select.dispatchEvent(createSelectChangeEvent());
+      trigger.click();
+    });
+    const maxItem = [...host.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')].find(
+      (item) => item.textContent?.includes('Макс. (~30 с)'),
+    )!;
+    expect(maxItem).toBeDefined();
+
+    await act(async () => {
+      maxItem.click();
       await vi.dynamicImportSettled();
     });
 
@@ -683,6 +705,7 @@ it('runs self-healing watchdog escalation on prolonged playback stall', async ()
     );
     await act(async () => vi.dynamicImportSettled());
     const video = host.querySelector('video')!;
+    setVideoPaused(video, false);
     setVideoBuffered(video, [[0, 14]]);
     await act(async () => hls.on.get('manifest')!('manifest', { levels: [] }));
     await act(async () => video.dispatchEvent(new Event('playing')));
@@ -844,6 +867,90 @@ it('resumes playback on FRAG_BUFFERED after recoverMediaError even without repea
     // Subsequent buffered fragments must not call play() again once recovery resumed.
     await act(async () => hls.on.get('buffered')!('buffered', { frag: { type: 'main', sn: 43 } }));
     expect(play).toHaveBeenCalledTimes(1);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    canPlay.mockRestore();
+    pause.mockRestore();
+    load.mockRestore();
+    play.mockRestore();
+  }
+});
+
+it('switches quality via glass popover, skips telemetry while controls are hidden, ignores paused video in watchdog, and keeps infobar outside fullscreen shell', async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  vi.useFakeTimers();
+  const canPlay = vi.spyOn(HTMLMediaElement.prototype, 'canPlayType').mockReturnValue('');
+  const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => undefined);
+  const load = vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => undefined);
+  const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await act(async () =>
+      root.render(
+        <PlayerPane
+          channel={{ id: 25, title: 'HD Stream', url: 'https://example.test/hd.m3u8' }}
+          onOpenSite={() => undefined}
+          onOpenSitePage={() => undefined}
+          subbarLeft={<span>Kino</span>}
+        />,
+      ),
+    );
+    await act(async () => vi.dynamicImportSettled());
+
+    const shell = host.querySelector<HTMLDivElement>('.watch-player-shell')!;
+    const infobar = host.querySelector<HTMLDivElement>('.watch-infobar')!;
+    expect(shell.classList.contains('scheme-dark')).toBe(true);
+    expect(shell.contains(infobar)).toBe(false);
+
+    const video = host.querySelector('video')!;
+    setVideoPaused(video, false);
+    setVideoBuffered(video, [[0, 14.2]]);
+    await act(async () =>
+      hls.on.get('manifest')!('manifest', {
+        levels: [
+          { height: 720, bitrate: 3_000_000 },
+          { height: 1080, bitrate: 6_000_000 },
+        ],
+      }),
+    );
+    await act(async () => video.dispatchEvent(new Event('playing')));
+
+    const qualityBtn = host.querySelector<HTMLButtonElement>(
+      'button[aria-label="Качество видео"]',
+    )!;
+    expect(qualityBtn).not.toBeNull();
+    expect(qualityBtn.textContent).toContain('Авто');
+    await act(async () => qualityBtn.click());
+    const fullHd = [...host.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')].find(
+      (item) => item.textContent?.includes('1080p'),
+    )!;
+    await act(async () => fullHd.click());
+    expect(hls.currentLevel).toBe(1);
+    expect(qualityBtn.textContent).toContain('1080p');
+
+    // Auto-hide controls after 3.2s -> 1 Hz telemetry must stop updating buffer pill until mouse wakes controls.
+    await act(async () => vi.advanceTimersByTimeAsync(3300));
+    expect(shell.classList.contains('hide-controls')).toBe(true);
+    setVideoBuffered(video, [[0, 29.4]]);
+    await act(async () => vi.advanceTimersByTimeAsync(2000));
+    expect(host.textContent).toContain('Буфер 14 с');
+
+    // Waking controls samples telemetry immediately and rounds to integer seconds.
+    await act(async () => {
+      shell.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
+    });
+    expect(shell.classList.contains('hide-controls')).toBe(false);
+    expect(host.textContent).toContain('Буфер 29 с');
+
+    // If video.paused is true, stall watchdog does not escalate even if currentTime does not advance.
+    setVideoPaused(video, true);
+    video.currentTime = 29.4;
+    await act(async () => vi.advanceTimersByTimeAsync(25_000));
+    expect(hls.startLoad).not.toHaveBeenCalled();
+    expect(hls.recoverMediaError).not.toHaveBeenCalled();
   } finally {
     await act(async () => root.unmount());
     host.remove();

@@ -1,4 +1,4 @@
-import { useEffect, useState, type CSSProperties } from 'react';
+import { memo, useEffect, useState, type CSSProperties } from 'react';
 import './teamBadge.css';
 
 interface TeamBadgeProps {
@@ -23,7 +23,12 @@ function initials(name: string): string {
   return (a + b).toUpperCase();
 }
 
-export function TeamBadge({ name, imageUrl, size = 28, side }: TeamBadgeProps) {
+export const TeamBadge = memo(function TeamBadge({
+  name,
+  imageUrl,
+  size = 28,
+  side,
+}: TeamBadgeProps) {
   const [broken, setBroken] = useState(false);
 
   useEffect(() => {
@@ -51,13 +56,16 @@ export function TeamBadge({ name, imageUrl, size = 28, side }: TeamBadgeProps) {
     <img
       src={imageUrl}
       alt=""
+      width={size}
+      height={size}
       className="team-badge"
       style={geometry}
       loading="lazy"
+      decoding="async"
       referrerPolicy="no-referrer"
       onError={() => setBroken(true)}
     />
   );
-}
+});
 
 export default TeamBadge;

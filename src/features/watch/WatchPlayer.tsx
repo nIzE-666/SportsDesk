@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import {
   AlertTriangle,
+  Check,
+  ChevronUp,
   ExternalLink,
   Loader2,
   Maximize,
@@ -52,6 +54,7 @@ const WATCHDOG_NUDGE_MS = 5000;
 const WATCHDOG_NUDGE_COOLDOWN_MS = 3000;
 const WATCHDOG_MEDIA_RECOVERY_MS = 12_000;
 const WATCHDOG_RELOAD_MS = 20_000;
+const MOUSE_BUMP_THROTTLE_MS = 200;
 
 const BUFFER_SELECT_HINT =
   'Больший запас буфера сглаживает скачки сети за счёт небольшой задержки эфира';
@@ -60,6 +63,104 @@ interface PlayerLevel {
   index: number;
   height: number;
   bitrate: number;
+}
+
+interface PopoverOption<T extends string | number> {
+  value: T;
+  label: string;
+  shortLabel?: string;
+}
+
+function PlayerPillMenu<T extends string | number>({
+  ariaLabel,
+  prefix,
+  title,
+  value,
+  options,
+  onChange,
+  onOpenChange,
+}: {
+  ariaLabel: string;
+  prefix: string;
+  title?: string;
+  value: T;
+  options: readonly PopoverOption<T>[];
+  onChange: (next: T) => void;
+  onOpenChange?: (open: boolean) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const menuId = useId();
+  const current = options.find((opt) => opt.value === value) ?? options[0];
+
+  const updateOpen = useCallback(
+    (next: boolean) => {
+      setOpen(next);
+      onOpenChange?.(next);
+    },
+    [onOpenChange],
+  );
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (!rootRef.current?.contains(event.target as Node)) updateOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation();
+        updateOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [open, updateOpen]);
+
+  return (
+    <div className="watch-pill-menu" ref={rootRef}>
+      <button
+        type="button"
+        className="ui-button ui-button--small watch-pill-menu__trigger"
+        aria-label={ariaLabel}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-controls={open ? menuId : undefined}
+        title={title}
+        onClick={() => updateOpen(!open)}
+      >
+        <span className="watch-pill-menu__prefix">{prefix}</span>
+        <span className="watch-pill-menu__value">{current?.shortLabel ?? current?.label}</span>
+        <ChevronUp size={13} aria-hidden className={open ? 'is-open' : undefined} />
+      </button>
+      {open && (
+        <div className="watch-pill-menu__popover" id={menuId} role="menu" aria-label={ariaLabel}>
+          {options.map((opt) => {
+            const selected = opt.value === value;
+            return (
+              <button
+                key={String(opt.value)}
+                type="button"
+                role="menuitemradio"
+                aria-checked={selected}
+                className="watch-pill-menu__item"
+                onClick={() => {
+                  updateOpen(false);
+                  if (opt.value !== value) onChange(opt.value);
+                }}
+              >
+                <span>{opt.label}</span>
+                {selected && <Check size={13} aria-hidden />}
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
 }
 
 interface PlayerControlsProps {
@@ -85,7 +186,14 @@ interface PlayerControlsProps {
   onLevel: (index: number) => void;
   onBufferPreset: (preset: BufferPresetId) => void;
   onJumpToLive: () => void;
+  onMenuOpenChange?: (open: boolean) => void;
 }
+
+const BUFFER_OPTIONS: readonly PopoverOption<BufferPresetId>[] = BUFFER_PRESET_ORDER.map((id) => ({
+  value: id,
+  label: BUFFER_PRESETS[id].label,
+  shortLabel: BUFFER_PRESETS[id].shortLabel,
+}));
 
 function PlayerControls({
   status,
@@ -110,13 +218,23 @@ function PlayerControls({
   onLevel,
   onBufferPreset,
   onJumpToLive,
+  onMenuOpenChange,
 }: PlayerControlsProps) {
+  const roundedBuffer = Math.round(bufferedSeconds);
   const bufferPillClass =
-    bufferedSeconds < 4
+    roundedBuffer < 4
       ? 'watch-buffer-pill is-low'
-      : bufferedSeconds >= 6
+      : roundedBuffer >= 6
         ? 'watch-buffer-pill is-healthy'
         : 'watch-buffer-pill';
+
+  const qualityOptions: PopoverOption<number>[] = [
+    { value: -1, label: 'Авто', shortLabel: 'Авто' },
+    ...levels.map((l) => {
+      const label = l.height ? `${l.height}p` : `${Math.round(l.bitrate / 1000)} кбит/с`;
+      return { value: l.index, label, shortLabel: label };
+    }),
+  ];
 
   return (
     <div className="watch-player-controls" onClick={(e) => e.stopPropagation()}>
@@ -167,46 +285,33 @@ function PlayerControls({
 
       {status === 'ready' && usingHlsJs && (
         <span className={bufferPillClass} title="Запас видео впереди от текущего момента">
-          Буфер {Math.round(bufferedSeconds)} с
+          Буфер {roundedBuffer} с
         </span>
       )}
 
       <div className="watch-player-spacer" />
 
       {usingHlsJs && (
-        <label className="watch-level-select watch-buffer-select" title={BUFFER_SELECT_HINT}>
-          <span className="watch-muted">Буфер</span>
-          <select
-            value={bufferPreset}
-            onChange={(e) => onBufferPreset(e.target.value as BufferPresetId)}
-            aria-label="Режим буфера"
-            title={BUFFER_SELECT_HINT}
-          >
-            {BUFFER_PRESET_ORDER.map((id) => (
-              <option key={id} value={id}>
-                {BUFFER_PRESETS[id].label}
-              </option>
-            ))}
-          </select>
-        </label>
+        <PlayerPillMenu
+          ariaLabel="Режим буфера"
+          prefix="Буфер"
+          title={BUFFER_SELECT_HINT}
+          value={bufferPreset}
+          options={BUFFER_OPTIONS}
+          onChange={onBufferPreset}
+          onOpenChange={onMenuOpenChange}
+        />
       )}
 
       {levelsUseful && levels.length > 0 && (
-        <label className="watch-level-select">
-          <span className="watch-muted">Качество</span>
-          <select
-            value={currentLevel}
-            onChange={(e) => onLevel(Number(e.target.value))}
-            aria-label="Качество видео"
-          >
-            <option value={-1}>Авто</option>
-            {levels.map((l) => (
-              <option key={l.index} value={l.index}>
-                {l.height ? `${l.height}p` : `${Math.round(l.bitrate / 1000)} кбит/с`}
-              </option>
-            ))}
-          </select>
-        </label>
+        <PlayerPillMenu
+          ariaLabel="Качество видео"
+          prefix="Качество"
+          value={currentLevel}
+          options={qualityOptions}
+          onChange={onLevel}
+          onOpenChange={onMenuOpenChange}
+        />
       )}
 
       {pipSupported && (
@@ -233,6 +338,11 @@ interface PlayerPaneProps {
   onOpenSite: () => void;
   onOpenSitePage: () => void;
   onRefreshStream?: () => Promise<string | null>;
+  /** False when WatchView is kept hidden offscreen solely to preserve PiP across routes. */
+  active?: boolean;
+  /** Optional left/right slots rendered in the YouTube info-panel below the video stage. */
+  subbarLeft?: ReactNode;
+  subbarActions?: ReactNode;
 }
 
 export function PlayerPane({
@@ -240,6 +350,9 @@ export function PlayerPane({
   onOpenSite,
   onOpenSitePage,
   onRefreshStream,
+  active = true,
+  subbarLeft,
+  subbarActions,
 }: PlayerPaneProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const shellRef = useRef<HTMLDivElement | null>(null);
@@ -248,6 +361,8 @@ export function PlayerPane({
   const retryCount = useRef(0);
   const mediaErrorStateRef = useRef({ count: 0, lastAt: 0 });
   const hideTimer = useRef<number | null>(null);
+  const lastMouseBumpRef = useRef(0);
+  const menuOpenRef = useRef(false);
   const skipPrebufferRef = useRef<(() => void) | null>(null);
   const watchdogRecoverRef = useRef<(() => void) | null>(null);
   const onRefreshStreamRef = useRef(onRefreshStream);
@@ -270,6 +385,13 @@ export function PlayerPane({
   const [currentLevel, setCurrentLevel] = useState(-1);
   const [levelsUseful, setLevelsUseful] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
+
+  const controlsVisibleRef = useRef(controlsVisible);
+  controlsVisibleRef.current = controlsVisible;
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  const statusRef = useRef(status);
+  statusRef.current = status;
 
   const volumeRef = useRef(volume);
   volumeRef.current = volume;
@@ -445,7 +567,7 @@ export function PlayerPane({
       clearPrebufferTimers();
       skipPrebufferRef.current = null;
       seekIntoBuffered(video);
-      setBufferedSeconds(getForwardBufferSeconds(video));
+      setBufferedSeconds(Math.round(getForwardBufferSeconds(video)));
       setLoadPhase('ready');
       setStatus('ready');
       if (shouldPlay) startPlayback();
@@ -455,7 +577,8 @@ export function PlayerPane({
       if (disposed || failed || !prebuffering || prebufferDone) return;
       seekIntoBuffered(video);
       const ahead = getForwardBufferSeconds(video);
-      setBufferedSeconds(ahead);
+      const shown = Math.round(ahead);
+      setBufferedSeconds((prev) => (prev === shown ? prev : shown));
       if (ahead >= preset.prebufferSeconds) {
         finishPrebuffer(true);
       }
@@ -611,7 +734,13 @@ export function PlayerPane({
             if (prebuffering && !prebufferDone) {
               checkPrebuffer();
             } else if (prebufferDone && retryTimer.current === null && !recoveryInFlight) {
-              setBufferedSeconds(getForwardBufferSeconds(video));
+              if (
+                activeRef.current &&
+                (controlsVisibleRef.current || statusRef.current !== 'ready')
+              ) {
+                const rounded = Math.round(getForwardBufferSeconds(video));
+                setBufferedSeconds((prev) => (prev === rounded ? prev : rounded));
+              }
               if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
                 setLoadPhase('ready');
                 setStatus('ready');
@@ -710,7 +839,6 @@ export function PlayerPane({
     };
 
     if (nativeHls) {
-      // Native stream path (Safari/WebKit-style engines on some OSes).
       video.addEventListener('canplay', onNativePlayable);
       video.addEventListener('playing', onNativePlayable);
       video.addEventListener('loadedmetadata', startPlayback);
@@ -803,22 +931,24 @@ export function PlayerPane({
     };
   }, [status, playing]);
 
-  // Buffer & live-edge telemetry while ready.
+  // Buffer & live-edge telemetry while ready and controls are visible (0 Hz re-renders when controls auto-hide!).
   useEffect(() => {
     const video = videoRef.current;
-    if (!video || status !== 'ready') return;
+    if (!video || !active || status !== 'ready' || !controlsVisible) return;
 
     const preset = BUFFER_PRESETS[bufferPreset];
     const sample = () => {
-      setBufferedSeconds(getForwardBufferSeconds(video));
+      const rounded = Math.round(getForwardBufferSeconds(video));
+      setBufferedSeconds((prev) => (prev === rounded ? prev : rounded));
       const lag = getLiveLagSeconds(hlsRef.current, video);
-      setBehindLive(!playing || (lag !== null && lag > preset.liveSyncDuration + 20));
+      const nextBehind = !playing || (lag !== null && lag > preset.liveSyncDuration + 20);
+      setBehindLive((prev) => (prev === nextBehind ? prev : nextBehind));
     };
 
     sample();
     const timer = window.setInterval(sample, TELEMETRY_INTERVAL_MS);
     return () => window.clearInterval(timer);
-  }, [status, playing, bufferPreset]);
+  }, [active, status, playing, bufferPreset, controlsVisible]);
 
   // Self-healing stall watchdog while playing.
   useEffect(() => {
@@ -846,7 +976,7 @@ export function PlayerPane({
     };
 
     const timer = window.setInterval(() => {
-      if (video.ended) return;
+      if (video.paused || video.ended) return;
       const current = video.currentTime;
       if (Math.abs(current - lastVideoTime) > 0.01) {
         resetStall(current);
@@ -938,8 +1068,8 @@ export function PlayerPane({
   // Fullscreen state sync
   useEffect(() => {
     const onFs = () => {
-      const active = document.fullscreenElement === shellRef.current;
-      setFullscreen(active);
+      const fsActive = document.fullscreenElement === shellRef.current;
+      setFullscreen(fsActive);
     };
     document.addEventListener('fullscreenchange', onFs);
     return () => document.removeEventListener('fullscreenchange', onFs);
@@ -962,8 +1092,12 @@ export function PlayerPane({
     document.pictureInPictureEnabled;
   const [pipActive, setPipActive] = useState(false);
   useEffect(() => {
-    const onEnter = () => setPipActive(true);
-    const onLeave = () => setPipActive(false);
+    const reportPip = (next: boolean) => {
+      setPipActive(next);
+      window.dispatchEvent(new CustomEvent('sportsdesk-watch-pip', { detail: { active: next } }));
+    };
+    const onEnter = () => reportPip(true);
+    const onLeave = () => reportPip(false);
     const video = videoRef.current;
     if (video) {
       video.addEventListener('enterpictureinpicture', onEnter);
@@ -974,6 +1108,7 @@ export function PlayerPane({
         video.removeEventListener('enterpictureinpicture', onEnter);
         video.removeEventListener('leavepictureinpicture', onLeave);
       }
+      reportPip(false);
     };
   }, []);
   const togglePip = useCallback(() => {
@@ -1059,14 +1194,37 @@ export function PlayerPane({
     }
   }, []);
 
-  // Auto-hide controls while playing.
+  // Auto-hide controls while playing (paused while a popover menu is open).
   const bumpControls = useCallback(() => {
     setControlsVisible(true);
     if (hideTimer.current !== null) window.clearTimeout(hideTimer.current);
+    if (menuOpenRef.current) return;
     hideTimer.current = window.setTimeout(() => {
-      setControlsVisible(false);
+      if (!menuOpenRef.current) setControlsVisible(false);
     }, 3200);
   }, []);
+
+  const onShellMouseMove = useCallback(() => {
+    const now = Date.now();
+    if (controlsVisibleRef.current && now - lastMouseBumpRef.current < MOUSE_BUMP_THROTTLE_MS) {
+      return;
+    }
+    lastMouseBumpRef.current = now;
+    bumpControls();
+  }, [bumpControls]);
+
+  const onMenuOpenChange = useCallback(
+    (open: boolean) => {
+      menuOpenRef.current = open;
+      if (open) {
+        setControlsVisible(true);
+        if (hideTimer.current !== null) window.clearTimeout(hideTimer.current);
+      } else if (playing) {
+        bumpControls();
+      }
+    },
+    [playing, bumpControls],
+  );
 
   useEffect(() => {
     if (!playing) {
@@ -1083,9 +1241,9 @@ export function PlayerPane({
   const playable = status === 'ready';
   const showControls = status === 'loading' || status === 'ready';
 
-  // Keyboard shortcuts work only while a stream is ready. Space still activates focused controls.
+  // Keyboard shortcuts work only while a stream is ready and the Watch route is active.
   useEffect(() => {
-    if (!playable) return;
+    if (!playable || !active) return;
     const onKey = (e: KeyboardEvent) => {
       const target = e.target instanceof Element ? e.target : null;
       if (
@@ -1100,7 +1258,7 @@ export function PlayerPane({
         return;
       }
       if (e.key === ' ' || e.code === 'Space') {
-        if (target?.closest('button, a[href], [role="button"]')) return;
+        if (target?.closest('button, a[href], [role="button"], [role="menuitemradio"]')) return;
         e.preventDefault();
         togglePlay();
         bumpControls();
@@ -1110,10 +1268,12 @@ export function PlayerPane({
       } else if (e.key === 'f' || e.key === 'F' || e.key === 'а' || e.key === 'А') {
         toggleFullscreen();
       } else if (e.key === 'ArrowUp') {
+        if (menuOpenRef.current) return;
         e.preventDefault();
         setVolumeValue(volumeRef.current + 0.1);
         bumpControls();
       } else if (e.key === 'ArrowDown') {
+        if (menuOpenRef.current) return;
         e.preventDefault();
         setVolumeValue(volumeRef.current - 0.1);
         bumpControls();
@@ -1121,7 +1281,7 @@ export function PlayerPane({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [playable, togglePlay, toggleMute, toggleFullscreen, setVolumeValue, bumpControls]);
+  }, [active, playable, togglePlay, toggleMute, toggleFullscreen, setVolumeValue, bumpControls]);
 
   const openSite = () => {
     openExternal(siteUrlForChannel(channel)).catch(() => undefined);
@@ -1138,154 +1298,174 @@ export function PlayerPane({
     ),
   );
 
+  const showFoot = status !== 'idle' || subbarLeft != null || subbarActions != null;
+
   return (
-    <div
-      ref={shellRef}
-      className={`watch-player-shell${fullscreen ? ' is-fullscreen' : ''}${controlsVisible ? '' : ' hide-controls'}`}
-      onMouseMove={bumpControls}
-      onMouseLeave={() => {
-        if (playing) setControlsVisible(false);
-      }}
-    >
+    <div className="watch-player-pane">
       <div
-        className={`watch-player-canvas scheme-dark${playable ? ' is-interactive' : ''}`}
-        onClick={playable ? togglePlay : undefined}
-        role="presentation"
+        ref={shellRef}
+        className={`watch-player-shell scheme-dark${fullscreen ? ' is-fullscreen' : ''}${controlsVisible ? '' : ' hide-controls'}`}
+        onMouseMove={onShellMouseMove}
+        onMouseLeave={() => {
+          if (playing && !menuOpenRef.current) setControlsVisible(false);
+        }}
       >
-        <video
-          ref={videoRef}
-          className="watch-video"
-          playsInline
-          muted={muted}
-          controls={false}
-          onContextMenu={(e) => e.preventDefault()}
-        />
-
-        {status === 'ready' && rebuffering && (
-          <div className="watch-rebuffering-pill" role="status" aria-live="polite">
-            <Loader2 size={15} className="spin" aria-hidden />
-            <span>Буферизация…</span>
-          </div>
-        )}
-
-        {status !== 'ready' && (
-          <div className="watch-player-overlay">
-            {status === 'loading' && loadPhase === 'connecting' && (
-              <div className="watch-row-center">
-                <Loader2 size={26} className="spin" aria-hidden />
-                <span>Подключаем поток…</span>
-              </div>
-            )}
-            {status === 'loading' && loadPhase === 'prebuffering' && (
-              <div className="watch-prebuffer" onClick={(e) => e.stopPropagation()}>
-                <div className="watch-row-center">
-                  <Loader2 size={22} className="spin" aria-hidden />
-                  <span>
-                    Набираем буфер… {Math.floor(bufferedSeconds)} / {activePreset.prebufferSeconds}{' '}
-                    с
-                  </span>
-                </div>
-                <div
-                  className="watch-prebuffer-track"
-                  role="progressbar"
-                  aria-label="Набор буфера"
-                  aria-valuemin={0}
-                  aria-valuemax={activePreset.prebufferSeconds}
-                  aria-valuenow={Math.min(
-                    activePreset.prebufferSeconds,
-                    Math.floor(bufferedSeconds),
-                  )}
-                >
-                  <div className="watch-prebuffer-fill" style={{ width: `${prebufferPercent}%` }} />
-                </div>
-                <Button
-                  small
-                  variant="quiet"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    skipPrebufferRef.current?.();
-                  }}
-                >
-                  Смотреть сейчас
-                </Button>
-              </div>
-            )}
-            {status === 'idle' && (
-              <EmptyState
-                className="watch-player-idle"
-                icon={<WifiOff size={20} aria-hidden />}
-                message="Для этого канала нет потока."
-                action={
-                  <Button icon={<ExternalLink size={15} aria-hidden />} onClick={openSite}>
-                    Открыть на сайте
-                  </Button>
-                }
-              />
-            )}
-            {status === 'error' && (
-              <EmptyState
-                className="watch-player-error"
-                tone="error"
-                title="Не удалось воспроизвести поток"
-                icon={<AlertTriangle size={20} aria-hidden />}
-                message={error ?? 'Попробуйте ещё раз.'}
-                action={
-                  <Button
-                    variant="primary"
-                    icon={<RefreshCw size={15} aria-hidden />}
-                    onClick={retry}
-                  >
-                    Повторить
-                  </Button>
-                }
-              />
-            )}
-          </div>
-        )}
-
-        <Badge className="watch-player-title">
-          <Tv size={14} aria-hidden />
-          <span>{channel.title}</span>
-        </Badge>
-
-        {showControls && (
-          <PlayerControls
-            status={status}
-            playing={playing}
+        <div
+          className={`watch-player-canvas scheme-dark${playable ? ' is-interactive' : ''}`}
+          onClick={playable ? togglePlay : undefined}
+          role="presentation"
+        >
+          <video
+            ref={videoRef}
+            className="watch-video"
+            playsInline
             muted={muted}
-            volume={volume}
-            fullscreen={fullscreen}
-            pipSupported={pipSupported}
-            pipActive={pipActive}
-            levels={levels}
-            currentLevel={currentLevel}
-            levelsUseful={levelsUseful}
-            usingHlsJs={usingHlsJs}
-            bufferedSeconds={bufferedSeconds}
-            behindLive={behindLive}
-            bufferPreset={bufferPreset}
-            onTogglePlay={togglePlay}
-            onToggleMute={toggleMute}
-            onVolume={setVolumeValue}
-            onToggleFullscreen={toggleFullscreen}
-            onTogglePip={togglePip}
-            onLevel={changeLevel}
-            onBufferPreset={changeBufferPreset}
-            onJumpToLive={jumpToLive}
+            controls={false}
+            onContextMenu={(e) => e.preventDefault()}
           />
-        )}
+
+          {status === 'ready' && rebuffering && (
+            <div className="watch-rebuffering-pill" role="status" aria-live="polite">
+              <Loader2 size={15} className="spin" aria-hidden />
+              <span>Буферизация…</span>
+            </div>
+          )}
+
+          {status !== 'ready' && (
+            <div className="watch-player-overlay">
+              {status === 'loading' && loadPhase === 'connecting' && (
+                <div className="watch-row-center">
+                  <Loader2 size={26} className="spin" aria-hidden />
+                  <span>Подключаем поток…</span>
+                </div>
+              )}
+              {status === 'loading' && loadPhase === 'prebuffering' && (
+                <div className="watch-prebuffer" onClick={(e) => e.stopPropagation()}>
+                  <div className="watch-row-center">
+                    <Loader2 size={22} className="spin" aria-hidden />
+                    <span>
+                      Набираем буфер… {Math.floor(bufferedSeconds)} /{' '}
+                      {activePreset.prebufferSeconds} с
+                    </span>
+                  </div>
+                  <div
+                    className="watch-prebuffer-track"
+                    role="progressbar"
+                    aria-label="Набор буфера"
+                    aria-valuemin={0}
+                    aria-valuemax={activePreset.prebufferSeconds}
+                    aria-valuenow={Math.min(
+                      activePreset.prebufferSeconds,
+                      Math.floor(bufferedSeconds),
+                    )}
+                  >
+                    <div
+                      className="watch-prebuffer-fill"
+                      style={{ width: `${prebufferPercent}%` }}
+                    />
+                  </div>
+                  <Button
+                    small
+                    variant="quiet"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      skipPrebufferRef.current?.();
+                    }}
+                  >
+                    Смотреть сейчас
+                  </Button>
+                </div>
+              )}
+              {status === 'idle' && (
+                <EmptyState
+                  className="watch-player-idle"
+                  icon={<WifiOff size={20} aria-hidden />}
+                  message="Для этого канала нет потока."
+                  action={
+                    <Button icon={<ExternalLink size={15} aria-hidden />} onClick={openSite}>
+                      Открыть на сайте
+                    </Button>
+                  }
+                />
+              )}
+              {status === 'error' && (
+                <EmptyState
+                  className="watch-player-error"
+                  tone="error"
+                  title="Не удалось воспроизвести поток"
+                  icon={<AlertTriangle size={20} aria-hidden />}
+                  message={error ?? 'Попробуйте ещё раз.'}
+                  action={
+                    <Button
+                      variant="primary"
+                      icon={<RefreshCw size={15} aria-hidden />}
+                      onClick={retry}
+                    >
+                      Повторить
+                    </Button>
+                  }
+                />
+              )}
+            </div>
+          )}
+
+          <Badge className="watch-player-title">
+            <Tv size={14} aria-hidden />
+            <span>{channel.title}</span>
+          </Badge>
+
+          {showControls && (
+            <PlayerControls
+              status={status}
+              playing={playing}
+              muted={muted}
+              volume={volume}
+              fullscreen={fullscreen}
+              pipSupported={pipSupported}
+              pipActive={pipActive}
+              levels={levels}
+              currentLevel={currentLevel}
+              levelsUseful={levelsUseful}
+              usingHlsJs={usingHlsJs}
+              bufferedSeconds={bufferedSeconds}
+              behindLive={behindLive}
+              bufferPreset={bufferPreset}
+              onTogglePlay={togglePlay}
+              onToggleMute={toggleMute}
+              onVolume={setVolumeValue}
+              onToggleFullscreen={toggleFullscreen}
+              onTogglePip={togglePip}
+              onLevel={changeLevel}
+              onBufferPreset={changeBufferPreset}
+              onJumpToLive={jumpToLive}
+              onMenuOpenChange={onMenuOpenChange}
+            />
+          )}
+        </div>
       </div>
 
-      {status !== 'idle' && (
-        <div className="watch-player-foot">
-          <Button
-            variant="quiet"
-            small
-            icon={<ExternalLink size={13} aria-hidden />}
-            onClick={onOpenSitePage}
-          >
-            Открыть канал на сайте
-          </Button>
+      {showFoot && (
+        <div
+          className={
+            status !== 'idle'
+              ? 'watch-player-foot watch-infobar'
+              : 'watch-infobar watch-infobar--idle'
+          }
+        >
+          {subbarLeft && <div className="watch-infobar-left">{subbarLeft}</div>}
+          <div className="watch-infobar-right">
+            {status !== 'idle' && (
+              <Button
+                variant="quiet"
+                small
+                icon={<ExternalLink size={13} aria-hidden />}
+                onClick={onOpenSitePage}
+              >
+                Открыть канал на сайте
+              </Button>
+            )}
+            {subbarActions}
+          </div>
         </div>
       )}
     </div>

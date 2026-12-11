@@ -42,7 +42,9 @@ export function AppShell(props: FrameProps) {
   const modules = useModules();
   const unread = useUnreadEvents();
   const [eventsOpen, setEventsOpen] = useState(false);
+  const [headerScrolled, setHeaderScrolled] = useState(false);
   const bellRef = useRef<HTMLButtonElement>(null);
+  const mainRef = useRef<HTMLElement>(null);
   const hiddenSection = (route.kind === 'watch' || route.kind === 'home') && !modules[route.kind];
   const normalizedRoute = hiddenSection ? TODAY : route;
   const previousRoute = useRef<ShellRoute>(
@@ -108,6 +110,13 @@ export function AppShell(props: FrameProps) {
 
   useHiddenCompetitionRedirect(route, navigate);
 
+  useEffect(() => {
+    const main = mainRef.current;
+    if (!main) return;
+    const next = main.scrollTop > 8;
+    setHeaderScrolled((prev) => (prev === next ? prev : next));
+  }, [pageRoute]);
+
   return (
     <div
       className="app-root app-root-shell"
@@ -142,12 +151,21 @@ export function AppShell(props: FrameProps) {
             leagueId={leagueId}
             sport={contentSport}
             canBack={canBack}
+            scrolled={headerScrolled}
             onBack={onBack}
             onNavigate={navigate}
             onSearchTarget={searchTarget}
             onOpenMini={openMini}
           />
-          <main className="content shell-content" tabIndex={-1}>
+          <main
+            ref={mainRef}
+            className="content shell-content"
+            tabIndex={-1}
+            onScroll={(event) => {
+              const next = event.currentTarget.scrollTop > 8;
+              setHeaderScrolled((prev) => (prev === next ? prev : next));
+            }}
+          >
             <div
               className="content-inner"
               id="shell-page-panel"

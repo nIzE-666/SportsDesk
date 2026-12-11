@@ -60,6 +60,13 @@ vi.mock('../features/ucl/data', () => ({
 vi.mock('../features/today/TodayView', () => ({
   TodayView: () => <div data-testid="today-view" />,
 }));
+vi.mock('../features/watch/WatchView', () => ({
+  WatchView: ({ active }: { active?: boolean }) => (
+    <div className="watch-root" data-testid="watch-view" data-active={String(active ?? true)}>
+      <video data-testid="watch-video" />
+    </div>
+  ),
+}));
 
 let host: HTMLDivElement, root: Root;
 
@@ -167,4 +174,51 @@ it('includes livescore in ConnectivityBanner sources on today and football route
     'Часть источников недоступна',
   );
   await act(async () => release());
+});
+
+it('hides the global footer on watch and keeps WatchView mounted while PiP is active across routes', async () => {
+  await act(async () =>
+    root.render(
+      <UpdateProvider>
+        <RouteContent {...props} route={{ kind: 'watch', channelId: 7 }} />
+      </UpdateProvider>,
+    ),
+  );
+  await act(async () => {
+    await vi.dynamicImportSettled();
+  });
+  expect(host.querySelector('.app-footer')).toBeNull();
+  const video = host.querySelector<HTMLVideoElement>('[data-testid="watch-video"]')!;
+  expect(video).not.toBeNull();
+
+  // Enter PiP on watch video and navigate to football
+  await act(async () => {
+    video.dispatchEvent(new Event('enterpictureinpicture'));
+  });
+  await act(async () =>
+    root.render(
+      <UpdateProvider>
+        <RouteContent {...props} />
+      </UpdateProvider>,
+    ),
+  );
+  await act(async () => {
+    await vi.dynamicImportSettled();
+  });
+
+  // FootballView is shown with footer, and the same WatchView video instance stays mounted in a hidden slot!
+  expect(host.querySelector('[data-testid="football-view"]')).not.toBeNull();
+  expect(host.querySelector('.app-footer')).not.toBeNull();
+  const retainedVideo = host.querySelector<HTMLVideoElement>('[data-testid="watch-video"]');
+  expect(retainedVideo).toBe(video);
+  expect(host.querySelector('.route-watch-slot')?.hasAttribute('hidden')).toBe(true);
+  expect(host.querySelector('[data-testid="watch-view"]')?.getAttribute('data-active')).toBe(
+    'false',
+  );
+
+  // Exiting PiP while outside watch immediately unmounts WatchView
+  await act(async () => {
+    video.dispatchEvent(new Event('leavepictureinpicture'));
+  });
+  expect(host.querySelector('[data-testid="watch-view"]')).toBeNull();
 });

@@ -1,8 +1,8 @@
-import { useState, type CSSProperties } from 'react';
+import { memo, useState, type CSSProperties } from 'react';
 import './personAvatar.css';
 
 /** Keep the same geometry when a provider has no photo or its CDN fails. */
-export function PersonAvatar({
+export const PersonAvatar = memo(function PersonAvatar({
   name,
   src,
   size = 44,
@@ -25,7 +25,10 @@ export function PersonAvatar({
         <img
           src={safeSrc}
           alt={`Фото: ${name}`}
+          width={size}
+          height={size}
           loading="lazy"
+          decoding="async"
           referrerPolicy="no-referrer"
           onError={() => setFailed(safeSrc)}
         />
@@ -39,4 +42,4 @@ export function PersonAvatar({
       )}
     </span>
   );
-}
+});

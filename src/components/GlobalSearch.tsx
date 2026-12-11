@@ -1,7 +1,7 @@
 import { Search } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Dialog, IconButton } from '../kit';
+import { Dialog } from '../kit';
 import { useModules } from '../lib/modules';
 import {
   findSearchItems,
@@ -76,14 +76,21 @@ export function GlobalSearch({ onNavigate }: { onNavigate: (target: SearchTarget
   };
   return (
     <>
-      <IconButton
-        icon={<Search size={18} aria-hidden="true" />}
+      <button
+        type="button"
+        className="ui-button global-search-trigger"
         aria-label="Поиск · Ctrl+K"
         title="Поиск · Ctrl+K"
         onClick={() => {
           if (!document.querySelector('[aria-modal="true"]')) setOpen(true);
         }}
-      />
+      >
+        <Search size={16} className="global-search-trigger__icon" aria-hidden="true" />
+        <span className="global-search-trigger__placeholder">Поиск…</span>
+        <kbd className="global-search-trigger__shortcut" aria-hidden="true">
+          Ctrl+K
+        </kbd>
+      </button>
       {open &&
         createPortal(
           <Dialog

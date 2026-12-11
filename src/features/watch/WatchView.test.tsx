@@ -2,6 +2,7 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
+import type { ReactNode } from 'react';
 import { WatchView } from './WatchView';
 import { rpc } from '../../lib/bridge';
 import { readSearchIndex } from '../../lib/searchIndex';
@@ -13,14 +14,24 @@ vi.mock('./WatchPlayer', () => ({
   PlayerPane: ({
     channel,
     onRefreshStream,
+    subbarLeft,
+    subbarActions,
   }: {
     channel: { title: string; url?: string };
     onRefreshStream?: () => Promise<string | null>;
+    subbarLeft?: ReactNode;
+    subbarActions?: ReactNode;
   }) => {
     playerMock.onRefreshStream = onRefreshStream;
     return (
-      <div data-testid="player" data-url={channel.url ?? ''}>
-        {channel.title}
+      <div>
+        <div data-testid="player" data-url={channel.url ?? ''}>
+          {channel.title}
+        </div>
+        <div className="watch-infobar">
+          <div className="watch-infobar-left">{subbarLeft}</div>
+          <div className="watch-infobar-right">{subbarActions}</div>
+        </div>
       </div>
     );
   },
@@ -362,6 +373,81 @@ it('refreshes the selected channel stream silently without switching the catalog
       'https://example.test/v2.m3u8',
     );
   } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    localStorage.clear();
+  }
+});
+
+it('toggles Theater Mode via button and T hotkey (ignoring text inputs) and skips search re-index on stream token refresh', async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  localStorage.clear();
+  playerMock.onRefreshStream = undefined;
+  let calls = 0;
+  vi.mocked(rpc).mockClear();
+  vi.mocked(rpc).mockImplementation(async (command) => {
+    if (command === 'secret_status') return { kino: true };
+    if (command === 'kino_channels') {
+      calls += 1;
+      return [
+        {
+          id: 7,
+          title: 'Sky Sports F1',
+          url: `https://example.test/token-${calls}.m3u8`,
+        },
+      ];
+    }
+    return {};
+  });
+  const setItemSpy = vi.spyOn(Storage.prototype, 'setItem');
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(<WatchView requestedChannelId={7} />));
+    await act(async () => {});
+
+    // No topbar above page; compact Kino info-bar is under stage.
+    expect(host.querySelector('.watch-topbar')).toBeNull();
+    expect(host.querySelector('.watch-infobar')?.textContent).toContain('Kino');
+
+    const rail = host.querySelector<HTMLElement>('.watch-rail')!;
+    const layout = host.querySelector<HTMLElement>('.watch-layout')!;
+    expect(rail.hidden).toBe(false);
+    expect(layout.classList.contains('watch-layout--theater')).toBe(false);
+
+    // Typing 't' inside channel search input must NOT toggle Theater Mode.
+    const searchInput = host.querySelector<HTMLInputElement>('input[aria-label="Поиск канала"]')!;
+    await act(async () => {
+      searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 't', bubbles: true }));
+    });
+    expect(rail.hidden).toBe(false);
+
+    // Pressing 't' outside inputs enables Theater Mode and hides right rail.
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 't', bubbles: true }));
+    });
+    expect(rail.hidden).toBe(true);
+    expect(layout.classList.contains('watch-layout--theater')).toBe(true);
+
+    // Clicking Кинотеатр button toggles back to normal layout.
+    await act(async () => button(host, 'Кинотеатр').click());
+    expect(rail.hidden).toBe(false);
+
+    // Refreshing stream token without changing id + title must NOT rewrite sportsdesk.search.index.
+    const indexWritesBefore = setItemSpy.mock.calls.filter(
+      ([key]) => key === 'sportsdesk.search.index',
+    ).length;
+    expect(indexWritesBefore).toBe(1);
+    await act(async () => {
+      await playerMock.onRefreshStream!();
+    });
+    const indexWritesAfter = setItemSpy.mock.calls.filter(
+      ([key]) => key === 'sportsdesk.search.index',
+    ).length;
+    expect(indexWritesAfter).toBe(1);
+  } finally {
+    setItemSpy.mockRestore();
     await act(async () => root.unmount());
     host.remove();
     localStorage.clear();

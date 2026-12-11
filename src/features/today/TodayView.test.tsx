@@ -67,8 +67,16 @@ vi.mock('../planner/ViewingPlanner', () => ({
 const NOW = Date.parse('2026-11-10T09:00:00Z');
 const leagueId = 'l_4WFCIZ';
 const team = (id: string, name: string) => ({ id, name });
-const clubOne = { id: 'club-one', name: 'Club One' };
-const clubTwo = { id: 'club-two', name: 'Club Two' };
+const clubOne = {
+  id: 'club-one',
+  name: 'Club One',
+  image_url: 'https://example.test/club-one.png',
+};
+const clubTwo = {
+  id: 'club-two',
+  name: 'Club Two',
+  image_url: 'https://example.test/club-two.png',
+};
 
 function match(
   id: string,
@@ -287,6 +295,13 @@ it('shows live minute, score and competition, and opens only a known PitchAPI ma
   expect(host.textContent).toContain('67′');
   expect(host.textContent).toContain('2 : 1');
   expect(host.textContent).toContain('Premier League');
+  const liveImages = [...host.querySelectorAll<HTMLImageElement>('[data-block="live"] img')].map(
+    (img) => img.getAttribute('src'),
+  );
+  expect(liveImages).toEqual([
+    'https://example.test/club-one.png',
+    'https://example.test/club-two.png',
+  ]);
   const open = [...host.querySelectorAll('button')].find(
     (button) => button.textContent === 'Открыть',
   );

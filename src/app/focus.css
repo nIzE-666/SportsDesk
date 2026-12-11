@@ -1,5 +1,11 @@
-/* Keyboard focus for every interactive element of the shell and its screens. */
+/* Keyboard focus: one crisp ring for every interactive element. */
 .app-root :is(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
   outline: 2px solid var(--color-accent);
   outline-offset: 2px;
+}
+
+/* Composite inputs draw the focus ring on their field container instead. */
+.app-root :is(.command-input-field, .search-select-field, .input-wrap) input:focus-visible,
+.app-root .ui-switch__input:focus-visible {
+  outline: none;
 }

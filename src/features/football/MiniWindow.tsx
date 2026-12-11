@@ -144,7 +144,12 @@ export function MiniWindow() {
   };
 
   return (
-    <div className="mini-root app-root" data-scheme={scheme} data-density={density}>
+    <div
+      className="mini-root app-root"
+      data-theme="neutral"
+      data-scheme={scheme}
+      data-density={density}
+    >
       <header className="mini-top" data-tauri-drag-region="deep">
         <span className="mini-title">
           <Radio size={13} aria-hidden /> Live-мини

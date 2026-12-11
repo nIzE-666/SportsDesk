@@ -230,3 +230,22 @@ it('hides «Смотреть» and sends a direct watch route to «Сегодн�
   expect(navigate.mock.calls[0]?.[0]).toEqual(TODAY);
   expect(routeContent()?.getAttribute('data-route')).toBe('today');
 });
+
+it('toggles data-scrolled on PageHeader when main scrollTop crosses 8px', async () => {
+  await mount(<Harness {...base} initial={TODAY} navigate={vi.fn()} />);
+  const header = host.querySelector('.shell-header')!;
+  const main = host.querySelector<HTMLElement>('main.shell-content')!;
+  expect(header.getAttribute('data-scrolled')).toBeNull();
+
+  await act(async () => {
+    main.scrollTop = 16;
+    main.dispatchEvent(new Event('scroll'));
+  });
+  expect(header.getAttribute('data-scrolled')).toBe('true');
+
+  await act(async () => {
+    main.scrollTop = 4;
+    main.dispatchEvent(new Event('scroll'));
+  });
+  expect(header.getAttribute('data-scrolled')).toBeNull();
+});

@@ -107,7 +107,7 @@ export function MainApp({ onReady }: { onReady?: () => (() => void) | void } = {
   useEffect(() => {
     document.documentElement.dataset.scheme = scheme;
     document.documentElement.style.colorScheme = scheme;
-    document.documentElement.style.backgroundColor = scheme === 'light' ? '#f3f6fb' : '#181818';
+    document.documentElement.style.backgroundColor = scheme === 'light' ? '#f4f6f9' : '#0f0f11';
     if (isTauriRuntime()) void rpc('apply_window_appearance', { scheme }).catch(() => {});
   }, [scheme]);
   useEffect(() => setString('sportsdesk.density', density), [density]);

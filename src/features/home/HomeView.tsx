@@ -50,6 +50,7 @@ import {
   localMidnightUtc,
   shiftDayKey,
 } from './weekData';
+import '../../kit/showcase.css';
 import './home.css';
 
 const FILTERS = [
