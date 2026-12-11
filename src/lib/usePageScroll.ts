@@ -1,6 +1,16 @@
 import { useLayoutEffect } from 'react';
 import { viewState } from './viewState';
 
+const SCROLL_SAVE_DEBOUNCE_MS = 200;
+
+function scrollInstant(element: HTMLElement, nextTop: number) {
+  if (typeof element.scrollTo === 'function') {
+    element.scrollTo({ top: nextTop, behavior: 'instant' });
+  } else {
+    element.scrollTop = nextTop;
+  }
+}
+
 /** Restore after async content grows; stop restoring as soon as the user scrolls. */
 export function usePageScroll(page: string) {
   useLayoutEffect(() => {
@@ -15,7 +25,14 @@ export function usePageScroll(page: string) {
     let restoring = target > 0,
       latest = target,
       frame = 0,
-      timer: ReturnType<typeof setTimeout> | undefined;
+      timer: ReturnType<typeof setTimeout> | undefined,
+      saveTimer: ReturnType<typeof setTimeout> | undefined;
+    const clearSaveTimer = () => {
+      if (saveTimer !== undefined) {
+        clearTimeout(saveTimer);
+        saveTimer = undefined;
+      }
+    };
     const stop = () => {
       restoring = false;
       observer?.disconnect();
@@ -23,10 +40,8 @@ export function usePageScroll(page: string) {
     };
     const attempt = () => {
       if (!restoring) return;
-      element.scrollTop = Math.min(
-        target,
-        Math.max(0, element.scrollHeight - element.clientHeight),
-      );
+      const nextTop = Math.min(target, Math.max(0, element.scrollHeight - element.clientHeight));
+      scrollInstant(element, nextTop);
       if (Math.abs(element.scrollTop - target) < 1) stop();
     };
     const observer =
@@ -36,7 +51,7 @@ export function usePageScroll(page: string) {
             cancelAnimationFrame(frame);
             frame = requestAnimationFrame(attempt);
           });
-    element.scrollTop = 0;
+    scrollInstant(element, 0);
     if (restoring) {
       observer?.observe(element.firstElementChild ?? element);
       frame = requestAnimationFrame(attempt);
@@ -45,7 +60,11 @@ export function usePageScroll(page: string) {
     const save = () => {
       if (!restoring) {
         latest = element.scrollTop;
-        viewState.write(key, latest);
+        clearSaveTimer();
+        saveTimer = setTimeout(() => {
+          saveTimer = undefined;
+          viewState.write(key, latest);
+        }, SCROLL_SAVE_DEBOUNCE_MS);
       }
     };
     const userIntent = () => {
@@ -62,6 +81,7 @@ export function usePageScroll(page: string) {
     element.addEventListener('pointerdown', userIntent, { passive: true });
     element.addEventListener('keydown', keyboard);
     return () => {
+      clearSaveTimer();
       // Content may already have shrunk during React's DOM commit.
       viewState.write(key, restoring ? target : latest);
       stop();

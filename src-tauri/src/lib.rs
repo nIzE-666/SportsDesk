@@ -43,7 +43,11 @@ async fn api_request(
 async fn secret_status(
     state: tauri::State<'_, AppState>,
 ) -> Result<bridge::native::SecretStatus, String> {
-    let pitch = secrets::secret_exists(secrets::SecretName::PitchApi);
+    let pitch = tauri::async_runtime::spawn_blocking(|| {
+        secrets::secret_exists(secrets::SecretName::PitchApi)
+    })
+    .await
+    .unwrap_or(false);
     let kino = kino::tokens_exist(&state.inner).await;
     let kino_client = tauri::async_runtime::spawn_blocking(kino::client_configured)
         .await
@@ -83,13 +87,15 @@ async fn set_pitch_key(
         return Err("Ключ слишком длинный.".into());
     }
     let value = trimmed.to_owned();
+    let poller_arc = poller.0.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        secrets::write_secret(secrets::SecretName::PitchApi, &value)
+        secrets::write_secret(secrets::SecretName::PitchApi, &value)?;
+        poller_arc.settings_changed();
+        Ok::<(), secrets::SecretError>(())
     })
     .await
     .map_err(|_| "Не удалось сохранить ключ.".to_string())?
     .map_err(|e| e.user_message())?;
-    poller.0.settings_changed();
     Ok(bridge::native::OkReply { ok: true })
 }
 
@@ -205,7 +211,10 @@ async fn set_poller_config(
     config: PollConfig,
     state: tauri::State<'_, PollerState>,
 ) -> Result<bridge::native::OkReply, String> {
-    state.0.set_config(config);
+    let poller = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || poller.set_config(config))
+        .await
+        .map_err(|_| "Не удалось применить настройки опроса.".to_string())?;
     Ok(bridge::native::OkReply { ok: true })
 }
 
@@ -258,7 +267,7 @@ async fn open_mini_window(app: tauri::AppHandle) -> Result<(), String> {
         return Ok(());
     }
     let (theme, bg) = appearance::theme_and_bg(&scheme);
-    WebviewWindowBuilder::new(&app, "mini", WebviewUrl::App("index.html#mini".into()))
+    let mini = WebviewWindowBuilder::new(&app, "mini", WebviewUrl::App("index.html#mini".into()))
         .title("SportsDesk · Live")
         .inner_size(330.0, 460.0)
         .min_inner_size(240.0, 300.0)
@@ -271,6 +280,7 @@ async fn open_mini_window(app: tauri::AppHandle) -> Result<(), String> {
         .center()
         .build()
         .map_err(|_| "Не удалось открыть мини-окно.".to_string())?;
+    appearance::style_mini_window(&mini);
     Ok(())
 }
 

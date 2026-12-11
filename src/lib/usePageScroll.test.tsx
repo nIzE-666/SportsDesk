@@ -80,3 +80,35 @@ it('waits for asynchronous rows and stops if the user starts scrolling', async (
   await vi.advanceTimersByTimeAsync(2);
   expect(main.scrollTop).toBe(50);
 });
+
+it('debounces sessionStorage writes during high-frequency scrolling and uses instant scrollTo when available', async () => {
+  const writeSpy = vi.spyOn(viewState, 'write');
+  const scrollToMock = vi.fn(({ top }: ScrollToOptions) => {
+    if (typeof top === 'number') main.scrollTop = top;
+  });
+  (main as unknown as { scrollTo: typeof scrollToMock }).scrollTo = scrollToMock;
+
+  await act(async () => root.render(<Screen page="matches" />));
+  expect(scrollToMock).toHaveBeenCalledWith({ top: 0, behavior: 'instant' });
+  writeSpy.mockClear();
+
+  for (const pos of [100, 220, 380, 540, 720]) {
+    main.scrollTop = pos;
+    main.dispatchEvent(new Event('scroll'));
+    await vi.advanceTimersByTimeAsync(50);
+  }
+  // Still debouncing (< 200ms since last scroll event): no write yet.
+  expect(writeSpy).not.toHaveBeenCalled();
+
+  await vi.advanceTimersByTimeAsync(160);
+  expect(writeSpy).toHaveBeenCalledTimes(1);
+  expect(writeSpy).toHaveBeenCalledWith('scroll.matches', 720);
+
+  // Navigate away and back: restores 720 using behavior: 'instant'.
+  await act(async () => root.render(<Screen page="detail" />));
+  scrollToMock.mockClear();
+  await act(async () => root.render(<Screen page="matches" />));
+  await vi.advanceTimersByTimeAsync(2);
+  expect(scrollToMock).toHaveBeenCalledWith({ top: 720, behavior: 'instant' });
+  expect(main.scrollTop).toBe(720);
+});

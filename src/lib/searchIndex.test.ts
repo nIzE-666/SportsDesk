@@ -1,13 +1,15 @@
 // @vitest-environment jsdom
-import { beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
   findSearchItems,
+  flushSearchIndex,
   indexSportsPayload,
   isSearchItemVisible,
   normalizeSearch,
   readSearchIndex,
   rememberSearchItems,
   rememberSearchVisit,
+  SEARCH_CHANGED,
 } from './searchIndex';
 import { DEFAULT_MODULES, leagueModuleId } from './modules';
 import { CHAMPIONS_LEAGUE_ID, DEFAULT_CUP_ID } from './navigation';
@@ -247,4 +249,72 @@ it('indexes per-match leagueId and league name from Pitch date/{day} payloads fo
 
   const offModules = { ...DEFAULT_MODULES, [leagueModuleId('l_0ErfuF')]: false };
   expect(isSearchItemVisible(matchItem!, offModules)).toBe(false);
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
+
+it('skips redundant updates, debounces localStorage persistence, flushes on pagehide and avoids NFD scan per keystroke', () => {
+  vi.useFakeTimers();
+  const changed = vi.fn();
+  window.addEventListener(SEARCH_CHANGED, changed);
+  const stringifySpy = vi.spyOn(JSON, 'stringify');
+
+  try {
+    rememberSearchItems([
+      {
+        key: 'channel:10',
+        title: 'Матч! Футбол 1',
+        subtitle: 'ТВ-канал',
+        target: { kind: 'channel', id: 10 },
+      },
+    ]);
+    expect(changed).toHaveBeenCalledTimes(1);
+    expect(stringifySpy).not.toHaveBeenCalled();
+    // Immediately queryable from in-memory index before debounced flush.
+    expect(findSearchItems(readSearchIndex(), 'Футбол 1')[0]?.key).toBe('channel:10');
+
+    // Re-indexing identical metadata (e.g. Watch refreshing temporary stream URLs) is a no-op.
+    rememberSearchItems([
+      {
+        key: 'channel:10',
+        title: 'Матч! Футбол 1',
+        subtitle: 'ТВ-канал',
+        target: { kind: 'channel', id: 10 },
+      },
+    ]);
+    expect(changed).toHaveBeenCalledTimes(1);
+
+    // Debounce timer flushes once after 1600ms.
+    vi.advanceTimersByTime(1600);
+    expect(stringifySpy).toHaveBeenCalledTimes(1);
+    expect(localStorage.getItem('sportsdesk.search.index')).toContain('channel:10');
+
+    // Subsequent update flushes immediately on pagehide before timer fires.
+    rememberSearchItems([
+      {
+        key: 'channel:11',
+        title: 'Sky Sports F1',
+        subtitle: 'ТВ-канал',
+        target: { kind: 'channel', id: 11 },
+      },
+    ]);
+    expect(stringifySpy).toHaveBeenCalledTimes(1);
+    window.dispatchEvent(new Event('pagehide'));
+    expect(stringifySpy).toHaveBeenCalledTimes(2);
+    expect(localStorage.getItem('sportsdesk.search.index')).toContain('channel:11');
+
+    // findSearchItems normalizes only the query string once per call, not every indexed item.
+    const items = readSearchIndex();
+    const normalizeSpy = vi.spyOn(String.prototype, 'normalize');
+    const found = findSearchItems(items, 'Sky Sports');
+    expect(found[0]?.key).toBe('channel:11');
+    expect(normalizeSpy).toHaveBeenCalledTimes(1);
+
+    flushSearchIndex();
+  } finally {
+    window.removeEventListener(SEARCH_CHANGED, changed);
+  }
 });

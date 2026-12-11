@@ -1,4 +1,5 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
@@ -56,9 +57,47 @@ pub struct PollConfig {
     pub f1_radio: bool,
     #[serde(default, rename = "f1RadioName")]
     pub f1_radio_name: String,
+    #[serde(skip)]
+    pub(crate) prepared: OnceLock<PreparedFavorites>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct PreparedFavorites {
+    /// Unresolved `(raw_name, canonical_key)` favourites whose canonical name is not already covered by `favorite_teams`.
+    pub(crate) unresolved: Vec<(String, String)>,
+}
+
+impl PreparedFavorites {
+    pub(crate) fn build(favorites: &[String], favorite_teams: &[FavoriteTeam]) -> Self {
+        let resolved_keys: HashSet<String> = favorite_teams
+            .iter()
+            .map(|t| crate::sports::canonical_name(&t.name))
+            .filter(|k| !k.is_empty())
+            .collect();
+        let unresolved = favorites
+            .iter()
+            .filter_map(|name| {
+                let key = crate::sports::canonical_name(name);
+                (!key.is_empty() && !resolved_keys.contains(&key)).then(|| (name.clone(), key))
+            })
+            .collect();
+        Self { unresolved }
+    }
 }
 
 impl PollConfig {
+    pub fn prepare(&mut self) {
+        self.prepared = OnceLock::from(PreparedFavorites::build(
+            &self.favorites,
+            &self.favorite_teams,
+        ));
+    }
+
+    pub(crate) fn prepared_favorites(&self) -> &PreparedFavorites {
+        self.prepared
+            .get_or_init(|| PreparedFavorites::build(&self.favorites, &self.favorite_teams))
+    }
+
     pub fn result_hidden(&self, match_id: &str) -> bool {
         !match_id.is_empty() && self.hidden_results.iter().any(|id| id == match_id)
     }
@@ -98,6 +137,7 @@ impl Default for PollConfig {
             f1_reminder_ids: Vec::new(),
             f1_radio: false,
             f1_radio_name: String::new(),
+            prepared: OnceLock::new(),
         }
     }
 }

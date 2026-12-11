@@ -5,16 +5,23 @@
 
 pub mod native {
     use serde::{Deserialize, Serialize};
+    use serde_json::value::RawValue;
 
     #[derive(Debug, Clone, Serialize, Deserialize)]
     pub struct ApiReply {
-        pub payload: serde_json::Value,
+        pub payload: Box<RawValue>,
         pub source: String,
         #[serde(rename = "fetchedAt")]
         pub fetched_at: String,
         pub stale: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub failure: Option<super::ApiFailure>,
+    }
+
+    impl ApiReply {
+        pub fn parse_payload(&self) -> Option<serde_json::Value> {
+            serde_json::from_str(self.payload.get()).ok()
+        }
     }
 
     #[derive(Debug, Serialize)]
@@ -482,7 +489,7 @@ fn livescore_stage_has_live(payload: &Value) -> bool {
     })
 }
 
-fn ttl_ms(source: &str, path: &str, payload: &Value) -> i64 {
+pub(crate) fn ttl_ms(source: &str, path: &str, payload: &Value) -> i64 {
     if source == "livescore" {
         if path.starts_with("stage/") {
             return if livescore_stage_has_live(payload) {
@@ -605,24 +612,40 @@ pub fn http_client() -> Result<reqwest::Client, String> {
         .map_err(|e| format!("Не удалось инициализировать HTTP-клиент: {e}"))
 }
 
+pub(crate) struct UpstreamPayload {
+    raw: Box<serde_json::value::RawValue>,
+    parsed: Value,
+}
+
+impl From<Value> for UpstreamPayload {
+    fn from(parsed: Value) -> Self {
+        let text = serde_json::to_string(&parsed).expect("Value serializes to JSON");
+        let raw = serde_json::value::RawValue::from_string(text).expect("serialized JSON is valid");
+        Self { raw, parsed }
+    }
+}
+
 async fn fetch_upstream(
     state: &AppStateInner,
     source: &str,
     path: &str,
-) -> Result<Value, BridgeError> {
+) -> Result<UpstreamPayload, BridgeError> {
     let url = build_url(source, path)?;
-    // Disk/DPAPI preflight is off the async worker and precedes all grants.
+    // Fast in-memory secret cache hit avoids spawning a blocking task and calling Win32 DPAPI.
     let key = if source == "pitch" {
-        Some(
-            tauri::async_runtime::spawn_blocking(|| secrets::read_secret(SecretName::PitchApi))
-                .await
-                .map_err(|_| BridgeError::KeyUnreadable)?
-                .map_err(|error| match error {
-                    secrets::SecretError::NotFound => BridgeError::MissingKey,
-                    secrets::SecretError::Unsupported => BridgeError::Config,
-                    _ => BridgeError::KeyUnreadable,
-                })?,
-        )
+        let secret_res = match secrets::cached_secret(SecretName::PitchApi) {
+            Some(cached) => cached,
+            None => {
+                tauri::async_runtime::spawn_blocking(|| secrets::read_secret(SecretName::PitchApi))
+                    .await
+                    .map_err(|_| BridgeError::KeyUnreadable)?
+            }
+        };
+        Some(secret_res.map_err(|error| match error {
+            secrets::SecretError::NotFound => BridgeError::MissingKey,
+            secrets::SecretError::Unsupported => BridgeError::Config,
+            _ => BridgeError::KeyUnreadable,
+        })?)
     } else {
         None
     };
@@ -668,7 +691,17 @@ async fn fetch_upstream(
         }
         bytes.extend_from_slice(&chunk);
     }
-    serde_json::from_slice(&bytes).map_err(|_| BridgeError::BadPayload)
+    let parsed: Value = serde_json::from_slice(&bytes).map_err(|_| BridgeError::BadPayload)?;
+    let raw = match String::from_utf8(bytes) {
+        Ok(text) => {
+            serde_json::value::RawValue::from_string(text).map_err(|_| BridgeError::BadPayload)?
+        }
+        Err(_) => {
+            let text = serde_json::to_string(&parsed).map_err(|_| BridgeError::BadPayload)?;
+            serde_json::value::RawValue::from_string(text).map_err(|_| BridgeError::BadPayload)?
+        }
+    };
+    Ok(UpstreamPayload { raw, parsed })
 }
 
 type FetchResult = Result<native::ApiReply, BridgeError>;
@@ -759,7 +792,7 @@ pub async fn fetch_with_cache_opts(
     path: String,
     force: bool,
 ) -> Result<native::ApiReply, BridgeError> {
-    fetch_with_cache_using(
+    fetch_with_cache_using_raw(
         state,
         source,
         path,
@@ -769,8 +802,9 @@ pub async fn fetch_with_cache_opts(
     .await
 }
 
-// The injected fetch also lets tests exercise the actual cache/flight path
+// The injected fetch lets tests exercise the actual cache/flight path
 // without depending on providers, credentials, or network timing.
+#[cfg(test)]
 async fn fetch_with_cache_using<F, Fut>(
     state: Arc<AppStateInner>,
     source: String,
@@ -781,6 +815,23 @@ async fn fetch_with_cache_using<F, Fut>(
 where
     F: FnOnce(Arc<AppStateInner>, String, String) -> Fut + Send + 'static,
     Fut: Future<Output = Result<Value, BridgeError>> + Send + 'static,
+{
+    fetch_with_cache_using_raw(state, source, path, force, move |s, src, p| async move {
+        fetch(s, src, p).await.map(UpstreamPayload::from)
+    })
+    .await
+}
+
+async fn fetch_with_cache_using_raw<F, Fut>(
+    state: Arc<AppStateInner>,
+    source: String,
+    path: String,
+    force: bool,
+    fetch: F,
+) -> FetchResult
+where
+    F: FnOnce(Arc<AppStateInner>, String, String) -> Fut + Send + 'static,
+    Fut: Future<Output = Result<UpstreamPayload, BridgeError>> + Send + 'static,
 {
     if base_for(&source).is_none() {
         return Err(BridgeError::UnknownSource);
@@ -803,9 +854,15 @@ where
                     .flatten()
             };
             if let Some(row) = cached {
-                let age = now_ms() - row.fetched_at_ms;
-                let ttl = ttl_ms(&source, &path, &row.payload);
-                if (!force || age < FORCE_MIN_AGE_MS) && age < ttl {
+                let now = now_ms();
+                let age = now - row.fetched_at_ms;
+                let within_ttl = match row.expires_at_ms {
+                    Some(expires_at) => now < expires_at,
+                    None => row
+                        .parse_value()
+                        .is_some_and(|val| age < ttl_ms(&source, &path, &val)),
+                };
+                if (!force || age < FORCE_MIN_AGE_MS) && within_ttl {
                     return Ok(native::ApiReply {
                         payload: row.payload,
                         source,
@@ -817,8 +874,11 @@ where
             }
 
             match fetch(Arc::clone(&state), source.clone(), path.clone()).await {
-                Ok(payload) => {
+                Ok(UpstreamPayload { raw, parsed }) => {
                     let fetched = now_ms();
+                    let ttl = ttl_ms(&source, &path, &parsed);
+                    drop(parsed);
+                    let expires_at = fetched.saturating_add(ttl);
                     let prune_due = LAST_PRUNE.lock().ok().is_some_and(|mut stamp| {
                         let due = stamp
                             .map(|t: i64| fetched - t > 6 * 60 * 60 * 1000)
@@ -832,9 +892,15 @@ where
                         let state = Arc::clone(&state);
                         let source = source.clone();
                         let path = path.clone();
-                        let payload = payload.clone();
+                        let raw_for_cache = raw.clone();
                         let _ = tokio::task::spawn_blocking(move || {
-                            let _ = state.cache.put(&source, &path, &payload, fetched);
+                            let _ = state.cache.put_raw(
+                                &source,
+                                &path,
+                                raw_for_cache.get(),
+                                fetched,
+                                expires_at,
+                            );
                             if prune_due {
                                 state.cache.prune(fetched - 30 * 24 * 60 * 60 * 1000);
                             }
@@ -842,7 +908,7 @@ where
                         .await;
                     }
                     Ok(native::ApiReply {
-                        payload,
+                        payload: raw,
                         source,
                         fetched_at: iso_utc_ms(fetched),
                         stale: false,
@@ -1011,7 +1077,7 @@ mod runtime_tests {
                 .await
                 .unwrap()
                 .unwrap();
-                assert_eq!(reply.payload["independent"], true);
+                assert_eq!(reply.parse_payload().unwrap()["independent"], true);
             }
             assert!(!first.is_finished());
             assert!(!second.is_finished());
@@ -1022,13 +1088,13 @@ mod runtime_tests {
                 serde_json::to_value(&first).unwrap(),
                 serde_json::to_value(&second).unwrap()
             );
-            assert_eq!(first.payload["version"], 1);
+            assert_eq!(first.parse_payload().unwrap()["version"], 1);
             assert!(!first.stale);
             assert!(first.failure.is_none());
             assert_eq!(calls.load(Ordering::Relaxed), 1);
             assert_eq!(
-                state.cache.get("pitch", "leagues").unwrap().payload,
-                first.payload
+                state.cache.get("pitch", "leagues").unwrap().payload.get(),
+                first.payload.get()
             );
             assert_eq!(registry_len(&state), 0);
 
@@ -1083,8 +1149,14 @@ mod runtime_tests {
             assert_eq!(state.concurrency.snapshot().await.openf1_recent, 1);
             assert_eq!(state.concurrency.inflight(), 1);
             release_tx.send(()).unwrap();
-            assert_eq!(first.await.unwrap().unwrap().payload["session"], 1);
-            assert_eq!(second.await.unwrap().unwrap().payload["session"], 1);
+            assert_eq!(
+                first.await.unwrap().unwrap().parse_payload().unwrap()["session"],
+                1
+            );
+            assert_eq!(
+                second.await.unwrap().unwrap().parse_payload().unwrap()["session"],
+                1
+            );
             assert_eq!(state.concurrency.snapshot().await.openf1_recent, 1);
             assert_eq!(state.concurrency.inflight(), 0);
             assert_eq!(registry_len(&state), 0);
@@ -1133,9 +1205,15 @@ mod runtime_tests {
                 }
                 wait_for_callers(&state, "pitch", "leagues", 32).await;
                 release_tx.send(()).unwrap();
-                assert_eq!(first.await.unwrap().unwrap().payload["shared"], true);
+                assert_eq!(
+                    first.await.unwrap().unwrap().parse_payload().unwrap()["shared"],
+                    true
+                );
                 for waiter in waiters {
-                    assert_eq!(waiter.await.unwrap().unwrap().payload["shared"], true);
+                    assert_eq!(
+                        waiter.await.unwrap().unwrap().parse_payload().unwrap()["shared"],
+                        true
+                    );
                 }
                 assert_eq!(calls.load(Ordering::Relaxed), 1);
                 assert_eq!(registry_len(&state), 0);
@@ -1189,7 +1267,7 @@ mod runtime_tests {
                 serde_json::to_value(&first).unwrap(),
                 serde_json::to_value(second).unwrap()
             );
-            assert_eq!(first.payload, stale_payload);
+            assert_eq!(first.parse_payload().unwrap(), stale_payload);
             assert_eq!(first.fetched_at, iso_utc_ms(stale_at));
             assert!(first.stale);
             assert_eq!(first.failure.unwrap().code, "Timeout");
@@ -1239,7 +1317,7 @@ mod runtime_tests {
             )
             .await
             .unwrap();
-            assert_eq!(retry.payload["retried"], true);
+            assert_eq!(retry.parse_payload().unwrap()["retried"], true);
             assert_eq!(registry_len(&state), 0);
         });
     }
@@ -1283,7 +1361,7 @@ mod runtime_tests {
             assert_eq!(state.concurrency.inflight(), 1);
             release_tx.send(()).unwrap();
             let result = second.await.unwrap().unwrap();
-            assert_eq!(result.payload["continued"], true);
+            assert_eq!(result.parse_payload().unwrap()["continued"], true);
             assert_eq!(calls.load(Ordering::Relaxed), 1);
             assert_eq!(state.concurrency.inflight(), 0);
             assert_eq!(registry_len(&state), 0);
@@ -1317,7 +1395,7 @@ mod runtime_tests {
             )
             .await
             .unwrap();
-            assert_eq!(retry.payload["retried"], true);
+            assert_eq!(retry.parse_payload().unwrap()["retried"], true);
             assert_eq!(registry_len(&state), 0);
         });
     }
@@ -1354,9 +1432,12 @@ mod runtime_tests {
             .await
             .unwrap()
             .unwrap();
-            assert_eq!(second.payload["state"], 2);
+            assert_eq!(second.parse_payload().unwrap()["state"], 2);
             release_tx.send(()).unwrap();
-            assert_eq!(first.await.unwrap().unwrap().payload["state"], 1);
+            assert_eq!(
+                first.await.unwrap().unwrap().parse_payload().unwrap()["state"],
+                1
+            );
 
             for index in 0..100 {
                 fetch_with_cache_using(
@@ -1400,7 +1481,7 @@ mod runtime_tests {
             )
             .await
             .unwrap();
-            assert_eq!(cached.payload["version"], 1);
+            assert_eq!(cached.parse_payload().unwrap()["version"], 1);
             assert!(!cached.stale);
 
             // Force request with cached age >= 5s bypasses TTL and fetches upstream.
@@ -1413,7 +1494,7 @@ mod runtime_tests {
             )
             .await
             .unwrap();
-            assert_eq!(forced.payload["version"], 2);
+            assert_eq!(forced.parse_payload().unwrap()["version"], 2);
             assert!(!forced.stale);
 
             // Immediate second force request obeys the 5-second anti-spam floor.
@@ -1426,7 +1507,7 @@ mod runtime_tests {
             )
             .await
             .unwrap();
-            assert_eq!(throttled.payload["version"], 2);
+            assert_eq!(throttled.parse_payload().unwrap()["version"], 2);
             assert!(!throttled.stale);
 
             // When age >= 5s and upstream errors, force falls back to stale cache with failure.
@@ -1449,7 +1530,7 @@ mod runtime_tests {
             )
             .await
             .unwrap();
-            assert_eq!(fallback.payload["version"], 2);
+            assert_eq!(fallback.parse_payload().unwrap()["version"], 2);
             assert!(fallback.stale);
             assert_eq!(fallback.failure.unwrap().code, "Timeout");
         });
@@ -1487,11 +1568,14 @@ mod runtime_tests {
             .await
             .unwrap()
             .unwrap();
-            assert_eq!(forced.payload["origin"], "forced");
+            assert_eq!(forced.parse_payload().unwrap()["origin"], "forced");
             assert!(!normal.is_finished());
 
             release_tx.send(()).unwrap();
-            assert_eq!(normal.await.unwrap().unwrap().payload["origin"], "normal");
+            assert_eq!(
+                normal.await.unwrap().unwrap().parse_payload().unwrap()["origin"],
+                "normal"
+            );
             assert_eq!(registry_len(&state), 0);
         });
     }
@@ -1876,7 +1960,8 @@ mod acceptance_tests {
             let football = fetch_with_cache(state.clone(), "pitch".into(), "leagues".into())
                 .await
                 .expect("native PitchAPI request");
-            assert!(football.payload["data"]["leagues"]
+            let football_payload = football.parse_payload().unwrap();
+            assert!(football_payload["data"]["leagues"]
                 .as_array()
                 .map(|a| a.iter().any(|l| l["id"] == "l_0bfbkO"))
                 .unwrap_or(false));
@@ -1887,7 +1972,8 @@ mod acceptance_tests {
             )
             .await
             .expect("native Jolpica request");
-            assert!(f1.payload["MRData"]["StandingsTable"]["StandingsLists"]
+            let f1_payload = f1.parse_payload().unwrap();
+            assert!(f1_payload["MRData"]["StandingsTable"]["StandingsLists"]
                 .as_array()
                 .map(|a| !a.is_empty())
                 .unwrap_or(false));

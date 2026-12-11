@@ -457,18 +457,24 @@ pub(crate) fn favorite_ids(m: &FlatMatch, cfg: &PollConfig) -> Vec<String> {
         .collect();
     // Defaults may remain unresolved until the club catalogue loads. Once a
     // name has a Pitch ID, a different Pitch ID must never match its name.
-    for name in &cfg.favorites {
-        if cfg
-            .favorite_teams
-            .iter()
-            .any(|t| crate::sports::favorite_name(&t.name, std::slice::from_ref(name)))
-        {
-            continue;
-        }
-        if is_favourite(m.home.as_deref().unwrap_or(""), std::slice::from_ref(name))
-            || is_favourite(m.away.as_deref().unwrap_or(""), std::slice::from_ref(name))
-        {
-            out.push(name.clone());
+    let unresolved = &cfg.prepared_favorites().unresolved;
+    if !unresolved.is_empty() {
+        let home_key = m
+            .home
+            .as_deref()
+            .map(crate::sports::canonical_name)
+            .unwrap_or_default();
+        let away_key = m
+            .away
+            .as_deref()
+            .map(crate::sports::canonical_name)
+            .unwrap_or_default();
+        for (name, fav_key) in unresolved {
+            if (!home_key.is_empty() && home_key == *fav_key)
+                || (!away_key.is_empty() && away_key == *fav_key)
+            {
+                out.push(name.clone());
+            }
         }
     }
     out
@@ -510,6 +516,7 @@ pub(crate) fn canonical_status(m: &FlatMatch) -> (bool, bool, bool) {
     )
 }
 
+#[cfg(test)]
 pub(super) fn is_favourite(team: &str, favorites: &[String]) -> bool {
     crate::sports::favorite_name(team, favorites)
 }
@@ -597,8 +604,13 @@ impl DailyBatch {
                 return;
             }
         };
+        let Some(payload) = reply.parse_payload() else {
+            self.failure
+                .get_or_insert_with(|| crate::bridge::BridgeError::BadPayload.failure());
+            return;
+        };
         let fetched_at = parse_time_ms(&reply.fetched_at);
-        let data = reply.payload.get("data").unwrap_or(&reply.payload);
+        let data = payload.get("data").unwrap_or(&payload);
         let Some(list) = data.get("matches").and_then(Value::as_array) else {
             self.failure
                 .get_or_insert_with(|| crate::bridge::BridgeError::BadPayload.failure());

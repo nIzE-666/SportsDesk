@@ -373,6 +373,7 @@ impl BackupState {
         )?;
         let snapshot = self.dir.join("backup-snapshot.sqlite3");
         let _ = std::fs::remove_file(&snapshot);
+        history.checkpoint_truncate();
         let history_generation = history.snapshot(&snapshot)?;
         let bytes = std::fs::read(&snapshot).map_err(|_| "Снимок истории недоступен.")?;
         let _ = std::fs::remove_file(snapshot);
@@ -848,11 +849,14 @@ pub async fn backup_recovery(
         .map_err(|_| "Ошибка восстановления.")?
 }
 #[tauri::command]
-pub fn finish_backup_restore(
+pub async fn finish_backup_restore(
     id: u64,
     state: tauri::State<'_, Arc<BackupState>>,
 ) -> Result<(), String> {
-    state.finish_restore(id)
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || state.finish_restore(id))
+        .await
+        .map_err(|_| "Не удалось завершить восстановление.".to_string())?
 }
 pub fn start(app: &AppHandle, dir: PathBuf, history: Arc<History>) {
     let state = Arc::new(BackupState::new(dir));
@@ -896,11 +900,15 @@ pub fn start(app: &AppHandle, dir: PathBuf, history: Arc<History>) {
                 }
                 .await;
                 if let Err(error) = result {
-                    if let Ok(mut s) = state.settings.lock() {
-                        s.error = Some(error);
-                        s.next_attempt = Some(crate::cache::now_ms() + 60 * 60 * 1000);
-                        let _ = state.persist(&s);
-                    }
+                    let b = state.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        if let Ok(mut s) = b.settings.lock() {
+                            s.error = Some(error);
+                            s.next_attempt = Some(crate::cache::now_ms() + 60 * 60 * 1000);
+                            let _ = b.persist(&s);
+                        }
+                    })
+                    .await;
                 }
             }
         }

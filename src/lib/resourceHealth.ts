@@ -34,8 +34,36 @@ const states = new Map<string, ResourceState>(),
   forcedRequests = new Map<string, Promise<Reply>>();
 const listeners = new Set<() => void>(),
   BACKOFF = [5000, 10000, 20000, 40000, 60000];
+const CLOCK_JUMP_RESET_MS = 60_000;
 export const MAX_AUTO_RETRIES = 5;
+
+let lastAutoTimestamp = 0;
+
+function isNavigatorOnline(): boolean {
+  return typeof navigator === 'undefined' || navigator.onLine !== false;
+}
+
+function resetExhaustedAttempts(resetAllRetryable = false): boolean {
+  let changed = false;
+  for (const s of states.values()) {
+    if (!s.failed || s.failure?.retryable === false) continue;
+    if (resetAllRetryable ? s.attempt > 0 : s.attempt >= MAX_AUTO_RETRIES) {
+      s.attempt = 0;
+      s.nextAt = 0;
+      changed = true;
+    }
+  }
+  return changed;
+}
+
 export function beginAutomaticRequest(source: string, path: string): ApiFailure | null {
+  const now = Date.now();
+  const jumped = lastAutoTimestamp > 0 && now - lastAutoTimestamp > CLOCK_JUMP_RESET_MS;
+  lastAutoTimestamp = now;
+  if (jumped && resetExhaustedAttempts(true)) {
+    emit();
+    scheduleRetry();
+  }
   const state = states.get(resourceKey(source, path));
   if (!state?.failed) return null;
   if (!eligible(state))
@@ -49,6 +77,7 @@ export function beginAutomaticRequest(source: string, path: string): ApiFailure 
   state.attempt++;
   return null;
 }
+
 let snapshot: HealthSnapshot = Object.freeze({
   failures: Object.freeze([]),
   lastFetchedAt: null,
@@ -57,7 +86,7 @@ let snapshot: HealthSnapshot = Object.freeze({
 });
 let timer: ReturnType<typeof setTimeout> | null = null;
 let cycling = false,
-  onlineBound = false,
+  eventsBound = false,
   sequence = 0,
   activeSources: Set<string> | null = null;
 export function resourceKey(source: string, path: string) {
@@ -88,6 +117,7 @@ function eligible(s: ResourceState) {
   );
 }
 function emit() {
+  const prev = snapshot;
   const lastFetchedAt =
     [...states.values()]
       .filter(visible)
@@ -110,15 +140,15 @@ function emit() {
   );
   const autoRetryPending = [...states.values()].some(eligible);
   if (
-    lastFetchedAt === snapshot.lastFetchedAt &&
-    retrying === snapshot.retrying &&
-    autoRetryPending === snapshot.autoRetryPending &&
-    failures.length === snapshot.failures.length &&
+    lastFetchedAt === prev.lastFetchedAt &&
+    retrying === prev.retrying &&
+    autoRetryPending === prev.autoRetryPending &&
+    failures.length === prev.failures.length &&
     failures.every(
       (f, i) =>
-        f.key === snapshot.failures[i]?.key &&
-        f.fetchedAt === snapshot.failures[i]?.fetchedAt &&
-        f.code === snapshot.failures[i]?.code,
+        f.key === prev.failures[i]?.key &&
+        f.fetchedAt === prev.failures[i]?.fetchedAt &&
+        f.code === prev.failures[i]?.code,
     )
   )
     return;
@@ -128,7 +158,15 @@ function emit() {
     retrying,
     autoRetryPending,
   });
-  for (const listener of listeners) listener();
+  const silentHealthyTimestampUpdate =
+    isNavigatorOnline() &&
+    prev.failures.length === 0 &&
+    failures.length === 0 &&
+    prev.retrying === retrying &&
+    prev.autoRetryPending === autoRetryPending;
+  if (!silentHealthyTimestampUpdate) {
+    for (const listener of listeners) listener();
+  }
 }
 function ensure(source: string, path: string) {
   const key = resourceKey(source, path),
@@ -157,7 +195,7 @@ function ensure(source: string, path: string) {
   return s;
 }
 function recovered(key: string) {
-  if (typeof window !== 'undefined')
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function')
     window.dispatchEvent(new CustomEvent('sportsdesk-data-recovered', { detail: { key } }));
 }
 export function setActiveSources(sources: readonly string[] | null) {
@@ -212,7 +250,9 @@ export function recordStale(source: string, path: string, fetchedAt: string, fai
   s.failed = true;
   s.fetchedAt = fetchedAt;
   s.failure = failure ? toApiFailure(failure) : null;
-  s.nextAt = Date.now() + (BACKOFF[Math.min(s.attempt, 4)] ?? 60000);
+  const now = Date.now();
+  lastAutoTimestamp = now;
+  s.nextAt = now + (BACKOFF[Math.min(s.attempt, 4)] ?? 60000);
   emit();
   scheduleRetry();
 }
@@ -220,17 +260,41 @@ export function recordFailure(source: string, path: string, error?: unknown) {
   const s = ensure(source, path);
   s.failed = true;
   s.failure = error === undefined ? null : toApiFailure(error);
-  s.nextAt = Date.now() + (BACKOFF[Math.min(s.attempt, 4)] ?? 60000);
+  const now = Date.now();
+  lastAutoTimestamp = now;
+  s.nextAt = now + (BACKOFF[Math.min(s.attempt, 4)] ?? 60000);
   emit();
   scheduleRetry();
 }
-const onOnline = () => retryFailedResources({ manual: false });
+
+const onWake = () => {
+  if (resetExhaustedAttempts(false)) {
+    emit();
+  }
+  retryFailedResources({ manual: false });
+};
+
+const onVisibilityChange = () => {
+  if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+    onWake();
+  }
+};
+
+function bindWakeEvents() {
+  if (eventsBound) return;
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    eventsBound = true;
+    window.addEventListener('online', onWake);
+    window.addEventListener('focus', onWake);
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }
+  }
+}
+
 export function registerRetry(source: string, path: string, retry: () => Promise<Reply>) {
   ensure(source, path).retry = retry;
-  if (!onlineBound && typeof window !== 'undefined') {
-    onlineBound = true;
-    window.addEventListener('online', onOnline);
-  }
+  bindWakeEvents();
   scheduleRetry();
 }
 export function requestResource<T extends Reply>(
@@ -294,6 +358,10 @@ function scheduleRetry() {
 async function runRetryCycle(manual = false, sources?: readonly string[]) {
   if (cycling) return;
   cycling = true;
+  const now = Date.now();
+  if (!manual) {
+    lastAutoTimestamp = now;
+  }
   const candidates = [...states.values()]
     .filter(
       (s) =>
@@ -303,7 +371,7 @@ async function runRetryCycle(manual = false, sources?: readonly string[]) {
         !requests.has(s.key) &&
         !forcedRequests.has(s.key) &&
         (!sources || sources.includes(s.key.split(':', 1)[0]!)) &&
-        (manual || (eligible(s) && s.nextAt <= Date.now())),
+        (manual || (eligible(s) && s.nextAt <= now)),
     )
     .sort((a, b) => a.lastAttempt - b.lastAttempt)
     .slice(0, 3);
@@ -341,15 +409,23 @@ export function getResourceDiagnostics() {
 }
 export function __resetForTest() {
   clearTimer();
-  if (onlineBound && typeof window !== 'undefined')
-    window.removeEventListener?.('online', onOnline);
+  if (eventsBound) {
+    if (typeof window !== 'undefined') {
+      window.removeEventListener?.('online', onWake);
+      window.removeEventListener?.('focus', onWake);
+    }
+    if (typeof document !== 'undefined') {
+      document.removeEventListener?.('visibilitychange', onVisibilityChange);
+    }
+  }
   states.clear();
   requests.clear();
   forcedRequests.clear();
   listeners.clear();
-  onlineBound = false;
+  eventsBound = false;
   cycling = false;
   sequence = 0;
+  lastAutoTimestamp = 0;
   activeSources = null;
   snapshot = Object.freeze({
     failures: Object.freeze([]),

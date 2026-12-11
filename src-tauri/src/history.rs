@@ -320,9 +320,16 @@ impl History {
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             + 1;
         if stored >= 50 || gen.is_multiple_of(20) {
-            let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+            let _ = conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
         }
         Ok(stored)
+    }
+
+    /// Blocking WAL truncation reserved for rare background maintenance and shutdown.
+    pub fn checkpoint_truncate(&self) {
+        if let Ok(conn) = self.conn.lock() {
+            let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        }
     }
 
     /// All matches between two teams (any league/season), newest first.
@@ -451,6 +458,14 @@ impl History {
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())?;
         Ok(rows)
+    }
+}
+
+impl Drop for History {
+    fn drop(&mut self) {
+        if let Ok(conn) = self.conn.get_mut() {
+            let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        }
     }
 }
 
@@ -853,7 +868,7 @@ mod tests {
     }
 
     #[test]
-    fn batch_upsert_checkpoints_wal_with_truncate_to_zero_bytes() {
+    fn batch_upsert_checkpoints_wal_passively_and_truncates_on_maintenance() {
         static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let dir = std::env::temp_dir().join(format!(
             "sd-history-wal-test-{}-{}",
@@ -872,12 +887,10 @@ mod tests {
         ))
         .unwrap();
         let wal_before = std::fs::metadata(&wal_path).map(|m| m.len()).unwrap_or(0);
-        assert!(
-            wal_before > 0,
-            "expected write to populate -wal before TRUNCATE checkpoint"
-        );
+        assert!(wal_before > 0, "expected write to populate -wal");
 
-        // Batch write (>= 50 rows) runs PRAGMA wal_checkpoint(TRUNCATE) and shrinks -wal to 0 bytes.
+        // Batch write (>= 50 rows) runs non-blocking PRAGMA wal_checkpoint(PASSIVE):
+        // all frames are checkpointed into the main DB without a blocking TRUNCATE lock.
         let bulk: Vec<_> = (0..60)
             .map(|i| {
                 m(
@@ -891,12 +904,28 @@ mod tests {
             })
             .collect();
         h.upsert_season(&batch("l_wal", "2026", bulk)).unwrap();
-        let wal_after = std::fs::metadata(&wal_path).map(|m| m.len()).unwrap_or(0);
-        assert_eq!(
-            wal_after, 0,
-            "wal_checkpoint(TRUNCATE) must shrink history -wal to 0 bytes"
-        );
+        {
+            let conn = h.conn.lock().unwrap();
+            let (busy, log_frames, ckpt_frames): (i64, i64, i64) = conn
+                .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })
+                .unwrap();
+            assert_eq!(busy, 0);
+            assert_eq!(
+                log_frames, ckpt_frames,
+                "PASSIVE checkpoint must flush all WAL frames"
+            );
+        }
         assert_eq!(h.season_matches("l_wal", "2026").unwrap().len(), 61);
+
+        // Maintenance/close TRUNCATE shrinks the -wal file to 0 bytes.
+        h.checkpoint_truncate();
+        let wal_after_truncate = std::fs::metadata(&wal_path).map(|m| m.len()).unwrap_or(0);
+        assert_eq!(
+            wal_after_truncate, 0,
+            "checkpoint_truncate must shrink history -wal to 0 bytes"
+        );
         drop(h);
         let _ = std::fs::remove_dir_all(dir);
     }

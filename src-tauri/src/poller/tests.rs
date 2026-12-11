@@ -286,9 +286,13 @@ fn incomplete_event_lists_never_turn_old_goals_into_new_alerts() {
     .is_empty());
 }
 
+fn raw_json(value: Value) -> Box<serde_json::value::RawValue> {
+    serde_json::value::RawValue::from_string(serde_json::to_string(&value).unwrap()).unwrap()
+}
+
 fn day_reply(stale: bool, matches: Vec<Value>) -> crate::bridge::native::ApiReply {
     crate::bridge::native::ApiReply {
-        payload: serde_json::json!({"data": {"matches": matches}}),
+        payload: raw_json(serde_json::json!({"data": {"matches": matches}})),
         source: "pitch".into(),
         fetched_at: "2026-10-27T00:00:00Z".into(),
         stale,
@@ -1162,7 +1166,7 @@ fn livescore_overlay_rejects_mismatched_kickoff_competition_and_ambiguous_pairs(
 #[test]
 fn livescore_fresh_reply_timestamp_rejects_stale_and_invalid_dates() {
     let stale = crate::bridge::native::ApiReply {
-        payload: serde_json::json!({}),
+        payload: raw_json(serde_json::json!({})),
         source: "livescore".into(),
         fetched_at: "2026-10-27T19:15:00Z".into(),
         stale: true,
@@ -1171,7 +1175,7 @@ fn livescore_fresh_reply_timestamp_rejects_stale_and_invalid_dates() {
     assert_eq!(fresh_reply_timestamp(&stale), None);
 
     let bad_date = crate::bridge::native::ApiReply {
-        payload: serde_json::json!({}),
+        payload: raw_json(serde_json::json!({})),
         source: "livescore".into(),
         fetched_at: "not-a-timestamp".into(),
         stale: false,
@@ -1180,7 +1184,7 @@ fn livescore_fresh_reply_timestamp_rejects_stale_and_invalid_dates() {
     assert_eq!(fresh_reply_timestamp(&bad_date), None);
 
     let fresh = crate::bridge::native::ApiReply {
-        payload: serde_json::json!({}),
+        payload: raw_json(serde_json::json!({})),
         source: "livescore".into(),
         fetched_at: "2026-10-27T19:15:00Z".into(),
         stale: false,

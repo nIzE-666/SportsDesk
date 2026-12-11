@@ -48,8 +48,19 @@ export interface SearchItem {
   target: SearchTarget;
   aliases?: string;
 }
+
+interface StoredSearchItem {
+  item: SearchItem;
+  normTitle: string;
+  normSubtitle: string;
+  normKeywords: string;
+  normText: string;
+}
+
 const INDEX_KEY = 'sportsdesk.search.index';
 const RECENT_KEY = 'sportsdesk.search.recent';
+const PERSIST_DEBOUNCE_MS = 1600;
+const DIRTY_PLACEHOLDER_RAW = '[] ';
 export const SEARCH_CHANGED = 'sportsdesk-search-changed';
 const SEARCH_SECTION_IDS: readonly string[] = [
   'home',
@@ -105,11 +116,12 @@ function migrateSearchItem(value: unknown): SearchItem | undefined {
   if (target?.kind !== 'section') return validSearchItem(value) ? value : undefined;
   const id = migrateSearchSectionId(target.id);
   if (!id) return undefined;
-  return {
+  const candidate: SearchItem = {
     ...item,
     key: `section:${id}`,
     target: { ...target, id },
   };
+  return validSearchItem(candidate) ? candidate : undefined;
 }
 function mergeItem(previous: SearchItem | undefined, next: SearchItem): SearchItem {
   const kind = next.target.kind;
@@ -241,12 +253,59 @@ const searchCompetitions: SearchItem[] = [...competitionTitles].map(([id, title]
   target: { kind: 'competition', id },
 }));
 
+export function normalizeSearch(s: string) {
+  return s
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLocaleLowerCase('ru')
+    .replace(/ё/g, 'е')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim();
+}
+
+const normCache = new WeakMap<SearchItem, StoredSearchItem>();
+
+function buildStoredItem(item: SearchItem, reuseFrom?: StoredSearchItem): StoredSearchItem {
+  if (
+    reuseFrom &&
+    reuseFrom.item.title === item.title &&
+    reuseFrom.item.subtitle === item.subtitle &&
+    (reuseFrom.item.aliases ?? '') === (item.aliases ?? '')
+  ) {
+    const entry: StoredSearchItem = {
+      item,
+      normTitle: reuseFrom.normTitle,
+      normSubtitle: reuseFrom.normSubtitle,
+      normKeywords: reuseFrom.normKeywords,
+      normText: reuseFrom.normText,
+    };
+    normCache.set(item, entry);
+    return entry;
+  }
+  const normTitle = normalizeSearch(item.title);
+  const normSubtitle = normalizeSearch(item.subtitle);
+  const normKeywords = item.aliases ? normalizeSearch(item.aliases) : '';
+  const normText = [normTitle, normSubtitle, normKeywords].filter(Boolean).join(' ');
+  const entry: StoredSearchItem = { item, normTitle, normSubtitle, normKeywords, normText };
+  normCache.set(item, entry);
+  return entry;
+}
+
+function getNormalized(item: SearchItem): StoredSearchItem {
+  const cached = normCache.get(item);
+  if (cached) return cached;
+  return buildStoredItem(item);
+}
+
 /** Every built-in target merged into the stored index on read. */
 export const searchCatalogue: SearchItem[] = [
   ...searchSections,
   ...searchSettings,
   ...searchCompetitions,
 ];
+for (const item of searchCatalogue) {
+  buildStoredItem(item);
+}
 
 /**
  * A result is hidden when its screen, channel or competition is switched off.
@@ -269,68 +328,322 @@ export function isSearchItemVisible(item: SearchItem, modules: ModulesState): bo
     return isCompetitionVisibleWith(target.leagueId, modules);
   return true;
 }
-function storedSearchItems(): SearchItem[] {
-  const raw = getJson<unknown>(INDEX_KEY, []);
-  return Array.isArray(raw)
-    ? raw
-        .map(migrateSearchItem)
-        .filter((item): item is SearchItem => item !== undefined)
-        .slice(0, 4000)
-    : [];
+
+const storedMap = new Map<string, StoredSearchItem>();
+const keysByKind: Record<SearchTarget['kind'], Set<string>> = {
+  team: new Set(),
+  match: new Set(),
+  player: new Set(),
+  driver: new Set(),
+  channel: new Set(),
+  section: new Set(),
+  competition: new Set(),
+  settings: new Set(),
+};
+
+let hydrated = false;
+let lastStorageRaw: string | null = null;
+let persistTimer: ReturnType<typeof setTimeout> | null = null;
+let dirty = false;
+let lifecycleBound = false;
+let storedRevision = 0;
+
+let cachedCatalogueRaw: string | null | undefined = undefined;
+let cachedCatalogueItems: SearchItem[] = [];
+let cachedPlayersRaw: string | null | undefined = undefined;
+let cachedPlayersItems: SearchItem[] = [];
+let cachedMergedRevision = -1;
+let cachedMergedCatRaw: string | null | undefined = undefined;
+let cachedMergedPlayersRaw: string | null | undefined = undefined;
+let cachedMergedList: SearchItem[] = [];
+
+function safeGetRaw(key: string): string | null {
+  try {
+    return typeof localStorage === 'undefined' ? null : localStorage.getItem(key);
+  } catch {
+    return null;
+  }
 }
+
+function safeSetRaw(key: string, value: string): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(key, value);
+    }
+  } catch {
+    /* ignore quota errors */
+  }
+}
+
+function clearPersistTimer(): void {
+  if (persistTimer !== null) {
+    clearTimeout(persistTimer);
+    persistTimer = null;
+  }
+}
+
+function clearInMemoryMaps(): void {
+  storedMap.clear();
+  for (const kind of Object.keys(keysByKind) as Array<SearchTarget['kind']>) {
+    keysByKind[kind].clear();
+  }
+}
+
+function insertStoredEntry(entry: StoredSearchItem): void {
+  const key = entry.item.key;
+  const kind = entry.item.target.kind;
+  const prev = storedMap.get(key);
+  if (prev) {
+    keysByKind[prev.item.target.kind].delete(key);
+    storedMap.delete(key);
+  }
+  storedMap.set(key, entry);
+  const bucket = keysByKind[kind];
+  bucket.add(key);
+  while (bucket.size > limits[kind]) {
+    const oldestKey = bucket.values().next().value;
+    if (oldestKey === undefined) break;
+    bucket.delete(oldestKey);
+    storedMap.delete(oldestKey);
+  }
+}
+
+/** Flush any pending in-memory search index updates to localStorage immediately. */
+export function flushSearchIndex(): void {
+  clearPersistTimer();
+  if (!dirty) return;
+  dirty = false;
+  const serialized = JSON.stringify(Array.from(storedMap.values(), (entry) => entry.item));
+  safeSetRaw(INDEX_KEY, serialized);
+  lastStorageRaw = safeGetRaw(INDEX_KEY);
+}
+
+function bindLifecycleFlush(): void {
+  if (lifecycleBound || typeof window === 'undefined') return;
+  lifecycleBound = true;
+  window.addEventListener('pagehide', flushSearchIndex);
+  window.addEventListener('beforeunload', flushSearchIndex);
+}
+
+function schedulePersist(): void {
+  dirty = true;
+  if (lastStorageRaw === null) {
+    // Lightweight 3-byte marker so external localStorage.clear() or direct overwrites are detected without JSON.stringify.
+    safeSetRaw(INDEX_KEY, DIRTY_PLACEHOLDER_RAW);
+    lastStorageRaw = safeGetRaw(INDEX_KEY);
+  }
+  bindLifecycleFlush();
+  clearPersistTimer();
+  persistTimer = setTimeout(flushSearchIndex, PERSIST_DEBOUNCE_MS);
+  (persistTimer as unknown as { unref?: () => void }).unref?.();
+}
+
+function ensureHydrated(): void {
+  const currentRaw = safeGetRaw(INDEX_KEY);
+  if (hydrated && currentRaw === lastStorageRaw) return;
+
+  // First read or external localStorage mutation (e.g. localStorage.clear() / setItem in tests).
+  clearPersistTimer();
+  dirty = false;
+  clearInMemoryMaps();
+  hydrated = true;
+  lastStorageRaw = currentRaw;
+  storedRevision++;
+
+  if (!currentRaw || currentRaw === DIRTY_PLACEHOLDER_RAW) return;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(currentRaw);
+  } catch {
+    return;
+  }
+  if (!Array.isArray(parsed)) return;
+  let count = 0;
+  for (const rawItem of parsed) {
+    if (count >= 4000) break;
+    const migrated = migrateSearchItem(rawItem);
+    if (!migrated) continue;
+    count++;
+    const prev = storedMap.get(migrated.key);
+    const merged = mergeItem(prev?.item, migrated);
+    insertStoredEntry(buildStoredItem(merged, prev));
+  }
+}
+
+function sameSearchTarget(a: SearchTarget, b: SearchTarget): boolean {
+  if (a.kind !== b.kind) return false;
+  switch (a.kind) {
+    case 'team':
+    case 'match': {
+      const bt = b as Extract<SearchTarget, { kind: 'team' | 'match' }>;
+      return a.id === bt.id && a.leagueId === bt.leagueId;
+    }
+    case 'driver': {
+      const bd = b as Extract<SearchTarget, { kind: 'driver' }>;
+      return a.id === bd.id && a.year === bd.year;
+    }
+    case 'channel':
+      return a.id === (b as Extract<SearchTarget, { kind: 'channel' }>).id;
+    case 'section':
+      return a.id === (b as Extract<SearchTarget, { kind: 'section' }>).id;
+    case 'competition':
+      return a.id === (b as Extract<SearchTarget, { kind: 'competition' }>).id;
+    case 'settings':
+      return a.category === (b as Extract<SearchTarget, { kind: 'settings' }>).category;
+    case 'player': {
+      const bp = (b as Extract<SearchTarget, { kind: 'player' }>).player;
+      return (
+        a.player.id === bp.id &&
+        a.player.name === bp.name &&
+        a.player.teamId === bp.teamId &&
+        a.player.teamName === bp.teamName &&
+        a.player.imageUrl === bp.imageUrl &&
+        a.player.matchId === bp.matchId &&
+        a.player.matchLabel === bp.matchLabel
+      );
+    }
+  }
+}
+
+function sameSearchItem(a: SearchItem, b: SearchItem): boolean {
+  return (
+    a.key === b.key &&
+    a.title === b.title &&
+    a.subtitle === b.subtitle &&
+    (a.aliases ?? '') === (b.aliases ?? '') &&
+    sameSearchTarget(a.target, b.target)
+  );
+}
+
+function readCatalogueItems(): SearchItem[] {
+  const raw = safeGetRaw(STORAGE_KEYS.catalogue);
+  if (raw === cachedCatalogueRaw) return cachedCatalogueItems;
+  cachedCatalogueRaw = raw;
+  const items: SearchItem[] = [];
+  if (raw) {
+    try {
+      const catalogue = JSON.parse(raw);
+      if (Array.isArray(catalogue)) {
+        for (const t of catalogue) {
+          if (clean(t?.id) && clean(t?.name)) {
+            const candidate: SearchItem = {
+              key: `team:${t.id}`,
+              title: t.name,
+              subtitle: t.leagueName ?? 'Клуб',
+              target: { kind: 'team', id: t.id, leagueId: t.leagueId },
+            };
+            if (validSearchItem(candidate)) {
+              buildStoredItem(candidate);
+              items.push(candidate);
+            }
+          }
+        }
+      }
+    } catch {
+      /* ignore malformed storage */
+    }
+  }
+  cachedCatalogueItems = items;
+  return items;
+}
+
+function readFavoritePlayerItems(): SearchItem[] {
+  const raw = safeGetRaw(STORAGE_KEYS.favoritePlayers);
+  if (raw === cachedPlayersRaw) return cachedPlayersItems;
+  cachedPlayersRaw = raw;
+  const items: SearchItem[] = [];
+  if (raw) {
+    try {
+      const players = JSON.parse(raw);
+      if (Array.isArray(players)) {
+        for (const p of players) {
+          if (p?.id && p?.name && p?.teamId) {
+            const candidate: SearchItem = {
+              key: `player:${p.id}`,
+              title: p.name,
+              subtitle: p.teamName ?? 'Футболист',
+              target: { kind: 'player', player: p },
+            };
+            if (validSearchItem(candidate)) {
+              buildStoredItem(candidate);
+              items.push(candidate);
+            }
+          }
+        }
+      }
+    } catch {
+      /* ignore malformed storage */
+    }
+  }
+  cachedPlayersItems = items;
+  return items;
+}
+
 export function readSearchIndex(): SearchItem[] {
-  const items = storedSearchItems();
-  const catalogue = getJson<unknown>(STORAGE_KEYS.catalogue, []);
-  if (Array.isArray(catalogue))
-    for (const t of catalogue)
-      if (clean(t?.id) && clean(t?.name))
-        items.push({
-          key: `team:${t.id}`,
-          title: t.name,
-          subtitle: t.leagueName ?? 'Клуб',
-          target: { kind: 'team', id: t.id, leagueId: t.leagueId },
-        });
-  const players = getJson<unknown>(STORAGE_KEYS.favoritePlayers, []);
-  if (Array.isArray(players))
-    for (const p of players)
-      if (p?.id && p?.name && p?.teamId)
-        items.push({
-          key: `player:${p.id}`,
-          title: p.name,
-          subtitle: p.teamName ?? 'Футболист',
-          target: { kind: 'player', player: p },
-        });
+  ensureHydrated();
+  const catalogueItems = readCatalogueItems();
+  const playerItems = readFavoritePlayerItems();
+  if (
+    cachedMergedRevision === storedRevision &&
+    cachedMergedCatRaw === cachedCatalogueRaw &&
+    cachedMergedPlayersRaw === cachedPlayersRaw
+  ) {
+    return [...cachedMergedList];
+  }
   const merged = new Map<string, SearchItem>();
-  for (const item of [...items.filter(validSearchItem), ...searchCatalogue])
-    merged.set(item.key, mergeItem(merged.get(item.key), item));
-  return [...merged.values()];
+  for (const entry of storedMap.values()) {
+    merged.set(entry.item.key, entry.item);
+  }
+  for (const item of catalogueItems) {
+    const prev = merged.get(item.key);
+    const next = mergeItem(prev, item);
+    if (next !== item) buildStoredItem(next, normCache.get(item));
+    merged.set(item.key, next);
+  }
+  for (const item of playerItems) {
+    const prev = merged.get(item.key);
+    const next = mergeItem(prev, item);
+    if (next !== item) buildStoredItem(next, normCache.get(item));
+    merged.set(item.key, next);
+  }
+  for (const item of searchCatalogue) {
+    const prev = merged.get(item.key);
+    const next = mergeItem(prev, item);
+    if (next !== item) buildStoredItem(next, normCache.get(item));
+    merged.set(item.key, next);
+  }
+  cachedMergedList = [...merged.values()];
+  cachedMergedRevision = storedRevision;
+  cachedMergedCatRaw = cachedCatalogueRaw;
+  cachedMergedPlayersRaw = cachedPlayersRaw;
+  return [...cachedMergedList];
 }
+
 export function rememberSearchItems(items: SearchItem[]) {
   if (!items.length) return;
-  const previous = storedSearchItems();
-  const map = new Map(previous.map((x) => [x.key, x]));
-  for (const item of items.filter(validSearchItem)) {
-    const merged = mergeItem(map.get(item.key), item);
-    map.delete(item.key);
-    map.set(item.key, merged);
+  ensureHydrated();
+  let changed = false;
+  for (const item of items) {
+    if (!validSearchItem(item)) continue;
+    const prev = storedMap.get(item.key);
+    const merged = mergeItem(prev?.item, item);
+    if (prev && sameSearchItem(prev.item, merged)) continue;
+    insertStoredEntry(buildStoredItem(merged, prev));
+    changed = true;
   }
-  const counts = new Map<string, number>();
-  const next = [...map.values()]
-    .reverse()
-    .filter((x) => {
-      const n = (counts.get(x.target.kind) ?? 0) + 1;
-      counts.set(x.target.kind, n);
-      return n <= limits[x.target.kind];
-    })
-    .reverse();
-  if (JSON.stringify(previous) === JSON.stringify(next)) return;
-  setJson(INDEX_KEY, next);
-  window.dispatchEvent(new Event(SEARCH_CHANGED));
+  if (!changed) return;
+  storedRevision++;
+  schedulePersist();
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event(SEARCH_CHANGED));
+  }
 }
+
 export function rememberSearchVisit(key: string) {
   const migrated = migrateSearchKey(key);
   setJson(RECENT_KEY, [migrated, ...readSearchRecent().filter((x) => x !== migrated)].slice(0, 10));
 }
+
 export function readSearchRecent(): string[] {
   const v = getJson<unknown>(RECENT_KEY, []);
   if (!Array.isArray(v)) return [];
@@ -338,37 +651,31 @@ export function readSearchRecent(): string[] {
     ...new Set(v.filter((x): x is string => typeof x === 'string').map(migrateSearchKey)),
   ].slice(0, 10);
 }
-export function normalizeSearch(s: string) {
-  return s
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLocaleLowerCase('ru')
-    .replace(/ё/g, 'е')
-    .replace(/[^\p{L}\p{N}]+/gu, ' ')
-    .trim();
-}
+
 export function findSearchItems(items: SearchItem[], query: string): SearchItem[] {
-  const words = normalizeSearch(query).split(/\s+/).filter(Boolean);
-  if (!words.length) {
+  ensureHydrated();
+  const normQuery = normalizeSearch(query);
+  if (!normQuery) {
     const recent = readSearchRecent();
+    const recentOrder = new Map(recent.map((key, index) => [key, index]));
     return [
       ...items
-        .filter((x) => recent.includes(x.key))
-        .sort((a, b) => recent.indexOf(a.key) - recent.indexOf(b.key)),
-      ...items.filter((x) => x.target.kind === 'section' && !recent.includes(x.key)),
+        .filter((x) => recentOrder.has(x.key))
+        .sort((a, b) => recentOrder.get(a.key)! - recentOrder.get(b.key)!),
+      ...items.filter((x) => x.target.kind === 'section' && !recentOrder.has(x.key)),
     ].slice(0, 20);
   }
+  const words = normQuery.split(' ');
   return items
-    .filter((x) =>
-      words.every((w) =>
-        normalizeSearch(`${x.title} ${x.subtitle} ${x.aliases ?? ''}`).includes(w),
-      ),
-    )
+    .filter((x) => {
+      const { normText } = getNormalized(x);
+      return words.every((w) => normText.includes(w));
+    })
     .sort((a, b) => {
-      const score = (item: SearchItem) =>
-        normalizeSearch(item.title) === words.join(' ')
-          ? 2
-          : Number(normalizeSearch(item.title).startsWith(words.join(' ')));
+      const score = (item: SearchItem) => {
+        const { normTitle } = getNormalized(item);
+        return normTitle === normQuery ? 2 : Number(normTitle.startsWith(normQuery));
+      };
       return score(b) - score(a);
     })
     .slice(0, 20);

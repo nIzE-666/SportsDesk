@@ -370,9 +370,9 @@ fn reminders_enabled(poller: &Poller, key: &str) -> bool {
 /// whose OS delivery failed; the loop can retry it before that session starts.
 async fn tick(
     app: &AppHandle,
-    poller: &Poller,
+    poller: &Arc<Poller>,
     state: &Arc<AppStateInner>,
-    gate: &mut DeliveryGate,
+    gate: &Arc<std::sync::Mutex<DeliveryGate>>,
 ) -> Result<Option<i64>, crate::bridge::ApiFailure> {
     let reply = fetch_with_cache(
         state.clone(),
@@ -387,75 +387,91 @@ async fn tick(
             .failure
             .unwrap_or_else(|| crate::bridge::BridgeError::Upstream.failure()));
     }
+    let payload = reply
+        .parse_payload()
+        .ok_or_else(|| crate::bridge::BridgeError::BadPayload.failure())?;
     let now = now_ms();
-    crate::tray::update_f1(app, &reply.payload, &poller.config().timezone);
-    let due = due_with_lead(&reply.payload, now, poller.config().policy.lead_ms());
+    crate::tray::update_f1(app, &payload, &poller.config().timezone);
+    let due = due_with_lead(&payload, now, poller.config().policy.lead_ms());
     if due.is_empty() {
         return Ok(None);
     }
-    state.cache.prune_source(DEDUP_SOURCE, now - DEDUP_TTL_MS);
-    let mut failed_start: Option<i64> = None;
-    for reminder in due {
-        // The session preference controls the feed independently of OS delivery.
-        let cfg = poller.config();
-        if !cfg.includes_f1_reminder(&reminder.key) {
-            continue;
-        }
-        let reminder = if cfg.f1_radio {
-            radio_styled(reminder, &cfg.timezone, &cfg.f1_radio_name)
-        } else {
-            reminder
+    let app = app.clone();
+    let poller = Arc::clone(poller);
+    let state = Arc::clone(state);
+    let gate = Arc::clone(gate);
+    tokio::task::spawn_blocking(move || {
+        let Ok(mut gate) = gate.lock() else {
+            return None;
         };
-        let mut target = reminder.key.split('|');
-        let season = target.next().map(str::to_owned);
-        let round = target.next().map(str::to_owned);
-        crate::event_center::record(
-            app,
-            &state.cache,
-            &crate::event_center::Event {
-                id: format!("f1|{}", reminder.key),
-                sport: "f1".into(),
-                kind: "reminder".into(),
-                title: reminder.title.clone(),
-                body: reminder.body.clone(),
-                occurred_at: now,
-                read: false,
-                match_id: None,
-                league_id: None,
-                season,
-                round,
-            },
-        );
-        if !reminders_enabled(poller, &reminder.key) || !gate.can_send(&state.cache, &reminder.key)
-        {
-            continue;
-        }
-        let delivered = gate.deliver(&state.cache, &reminder.key, now, || {
-            reminders_enabled(poller, &reminder.key)
-                && app
-                    .notification()
-                    .builder()
-                    .title(&reminder.title)
-                    .body(&reminder.body)
-                    .show()
-                    .is_ok()
-        });
-        if !delivered {
-            if reminders_enabled(poller, &reminder.key)
-                && gate.can_send(&state.cache, &reminder.key)
-            {
-                failed_start = Some(
-                    failed_start.map_or(reminder.start_ms, |start| start.min(reminder.start_ms)),
-                );
+        state.cache.prune_source(DEDUP_SOURCE, now - DEDUP_TTL_MS);
+        let mut failed_start: Option<i64> = None;
+        for reminder in due {
+            // The session preference controls the feed independently of OS delivery.
+            let cfg = poller.config();
+            if !cfg.includes_f1_reminder(&reminder.key) {
+                continue;
             }
-            continue;
+            let reminder = if cfg.f1_radio {
+                radio_styled(reminder, &cfg.timezone, &cfg.f1_radio_name)
+            } else {
+                reminder
+            };
+            let mut target = reminder.key.split('|');
+            let season = target.next().map(str::to_owned);
+            let round = target.next().map(str::to_owned);
+            crate::event_center::record(
+                &app,
+                &state.cache,
+                &crate::event_center::Event {
+                    id: format!("f1|{}", reminder.key),
+                    sport: "f1".into(),
+                    kind: "reminder".into(),
+                    title: reminder.title.clone(),
+                    body: reminder.body.clone(),
+                    occurred_at: now,
+                    read: false,
+                    match_id: None,
+                    league_id: None,
+                    season,
+                    round,
+                },
+            );
+            if !reminders_enabled(&poller, &reminder.key)
+                || !gate.can_send(&state.cache, &reminder.key)
+            {
+                continue;
+            }
+            let delivered = gate.deliver(&state.cache, &reminder.key, now, || {
+                reminders_enabled(&poller, &reminder.key)
+                    && app
+                        .notification()
+                        .builder()
+                        .title(&reminder.title)
+                        .body(&reminder.body)
+                        .show()
+                        .is_ok()
+            });
+            if !delivered {
+                if reminders_enabled(&poller, &reminder.key)
+                    && gate.can_send(&state.cache, &reminder.key)
+                {
+                    failed_start = Some(
+                        failed_start
+                            .map_or(reminder.start_ms, |start| start.min(reminder.start_ms)),
+                    );
+                }
+                continue;
+            }
+            let _ = app.emit(
+                "sportsdesk://f1-reminder",
+                serde_json::json!({ "title": reminder.title, "body": reminder.body, "radio": cfg.f1_radio }),
+            );
         }
-        let _ = app.emit(
-            "sportsdesk://f1-reminder",
-            serde_json::json!({ "title": reminder.title, "body": reminder.body, "radio": cfg.f1_radio }),
-        );
-    }
-    Ok(failed_start)
+        failed_start
+    })
+    .await
+    .map_err(|_| crate::bridge::BridgeError::Upstream.failure())
 }
 
 /// Retry a failed native delivery at most every five seconds, sooner when a
@@ -471,14 +487,17 @@ fn reminder_retry_delay(upstream_delay: Duration, failed_start: Option<i64>, now
     upstream_delay.min(until_retry)
 }
 
-async fn wait_for_tick(pause: Duration, current: impl Fn() -> bool) {
-    let until = tokio::time::Instant::now() + pause;
-    while current() {
-        let remaining = until.saturating_duration_since(tokio::time::Instant::now());
-        if remaining.is_zero() {
-            break;
-        }
-        sleep(remaining.min(Duration::from_secs(2))).await;
+async fn wait_for_tick(
+    pause: Duration,
+    mut revision_rx: tokio::sync::watch::Receiver<u64>,
+    revision: u64,
+) {
+    if *revision_rx.borrow_and_update() != revision {
+        return;
+    }
+    tokio::select! {
+        _ = sleep(pause) => {}
+        _ = revision_rx.wait_for(|&rev| rev != revision) => {}
     }
 }
 
@@ -488,15 +507,14 @@ async fn wait_for_tick(pause: Duration, current: impl Fn() -> bool) {
 pub fn start(app: AppHandle, poller: Arc<Poller>, state: Arc<AppStateInner>) {
     tauri::async_runtime::spawn(async move {
         sleep(STARTUP_DELAY).await;
-        while !poller.config_ready() {
-            sleep(Duration::from_secs(2)).await;
-        }
+        poller.wait_config_ready().await;
         let mut pause = TICK;
-        let mut gate = DeliveryGate::new();
+        let gate = Arc::new(std::sync::Mutex::new(DeliveryGate::new()));
         let mut failed_start = None;
+        let revision_rx = poller.subscribe_revision();
         loop {
             let revision = poller.revision();
-            match tick(&app, &poller, &state, &mut gate).await {
+            match tick(&app, &poller, &state, &gate).await {
                 Ok(failed) => {
                     failed_start = failed;
                     pause = crate::poller::retry_delay(pause, TICK, MAX_BACKOFF, None);
@@ -510,7 +528,7 @@ pub fn start(app: AppHandle, poller: Arc<Poller>, state: Arc<AppStateInner>) {
                 failed_start = None;
             }
             let wait = reminder_retry_delay(pause, failed_start, now);
-            wait_for_tick(wait, || poller.revision() == revision).await;
+            wait_for_tick(wait, revision_rx.clone(), revision).await;
         }
     });
 }
@@ -547,8 +565,9 @@ mod tests {
                 assert!(!gate.deliver(&cache, key, now, || false));
                 let delay = reminder_retry_delay(MAX_BACKOFF, Some(start), now);
                 assert_eq!(delay, Duration::from_secs(2));
+                let (rev_tx, rev_rx) = tokio::sync::watch::channel(0u64);
                 let began = tokio::time::Instant::now();
-                let waiting = tokio::spawn(wait_for_tick(delay, || true));
+                let waiting = tokio::spawn(wait_for_tick(delay, rev_rx.clone(), 0));
                 tokio::task::yield_now().await;
                 tokio::time::advance(Duration::from_millis(1_999)).await;
                 assert!(!waiting.is_finished());
@@ -559,6 +578,13 @@ mod tests {
                 assert!(now + (elapsed.as_millis() as i64) < start);
                 assert!(gate.deliver(&cache, key, now + 2_000, || true));
                 assert!(!gate.deliver(&cache, key, now + 3_000, || panic!("duplicate delivery")));
+
+                // Event-driven revision change wakes wait_for_tick immediately without waiting for timeout.
+                let long_wait = tokio::spawn(wait_for_tick(Duration::from_secs(600), rev_rx, 0));
+                tokio::task::yield_now().await;
+                assert!(!long_wait.is_finished());
+                rev_tx.send(1).unwrap();
+                long_wait.await.unwrap();
             });
     }
 

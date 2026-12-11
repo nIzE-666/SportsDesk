@@ -9,6 +9,7 @@ import {
   recordFailure,
   registerRetry,
   requestResource,
+  beginAutomaticRequest,
   __resetForTest,
   retainResource,
   setActiveSources,
@@ -378,5 +379,72 @@ describe('resourceHealth', () => {
     await normalOlder;
     expect(getHealthSnapshot().failures).toEqual([]);
     expect(getHealthSnapshot().lastFetchedAt).toBe('2026-05-01T00:00:40Z');
+  });
+
+  it('does not wake health subscribers when only lastFetchedAt advances while online and healthy', () => {
+    let notifications = 0;
+    const unsub = subscribeHealth(() => {
+      notifications += 1;
+    });
+    recordFreshSuccess('pitch', 'a', '2026-01-01T00:00:00Z');
+    recordFreshSuccess('pitch', 'a', '2026-01-01T00:01:00Z');
+    recordFreshSuccess('pitch', 'b', '2026-01-01T00:02:00Z');
+    expect(notifications).toBe(0);
+    expect(getHealthSnapshot().lastFetchedAt).toBe('2026-01-01T00:02:00Z');
+
+    // Transitions into and out of failure state still wake subscribers immediately.
+    recordFailure('pitch', 'a');
+    expect(notifications).toBe(1);
+    recordFreshSuccess('pitch', 'a', '2026-01-01T00:03:00Z');
+    expect(notifications).toBe(2);
+    unsub();
+  });
+
+  it('resets exhausted retry attempts after a >60s system clock jump or window visibility/focus return', async () => {
+    const handlers = new Map<string, () => void>();
+    const docHandlers = new Map<string, () => void>();
+    vi.stubGlobal('window', {
+      addEventListener: (type: string, fn: () => void) => handlers.set(type, fn),
+      removeEventListener: (type: string) => handlers.delete(type),
+    });
+    vi.stubGlobal('document', {
+      visibilityState: 'visible',
+      addEventListener: (type: string, fn: () => void) => docHandlers.set(type, fn),
+      removeEventListener: (type: string) => docHandlers.delete(type),
+    });
+
+    let shouldFail = true;
+    const retry = vi.fn(async () => {
+      if (shouldFail) throw new ApiError('Upstream');
+      return { fetchedAt: '2026-06-01T00:10:00Z', stale: false };
+    });
+    recordFailure('pitch', 'wake');
+    registerRetry('pitch', 'wake', retry);
+
+    // Exhaust all 5 automatic retries (5+10+20+40+60s).
+    for (const ms of [5000, 10000, 20000, 40000, 60000]) {
+      await vi.advanceTimersByTimeAsync(ms);
+    }
+    expect(retry).toHaveBeenCalledTimes(5);
+    expect(getHealthSnapshot().autoRetryPending).toBe(false);
+
+    // Short interval (< 60s): exhausted counter still blocks automatic polling.
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(beginAutomaticRequest('pitch', 'wake')).not.toBeNull();
+
+    // Sleep clock jump (> 60s) before next automatic request resets attempt counter.
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(beginAutomaticRequest('pitch', 'wake')).toBeNull();
+
+    // Exhaust again, then recover via window focus / visibilitychange -> visible.
+    for (const ms of [10000, 20000, 40000, 60000]) {
+      await vi.advanceTimersByTimeAsync(ms);
+    }
+    expect(getHealthSnapshot().autoRetryPending).toBe(false);
+
+    shouldFail = false;
+    docHandlers.get('visibilitychange')?.();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(getHealthSnapshot().failures).toEqual([]);
   });
 });

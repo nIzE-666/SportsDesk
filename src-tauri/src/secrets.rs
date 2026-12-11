@@ -2,8 +2,9 @@
 //! Runtime never starts a shell and never retains a decrypted-key cache.
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SecretName {
     PitchApi,
     KinoClient,
@@ -18,7 +19,7 @@ impl SecretName {
         }
     }
 }
-#[derive(Debug, thiserror::Error)]
+#[derive(Clone, Debug, thiserror::Error)]
 pub enum SecretError {
     #[error("Хранилище секретов доступно только в Windows.")]
     Unsupported,
@@ -47,7 +48,32 @@ pub fn secret_path(name: SecretName) -> Option<PathBuf> {
     secrets_dir().map(|d| d.join(format!("{}.dpapi", name.file_stem())))
 }
 pub fn secret_exists(name: SecretName) -> bool {
+    if name == SecretName::PitchApi {
+        if let Some(cached) = cached_secret(name) {
+            return cached.is_ok();
+        }
+    }
     secret_path(name).is_some_and(|p| p.is_file())
+}
+
+static PITCH_SECRET_CACHE: Mutex<Option<Result<String, SecretError>>> = Mutex::new(None);
+
+pub fn cached_secret(name: SecretName) -> Option<Result<String, SecretError>> {
+    if name != SecretName::PitchApi {
+        return None;
+    }
+    PITCH_SECRET_CACHE
+        .lock()
+        .ok()
+        .and_then(|guard| guard.clone())
+}
+
+pub fn invalidate_secret_cache(name: SecretName) {
+    if name == SecretName::PitchApi {
+        if let Ok(mut guard) = PITCH_SECRET_CACHE.lock() {
+            *guard = None;
+        }
+    }
 }
 
 fn decode_hex(raw: &str) -> Result<Vec<u8>, SecretError> {
@@ -194,7 +220,16 @@ fn read_secret_at(path: &Path) -> Result<String, SecretError> {
     }
 }
 pub fn read_secret(name: SecretName) -> Result<String, SecretError> {
-    read_secret_at(&secret_path(name).ok_or(SecretError::Unsupported)?)
+    if let Some(cached) = cached_secret(name) {
+        return cached;
+    }
+    let result = read_secret_at(&secret_path(name).ok_or(SecretError::Unsupported)?);
+    if name == SecretName::PitchApi && matches!(result, Ok(_) | Err(SecretError::NotFound)) {
+        if let Ok(mut guard) = PITCH_SECRET_CACHE.lock() {
+            *guard = Some(result.clone());
+        }
+    }
+    result
 }
 fn write_secret_at(path: &Path, value: &str) -> Result<(), SecretError> {
     #[cfg(windows)]
@@ -225,13 +260,27 @@ fn write_secret_at(path: &Path, value: &str) -> Result<(), SecretError> {
     result
 }
 pub fn write_secret(name: SecretName, value: &str) -> Result<(), SecretError> {
-    write_secret_at(&secret_path(name).ok_or(SecretError::Unsupported)?, value)
+    invalidate_secret_cache(name);
+    let res = write_secret_at(&secret_path(name).ok_or(SecretError::Unsupported)?, value);
+    if res.is_ok() && name == SecretName::PitchApi {
+        if let Ok(mut guard) = PITCH_SECRET_CACHE.lock() {
+            *guard = Some(Ok(value.to_owned()));
+        }
+    }
+    res
 }
 pub fn delete_secret(name: SecretName) -> Result<(), SecretError> {
-    match secret_path(name) {
+    invalidate_secret_cache(name);
+    let res = match secret_path(name) {
         Some(p) if p.exists() => std::fs::remove_file(p).map_err(|_| SecretError::WriteFailed),
         _ => Ok(()),
+    };
+    if res.is_ok() && name == SecretName::PitchApi {
+        if let Ok(mut guard) = PITCH_SECRET_CACHE.lock() {
+            *guard = Some(Err(SecretError::NotFound));
+        }
     }
+    res
 }
 
 #[cfg(test)]

@@ -264,6 +264,7 @@ fn ctx() -> Result<Arc<KinoCtx>, KinoError> {
     crate::bridge::ensure_rustls_provider();
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(REQUEST_TIMEOUT_SECS))
+        .connect_timeout(Duration::from_secs(10))
         // Authenticated requests: refuse redirects entirely.
         .redirect(reqwest::redirect::Policy::none())
         .user_agent("SportsDesk/1.0")
@@ -734,22 +735,25 @@ fn map_channel(raw: &Value) -> Option<KinoChannel> {
 
 /// Accepts an array, or {"items":[...]} / {"channels":[...]} / {"data":{"items":[...]}}.
 fn extract_channels(body: &Value) -> Vec<KinoChannel> {
-    let raw_list = if let Some(arr) = body.as_array() {
-        arr.clone()
-    } else if let Some(arr) = body.get("items").and_then(|v| v.as_array()) {
-        arr.clone()
-    } else if let Some(arr) = body.get("channels").and_then(|v| v.as_array()) {
-        arr.clone()
+    let raw_list: Option<&[Value]> = if let Some(arr) = body.as_array() {
+        Some(arr.as_slice())
+    } else if let Some(arr) = body.get("items").and_then(Value::as_array) {
+        Some(arr.as_slice())
+    } else if let Some(arr) = body.get("channels").and_then(Value::as_array) {
+        Some(arr.as_slice())
     } else if let Some(data) = body.get("data") {
         data.get("items")
-            .and_then(|v| v.as_array())
-            .or_else(|| data.get("channels").and_then(|v| v.as_array()))
-            .cloned()
-            .unwrap_or_default()
+            .and_then(Value::as_array)
+            .or_else(|| data.get("channels").and_then(Value::as_array))
+            .map(Vec::as_slice)
     } else {
-        Vec::new()
+        None
     };
-    raw_list.iter().filter_map(map_channel).collect()
+    raw_list
+        .into_iter()
+        .flatten()
+        .filter_map(map_channel)
+        .collect()
 }
 
 pub async fn channels(_state: &Arc<AppStateInner>) -> Result<Vec<KinoChannel>, KinoError> {

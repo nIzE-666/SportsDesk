@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 use std::time::Instant;
 
 use serde_json::Value;
@@ -292,29 +293,33 @@ impl Poller {
     /// Returns the watch generation so stale responses are dropped.
     /// Generation is monotonic across unwatch/re-watch.
     pub fn watch_match(&self, match_id: &str) -> u64 {
-        let mut guard = self.watch.lock().unwrap_or_else(|e| e.into_inner());
-        match guard.as_mut() {
-            Some(existing) if existing.match_id == match_id => existing.generation,
-            _ => {
-                let gen = self.watch_gen.fetch_add(1, Ordering::Relaxed) + 1;
-                *guard = Some(Watch::new(match_id.to_string(), gen));
-                gen
+        let (gen, changed) = {
+            let mut guard = self.watch.lock().unwrap_or_else(|e| e.into_inner());
+            match guard.as_mut() {
+                Some(existing) if existing.match_id == match_id => (existing.generation, false),
+                _ => {
+                    let gen = self.watch_gen.fetch_add(1, Ordering::Relaxed) + 1;
+                    *guard = Some(Watch::new(match_id.to_string(), gen));
+                    (gen, true)
+                }
             }
+        };
+        if changed {
+            self.notify_watch_state(Some((match_id.to_string(), gen)));
         }
+        gen
     }
 
     /// The UI closed the match view: stop watching.
     pub fn unwatch_match(&self) {
-        if let Ok(mut guard) = self.watch.lock() {
-            *guard = None;
+        let had_watch = if let Ok(mut guard) = self.watch.lock() {
+            guard.take().is_some()
+        } else {
+            false
+        };
+        if had_watch {
+            self.notify_watch_state(None);
         }
-    }
-
-    pub fn watched(&self) -> Option<String> {
-        self.watch
-            .lock()
-            .ok()
-            .and_then(|g| g.as_ref().map(|w| w.match_id.clone()))
     }
 
     /// One detail-watch cycle for the currently open match. Emits
@@ -322,8 +327,15 @@ impl Poller {
     /// refresh statistics/cards, and raises a native notification only for
     /// genuinely new goals observed after the silent baseline, on a
     /// non-finished match, with the enabled flag read at delivery time.
-    pub(super) async fn tick_watch(&self, app: &AppHandle) {
-        self.retry_notifications(app, None);
+    pub(super) async fn tick_watch(self: &Arc<Self>, app: &AppHandle) {
+        if self.has_pending_notifications() {
+            let poller = Arc::clone(self);
+            let app = app.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                poller.retry_notifications(&app, None);
+            })
+            .await;
+        }
         let watch = match self.watch.lock().ok().and_then(|g| g.clone()) {
             Some(w) => w,
             None => return,
@@ -334,20 +346,34 @@ impl Poller {
         else {
             return;
         };
-        let detail_payload = reply.payload.get("data").unwrap_or(&reply.payload);
+        let Some(reply_payload) = reply.parse_payload() else {
+            return;
+        };
+        let detail_payload = reply_payload.get("data").unwrap_or(&reply_payload).clone();
         let Some(detail) = detail_payload.as_object() else {
             return;
         };
-        let team_id = |side: &str| {
+        let team_str = |side: &str, field: &str| {
             detail
                 .get(side)
-                .and_then(|team| team.get("id"))
+                .and_then(|team| team.get(field))
                 .and_then(Value::as_str)
                 .unwrap_or("")
+                .to_string()
         };
-        let home_id = team_id("home_team");
-        let away_id = team_id("away_team");
-        let match_summary = pitch_match(detail_payload);
+        let home_id = team_str("home_team", "id");
+        let away_id = team_str("away_team", "id");
+        let home_name = team_str("home_team", "name");
+        let away_name = team_str("away_team", "name");
+        let detail_league_id = detail
+            .get("league")
+            .and_then(|l| l.get("id"))
+            .and_then(|v| {
+                v.as_str()
+                    .map(str::to_owned)
+                    .or_else(|| v.as_i64().map(|n| n.to_string()))
+            });
+        let match_summary = pitch_match(&detail_payload);
         let pitch_home_score = detail.get("score_home").and_then(Value::as_i64);
         let pitch_away_score = detail.get("score_away").and_then(Value::as_i64);
         let pitch_status = detail.get("status").and_then(Value::as_str).unwrap_or("");
@@ -377,18 +403,22 @@ impl Poller {
                     .await
                     {
                         if fresh_reply_timestamp(&live_reply).is_some() {
-                            let live_rows = parse_livescore_live_snapshot(&live_reply.payload);
-                            if let Some(row) = find_unique_livescore_row(summary, &live_rows, now) {
-                                home_score = Some(row.home_score);
-                                away_score = Some(row.away_score);
-                                status = if row.finished {
-                                    "finished".into()
-                                } else {
-                                    "inprogress".into()
-                                };
-                                effective_fetched_at = live_reply.fetched_at.clone();
-                                effective_stale = false;
-                                livescore_eid = row.eid.clone();
+                            if let Some(live_payload) = live_reply.parse_payload() {
+                                let live_rows = parse_livescore_live_snapshot(&live_payload);
+                                if let Some(row) =
+                                    find_unique_livescore_row(summary, &live_rows, now)
+                                {
+                                    home_score = Some(row.home_score);
+                                    away_score = Some(row.away_score);
+                                    status = if row.finished {
+                                        "finished".into()
+                                    } else {
+                                        "inprogress".into()
+                                    };
+                                    effective_fetched_at = live_reply.fetched_at.clone();
+                                    effective_stale = false;
+                                    livescore_eid = row.eid.clone();
+                                }
                             }
                         }
                     }
@@ -410,33 +440,36 @@ impl Poller {
                 .await
                 {
                     if fresh_reply_timestamp(&incidents).is_some() {
-                        let list =
-                            parse_livescore_goal_events(&incidents.payload, home_id, away_id);
-                        goals = advance_event_baseline(
-                            &mut next, &list, true, live, true, home_score, away_score,
-                        );
+                        if let Some(incidents_payload) = incidents.parse_payload() {
+                            let list =
+                                parse_livescore_goal_events(&incidents_payload, &home_id, &away_id);
+                            goals = advance_event_baseline(
+                                &mut next, &list, true, live, true, home_score, away_score,
+                            );
+                        }
                     }
                 }
             } else if let Some(events) = self
                 .fetch_watched(format!("matches/{}/events", watch.match_id))
                 .await
             {
-                if let Some(list) = events
-                    .payload
-                    .get("data")
-                    .and_then(|d| d.get("events"))
-                    .or_else(|| events.payload.get("events"))
-                    .and_then(Value::as_array)
-                {
-                    goals = advance_event_baseline(
-                        &mut next,
-                        list,
-                        !events.stale,
-                        live,
-                        true,
-                        home_score,
-                        away_score,
-                    );
+                if let Some(events_payload) = events.parse_payload() {
+                    if let Some(list) = events_payload
+                        .get("data")
+                        .and_then(|d| d.get("events"))
+                        .or_else(|| events_payload.get("events"))
+                        .and_then(Value::as_array)
+                    {
+                        goals = advance_event_baseline(
+                            &mut next,
+                            list,
+                            !events.stale,
+                            live,
+                            true,
+                            home_score,
+                            away_score,
+                        );
+                    }
                 }
             }
         }
@@ -450,163 +483,160 @@ impl Poller {
             next.away_score = away_score;
             next.status = status;
         }
-        let observed_keys = (next.event_snapshot_revision != watch.event_snapshot_revision)
-            .then(|| next.event_keys.clone());
-        let batch = observed_keys.as_ref().map(goal_batch);
-        let watch_is_favorite = |config: &PollConfig| {
-            config
-                .favorite_teams
-                .iter()
-                .any(|team| team.id == home_id || team.id == away_id)
-                || match_summary
-                    .as_ref()
-                    .is_some_and(|m| !favorite_ids(m, config).is_empty())
-        };
-        // The scheduled day feed owns the score baseline for favorite teams.
-        let watch_owns_score = !watch_is_favorite(&self.config());
-        let mut score_epoch = None;
-        let mut correction = false;
-        // A response from an old subscription or settings revision cannot change state.
-        {
-            let Ok(mut guard) = self.watch.lock() else {
-                return;
+
+        // Group all post-fetch SQLite / event-center / notification operations into one blocking task.
+        let poller = Arc::clone(self);
+        let app = app.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            let observed_keys = (next.event_snapshot_revision != watch.event_snapshot_revision)
+                .then(|| next.event_keys.clone());
+            let batch = observed_keys.as_ref().map(goal_batch);
+            let watch_is_favorite = |config: &PollConfig| {
+                config
+                    .favorite_teams
+                    .iter()
+                    .any(|team| team.id == home_id || team.id == away_id)
+                    || match_summary
+                        .as_ref()
+                        .is_some_and(|m| !favorite_ids(m, config).is_empty())
             };
-            let Some(current) = guard.as_mut() else {
-                return;
-            };
-            if current.match_id != watch.match_id || current.generation != watch.generation {
-                return;
-            }
-            if watch_owns_score && observed_keys.is_some() {
-                let (Some(home), Some(away), Some(fetched_at)) =
-                    (home_score, away_score, parse_time_ms(&effective_fetched_at))
-                else {
+            // The scheduled day feed owns the score baseline for favorite teams.
+            let watch_owns_score = !watch_is_favorite(&poller.config());
+            let mut score_epoch = None;
+            let mut correction = false;
+            // A response from an old subscription or settings revision cannot change state.
+            {
+                let Ok(mut guard) = poller.watch.lock() else {
                     return;
                 };
-                let Some((epoch, corrected)) =
-                    self.observe_score(&watch.match_id, home, away, fetched_at)
-                else {
+                let Some(current) = guard.as_mut() else {
                     return;
                 };
-                score_epoch = Some(epoch);
-                correction = corrected;
+                if current.match_id != watch.match_id || current.generation != watch.generation {
+                    return;
+                }
+                if watch_owns_score && observed_keys.is_some() {
+                    let (Some(home), Some(away), Some(fetched_at)) =
+                        (home_score, away_score, parse_time_ms(&effective_fetched_at))
+                    else {
+                        return;
+                    };
+                    let Some((epoch, corrected)) =
+                        poller.observe_score(&watch.match_id, home, away, fetched_at)
+                    else {
+                        return;
+                    };
+                    score_epoch = Some(epoch);
+                    correction = corrected;
+                }
+                *current = next;
             }
-            *current = next;
-        }
-        if let Some(keys) = observed_keys.filter(|_| watch_owns_score) {
-            if correction {
-                self.cancel_corrected_score_notifications(
+            if let Some(keys) = observed_keys.filter(|_| watch_owns_score) {
+                if correction {
+                    poller.cancel_corrected_score_notifications(
+                        &watch.match_id,
+                        score_epoch.unwrap_or(0),
+                    );
+                }
+                poller.reconcile_watched_notifications(
                     &watch.match_id,
+                    watch.generation,
+                    &keys,
+                    home_score,
+                    away_score,
                     score_epoch.unwrap_or(0),
                 );
             }
-            self.reconcile_watched_notifications(
-                &watch.match_id,
-                watch.generation,
-                &keys,
-                home_score,
-                away_score,
-                score_epoch.unwrap_or(0),
+            let _ = app.emit(
+                "sportsdesk://match-update",
+                serde_json::json!({
+                    "matchId": watch.match_id,
+                    "fetchedAt": effective_fetched_at,
+                    "stale": effective_stale,
+                    "generation": watch.generation
+                }),
             );
-        }
-        let _ = app.emit(
-            "sportsdesk://match-update",
-            serde_json::json!({
-                "matchId": watch.match_id,
-                "fetchedAt": effective_fetched_at,
-                "stale": effective_stale,
-                "generation": watch.generation
-            }),
-        );
-        let mut pending_goals = Vec::new();
-        for goal in goals {
-            // Favourite scores are delivered by the global feed, once.
-            if !watch_owns_score || watch_is_favorite(&self.config()) {
-                break;
-            }
-            let current = self
-                .watch
-                .lock()
-                .ok()
-                .and_then(|g| {
-                    g.as_ref()
-                        .map(|w| w.generation == watch.generation && w.match_id == watch.match_id)
-                })
-                .unwrap_or(false);
-            if !current {
-                break;
-            }
-            let home = detail
-                .get("home_team")
-                .and_then(|t| t.get("name"))
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            let away = detail
-                .get("away_team")
-                .and_then(|t| t.get("name"))
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            let Some((key, title, body)) = watched_goal_notification(
-                &goal,
-                &watch.match_id,
-                home,
-                away,
-                score_epoch.unwrap_or(0),
-            ) else {
-                continue;
-            };
-            let score_dedup = match (&goal, home_score, away_score) {
-                (WatchedGoal::Event(_), Some(home), Some(away)) => Some(score_key(
+            let mut pending_goals = Vec::new();
+            for goal in goals {
+                // Favourite scores are delivered by the global feed, once.
+                if !watch_owns_score || watch_is_favorite(&poller.config()) {
+                    break;
+                }
+                let current = poller
+                    .watch
+                    .lock()
+                    .ok()
+                    .and_then(|g| {
+                        g.as_ref().map(|w| {
+                            w.generation == watch.generation && w.match_id == watch.match_id
+                        })
+                    })
+                    .unwrap_or(false);
+                if !current {
+                    break;
+                }
+                let Some((key, title, body)) = watched_goal_notification(
+                    &goal,
                     &watch.match_id,
-                    home,
-                    away,
+                    &home_name,
+                    &away_name,
                     score_epoch.unwrap_or(0),
-                )),
-                _ => None,
-            };
-            if self.config().result_hidden(&watch.match_id) {
-                continue;
+                ) else {
+                    continue;
+                };
+                let score_dedup = match (&goal, home_score, away_score) {
+                    (WatchedGoal::Event(_), Some(home), Some(away)) => Some(score_key(
+                        &watch.match_id,
+                        home,
+                        away,
+                        score_epoch.unwrap_or(0),
+                    )),
+                    _ => None,
+                };
+                if poller.config().result_hidden(&watch.match_id) {
+                    continue;
+                }
+                crate::event_center::record(
+                    &app,
+                    &poller.state.cache,
+                    &watched_event(
+                        &key,
+                        &title,
+                        &body,
+                        &watch.match_id,
+                        detail_league_id.clone(),
+                        now_ms(),
+                    ),
+                );
+                if poller.delivery_allowed("goal", &[home_id.as_str(), away_id.as_str()]) {
+                    pending_goals.push(PendingNotification {
+                        kind: "goal".into(),
+                        key,
+                        title,
+                        body,
+                        ids: vec![home_id.clone(), away_id.clone()],
+                        team_names: vec![home_name.clone(), away_name.clone()],
+                        score_dedup,
+                        score_batch: batch.clone(),
+                        target: NotificationTarget::Watch {
+                            match_id: watch.match_id.clone(),
+                            generation: watch.generation,
+                        },
+                        created_at: now_ms(),
+                        sequence: None,
+                    });
+                }
             }
-            let league_id = detail
-                .get("league")
-                .and_then(|l| l.get("id"))
-                .and_then(|v| {
-                    v.as_str()
-                        .map(str::to_owned)
-                        .or_else(|| v.as_i64().map(|n| n.to_string()))
-                });
-            crate::event_center::record(
-                app,
-                &self.state.cache,
-                &watched_event(&key, &title, &body, &watch.match_id, league_id, now_ms()),
-            );
-            if self.delivery_allowed("goal", &[home_id, away_id]) {
-                pending_goals.push(PendingNotification {
-                    kind: "goal".into(),
-                    key,
-                    title,
-                    body,
-                    ids: vec![home_id.into(), away_id.into()],
-                    team_names: vec![home.into(), away.into()],
-                    score_dedup,
-                    score_batch: batch.clone(),
-                    target: NotificationTarget::Watch {
-                        match_id: watch.match_id.clone(),
-                        generation: watch.generation,
-                    },
-                    created_at: now_ms(),
-                    sequence: None,
-                });
+            // Queue all goals from one observation under one lock before a retry
+            // can mark their common score key as delivered.
+            if let Ok(mut queue) = poller.notifications.lock() {
+                for item in pending_goals {
+                    queue.enqueue(&poller.state.cache, item);
+                }
             }
-        }
-        // Queue all goals from one observation under one lock before a retry
-        // can mark their common score key as delivered.
-        if let Ok(mut queue) = self.notifications.lock() {
-            for item in pending_goals {
-                queue.enqueue(&self.state.cache, item);
-            }
-        }
-        self.retry_notifications(app, None);
+            poller.retry_notifications(&app, None);
+        })
+        .await;
     }
 
     pub(super) async fn fetch_watched(

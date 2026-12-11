@@ -26,8 +26,9 @@ impl DedupStore<'_> {
 
     pub(super) fn score_receipt(&self, key: &str) -> Option<ScoreReceipt> {
         let row = self.cache.get("dedup", key)?;
+        let payload = row.parse_value()?;
         Some(
-            row.payload
+            payload
                 .get("scoreReceipt")
                 .and_then(|value| serde_json::from_value(value.clone()).ok())
                 .unwrap_or(ScoreReceipt::Score),
@@ -83,7 +84,7 @@ impl ScoreTracker {
         if !self.matches.contains_key(id) {
             if let Some(state) = cache
                 .get("football-score-state", id)
-                .and_then(|row| serde_json::from_value::<ScoreState>(row.payload).ok())
+                .and_then(|row| serde_json::from_str::<ScoreState>(row.payload.get()).ok())
             {
                 self.matches.insert(id.to_string(), state);
             }
@@ -212,10 +213,11 @@ impl NotificationQueue {
         let stored = cache
             .get(PENDING_SOURCE, PENDING_PATH)
             .and_then(|row| {
-                serde_json::from_value::<StoredNotifications>(row.payload.clone())
+                let raw = row.payload.get();
+                serde_json::from_str::<StoredNotifications>(raw)
                     .ok()
                     .or_else(|| {
-                        serde_json::from_value::<Vec<PendingNotification>>(row.payload)
+                        serde_json::from_str::<Vec<PendingNotification>>(raw)
                             .ok()
                             .map(|items| StoredNotifications {
                                 last_sequence: 0,
@@ -488,14 +490,18 @@ pub(super) fn pending_allowed(
             match_id,
             generation,
         } => {
-            let name_is_favorite = cfg.favorites.iter().any(|name| {
-                !cfg.favorite_teams.iter().any(|team| {
-                    crate::sports::favorite_name(&team.name, std::slice::from_ref(name))
-                }) && item
+            let unresolved = &cfg.prepared_favorites().unresolved;
+            let name_is_favorite = !unresolved.is_empty() && {
+                let team_keys: Vec<String> = item
                     .team_names
                     .iter()
-                    .any(|team| crate::sports::favorite_name(team, std::slice::from_ref(name)))
-            });
+                    .map(|team| crate::sports::canonical_name(team))
+                    .filter(|k| !k.is_empty())
+                    .collect();
+                unresolved
+                    .iter()
+                    .any(|(_, fav_key)| team_keys.iter().any(|tk| tk == fav_key))
+            };
             if !watch.is_some_and(|w| w.match_id == *match_id && w.generation == *generation)
                 || cfg
                     .favorite_teams

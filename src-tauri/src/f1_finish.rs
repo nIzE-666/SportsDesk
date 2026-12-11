@@ -288,7 +288,10 @@ async fn tick(app: &AppHandle, poller: &Poller, state: &Arc<AppStateInner>, watc
     }
     let schedule =
         match fetch_with_cache(state.clone(), "jolpica".into(), SCHEDULE_PATH.into()).await {
-            Ok(reply) if !reply.stale => reply.payload,
+            Ok(reply) if !reply.stale => match reply.parse_payload() {
+                Some(payload) => payload,
+                None => return,
+            },
             _ => return,
         };
     let sessions: Vec<_> = live_sessions(&schedule, now_ms())
@@ -301,9 +304,15 @@ async fn tick(app: &AppHandle, poller: &Poller, state: &Arc<AppStateInner>, watc
         if !watcher.due(&key, now_ms()) {
             continue;
         }
-        let reply =
+        let payload =
             match fetch_with_cache(state.clone(), "jolpica".into(), results_path(&session)).await {
-                Ok(reply) if !reply.stale => reply,
+                Ok(reply) if !reply.stale => match reply.parse_payload() {
+                    Some(payload) => payload,
+                    None => {
+                        watcher.failed(&key, now_ms());
+                        continue;
+                    }
+                },
                 _ => {
                     watcher.failed(&key, now_ms());
                     continue;
@@ -312,12 +321,17 @@ async fn tick(app: &AppHandle, poller: &Poller, state: &Arc<AppStateInner>, watc
         if !poller.config().includes_f1_reminder(&key) {
             continue;
         }
-        match podium(&session, &reply.payload) {
+        match podium(&session, &payload) {
             None => watcher.unpublished(&key, now_ms()),
             Some(podium) => {
                 let now = now_ms();
                 let verdict = watcher.published(&key, now);
-                announce(app, &state.cache, &session, podium, verdict, now);
+                let app = app.clone();
+                let state = Arc::clone(state);
+                let _ = tokio::task::spawn_blocking(move || {
+                    announce(&app, &state.cache, &session, podium, verdict, now);
+                })
+                .await;
             }
         }
     }

@@ -13,8 +13,10 @@ export interface ApiReply {
   failure?: ApiFailure;
 }
 
-const RESPONSE_CACHE_MAX_ENTRIES = 64;
+export const RESPONSE_CACHE_MAX_ENTRIES = 192;
 const RESPONSE_CACHE_TTL_MS = 5_000;
+const SETTLED_RESULT_CACHE_TTL_MS = 60_000;
+const IMMUTABLE_HISTORY_CACHE_TTL_MS = 5 * 60_000;
 const INDEXED_CACHE_MAX_ENTRIES = 256;
 
 type TransportToken = 'tauri' | typeof fetch;
@@ -78,6 +80,48 @@ function isCacheableRequest(source: Source, path: string): boolean {
   return true;
 }
 
+function responseCacheTtlMs(source: Source, path: string, reply: ApiReply): number {
+  if (source === 'openf1') {
+    return IMMUTABLE_HISTORY_CACHE_TTL_MS;
+  }
+  const currentYear = new Date().getUTCFullYear();
+  if (source === 'jolpica') {
+    const yearPrefix = path.match(/^(\d{4})(?:[/.]|$)/)?.[1];
+    if (yearPrefix && Number(yearPrefix) < currentYear) {
+      return IMMUTABLE_HISTORY_CACHE_TTL_MS;
+    }
+    if (
+      /(?:results|qualifying|sprint)\.json\b/i.test(path) &&
+      Array.isArray(reply.payload?.MRData?.RaceTable?.Races) &&
+      reply.payload.MRData.RaceTable.Races.length > 0
+    ) {
+      return SETTLED_RESULT_CACHE_TTL_MS;
+    }
+    return RESPONSE_CACHE_TTL_MS;
+  }
+  if (source === 'pitch') {
+    const queryIndex = path.indexOf('?');
+    if (queryIndex >= 0) {
+      const season = new URLSearchParams(path.slice(queryIndex + 1)).get('season');
+      if (season) {
+        const years = [...season.matchAll(/\b(19\d{2}|20\d{2})\b/g)].map((m) => Number(m[1]));
+        if (years.length > 0 && Math.max(...years) < currentYear) {
+          return IMMUTABLE_HISTORY_CACHE_TTL_MS;
+        }
+      }
+    }
+    const status = reply.payload?.data?.status ?? reply.payload?.status;
+    if (
+      path.startsWith('matches/') &&
+      typeof status === 'string' &&
+      status.toLowerCase() === 'finished'
+    ) {
+      return SETTLED_RESULT_CACHE_TTL_MS;
+    }
+  }
+  return RESPONSE_CACHE_TTL_MS;
+}
+
 function readCachedReply(source: Source, path: string): ApiReply | null {
   const key = cacheKey(source, path);
   const entry = responseCache.get(key);
@@ -113,10 +157,11 @@ function writeCachedReply(source: Source, path: string, reply: ApiReply): void {
     if (oldest === undefined) break;
     responseCache.delete(oldest);
   }
+  const ttl = responseCacheTtlMs(source, path, reply);
   responseCache.set(key, {
     reply,
     storedAt: now,
-    expiresAt: now + RESPONSE_CACHE_TTL_MS,
+    expiresAt: now + ttl,
     transport,
   });
 }

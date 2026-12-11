@@ -86,11 +86,20 @@ pub struct Poller {
     last_tick_ms: std::sync::Mutex<Option<i64>>,
     /// Shared wake signal that triggers `catchup` immediately after a sleep/wake gap.
     catchup_wake: Arc<tokio::sync::Notify>,
+    /// Event-driven revision channel replacing 2s polling loops.
+    revision_tx: tokio::sync::watch::Sender<u64>,
+    /// Event-driven readiness channel replacing 2s startup wait loops.
+    config_ready_tx: tokio::sync::watch::Sender<bool>,
+    /// Event-driven detail-watch state channel replacing 1s idle sleep loops.
+    watch_tx: tokio::sync::watch::Sender<Option<(String, u64)>>,
 }
 
 impl Poller {
     pub fn new(state: Arc<AppStateInner>) -> Self {
         let notifications = NotificationQueue::load(&state.cache);
+        let (revision_tx, _) = tokio::sync::watch::channel(0u64);
+        let (config_ready_tx, _) = tokio::sync::watch::channel(false);
+        let (watch_tx, _) = tokio::sync::watch::channel(None);
         Self {
             state,
             config: std::sync::Mutex::new(PollConfig::default()),
@@ -105,7 +114,36 @@ impl Poller {
             watch_gen: AtomicU64::new(0),
             last_tick_ms: std::sync::Mutex::new(None),
             catchup_wake: Arc::new(tokio::sync::Notify::new()),
+            revision_tx,
+            config_ready_tx,
+            watch_tx,
         }
+    }
+
+    pub fn subscribe_revision(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.revision_tx.subscribe()
+    }
+
+    pub async fn wait_config_ready(&self) {
+        if self.config_ready() {
+            return;
+        }
+        let mut rx = self.config_ready_tx.subscribe();
+        let _ = rx.wait_for(|&ready| ready).await;
+    }
+
+    pub(super) fn subscribe_watch(&self) -> tokio::sync::watch::Receiver<Option<(String, u64)>> {
+        self.watch_tx.subscribe()
+    }
+
+    pub(super) fn notify_watch_state(&self, value: Option<(String, u64)>) {
+        self.watch_tx.send_replace(value);
+    }
+
+    pub(super) fn has_pending_notifications(&self) -> bool {
+        self.notifications
+            .lock()
+            .is_ok_and(|queue| !queue.pending.is_empty())
     }
 
     pub fn catchup_wake(&self) -> Arc<tokio::sync::Notify> {
@@ -146,9 +184,10 @@ impl Poller {
         }
     }
 
-    pub fn set_config(&self, cfg: PollConfig) {
+    pub fn set_config(&self, mut cfg: PollConfig) {
+        cfg.prepare();
         let enabled = cfg.enabled;
-        self.revision.fetch_add(1, Ordering::Relaxed);
+        let next_rev = self.revision.fetch_add(1, Ordering::Relaxed) + 1;
         let changed = if let Ok(mut guard) = self.config.lock() {
             // A selection in «Главное» does not invalidate the score baseline.
             let mut baseline = cfg.clone();
@@ -179,6 +218,9 @@ impl Poller {
                 }
             }
         }
+        if let Some((ref id, _, gen)) = rebound {
+            self.notify_watch_state(Some((id.clone(), gen)));
+        }
         if !enabled {
             if let Ok(mut snapshots) = self.snapshots.lock() {
                 // Disable resets the baseline so re-enabling never replays
@@ -188,6 +230,8 @@ impl Poller {
         }
         self.config_initialized.store(true, Ordering::Relaxed);
         self.revalidate_notifications(rebound.as_ref());
+        let _ = self.config_ready_tx.send(true);
+        let _ = self.revision_tx.send(next_rev);
     }
 
     pub fn config(&self) -> PollConfig {
@@ -208,7 +252,7 @@ impl Poller {
     }
 
     pub fn settings_changed(&self) {
-        self.revision.fetch_add(1, Ordering::Relaxed);
+        let next_rev = self.revision.fetch_add(1, Ordering::Relaxed) + 1;
         if let Ok(mut s) = self.snapshots.lock() {
             s.clear();
         }
@@ -221,7 +265,11 @@ impl Poller {
                 rebound = Some((w.match_id.clone(), previous, w.generation));
             }
         }
+        if let Some((ref id, _, gen)) = rebound {
+            self.notify_watch_state(Some((id.clone(), gen)));
+        }
         self.revalidate_notifications(rebound.as_ref());
+        let _ = self.revision_tx.send(next_rev);
     }
 
     pub fn delivery_allowed(&self, kind: &str, ids: &[&str]) -> bool {
@@ -399,24 +447,36 @@ impl Poller {
         }
     }
 
-    async fn tick(&self, app: &AppHandle) -> Result<(), crate::bridge::ApiFailure> {
-        self.retry_notifications(app, None);
+    async fn tick(self: &Arc<Self>, app: &AppHandle) -> Result<(), crate::bridge::ApiFailure> {
+        if self.has_pending_notifications() {
+            let poller = Arc::clone(self);
+            let app = app.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                poller.retry_notifications(&app, None);
+            })
+            .await;
+        }
         let revision = self.revision();
         let cfg = self.config();
         // A full league schedule supplies the next event even when no club
         // plays in the next three days. Only fresh day snapshots drive alerts.
         let mut future = HashMap::new();
-        let leagues: HashSet<_> = cfg
+        let leagues: Vec<String> = cfg
             .favorite_teams
             .iter()
-            .filter_map(|t| t.league_id.as_ref())
+            .filter_map(|t| t.league_id.clone())
+            .collect::<HashSet<_>>()
+            .into_iter()
             .collect();
         for league in leagues {
             if let Some(reply) = self
                 .fetch_watched(format!("leagues/{league}/matches?status=all"))
                 .await
             {
-                let data = reply.payload.get("data").unwrap_or(&reply.payload);
+                let Some(payload) = reply.parse_payload() else {
+                    continue;
+                };
+                let data = payload.get("data").unwrap_or(&payload);
                 let league_name = data
                     .get("league")
                     .and_then(|l| l.get("name"))
@@ -469,8 +529,11 @@ impl Poller {
             )
             .await
             {
-                if let Some(fetched_ms) = fresh_reply_timestamp(&live_reply) {
-                    let live_rows = parse_livescore_live_snapshot(&live_reply.payload);
+                if let (Some(fetched_ms), Some(live_payload)) = (
+                    fresh_reply_timestamp(&live_reply),
+                    live_reply.parse_payload(),
+                ) {
+                    let live_rows = parse_livescore_live_snapshot(&live_payload);
                     if !live_rows.is_empty()
                         && overlay_livescore_rows(
                             &mut matches,
@@ -496,52 +559,63 @@ impl Poller {
         if self.revision() != revision {
             return Ok(());
         }
-        self.check_wake_gap(now_ms());
-        self.ingest(app, &matches, &batch.fetched_at, batch.failure.is_none());
-        if batch.fresh_days > 0 {
-            self.record_tick_time(now_ms());
-        }
-        self.remind_selected_fixtures(app, &batch);
-        // Retain the last displayed rows when any day is unavailable, but
-        // never use those saved rows to detect new match events.
-        let prev_feed = self.live_feed();
-        if batch.failure.is_some() {
-            for m in prev_feed.matches {
-                if !favorite_ids(&m, &cfg).is_empty() {
-                    future.entry(m.id.clone()).or_insert(m);
+
+        // Group all SQLite / dedup / event-center / tray updates of this tick into one blocking task.
+        let poller = Arc::clone(self);
+        let app = app.clone();
+        tokio::task::spawn_blocking(move || {
+            if poller.revision() != revision {
+                return Ok(());
+            }
+            poller.check_wake_gap(now_ms());
+            poller.ingest(&app, &matches, &batch.fetched_at, batch.failure.is_none());
+            if batch.fresh_days > 0 {
+                poller.record_tick_time(now_ms());
+            }
+            poller.remind_selected_fixtures(&app, &batch);
+            // Retain the last displayed rows when any day is unavailable, but
+            // never use those saved rows to detect new match events.
+            let prev_feed = poller.live_feed();
+            if batch.failure.is_some() {
+                for m in prev_feed.matches {
+                    if !favorite_ids(&m, &cfg).is_empty() {
+                        future.entry(m.id.clone()).or_insert(m);
+                    }
                 }
             }
-        }
-        for m in batch.matches.into_values() {
-            if !favorite_ids(&m, &cfg).is_empty() {
-                future.insert(m.id.clone(), m);
+            for m in batch.matches.into_values() {
+                if !favorite_ids(&m, &cfg).is_empty() {
+                    future.insert(m.id.clone(), m);
+                }
             }
-        }
-        let mut all: Vec<_> = future.into_values().collect();
-        self.preserve_live_in_feed(&mut all);
-        all.sort_by_key(|m| m.time.clone().unwrap_or_default());
-        let feed = LiveFeed {
-            matches: all,
-            fetched_at: resolve_feed_fetched_at(
-                batch.fresh_days,
-                batch.latest_fetched_at,
-                prev_feed.fetched_at.as_deref(),
-            ),
-            stale: batch.failure.is_some(),
-            failure: batch.failure.clone(),
-        };
-        if let Ok(mut guard) = self.feed.lock() {
-            *guard = feed.clone()
-        }
-        let _ = app.emit("sportsdesk://live-feed", &feed);
-        crate::tray::update_football(app, &feed.matches, &cfg.timezone);
-        if batch.fresh_days == 0 {
-            Err(batch
-                .failure
-                .unwrap_or_else(|| crate::bridge::BridgeError::Upstream.failure()))
-        } else {
-            Ok(())
-        }
+            let mut all: Vec<_> = future.into_values().collect();
+            poller.preserve_live_in_feed(&mut all);
+            all.sort_by_key(|m| m.time.clone().unwrap_or_default());
+            let feed = LiveFeed {
+                matches: all,
+                fetched_at: resolve_feed_fetched_at(
+                    batch.fresh_days,
+                    batch.latest_fetched_at,
+                    prev_feed.fetched_at.as_deref(),
+                ),
+                stale: batch.failure.is_some(),
+                failure: batch.failure.clone(),
+            };
+            if let Ok(mut guard) = poller.feed.lock() {
+                *guard = feed.clone();
+            }
+            let _ = app.emit("sportsdesk://live-feed", &feed);
+            crate::tray::update_football(&app, &feed.matches, &cfg.timezone);
+            if batch.fresh_days == 0 {
+                Err(batch
+                    .failure
+                    .unwrap_or_else(|| crate::bridge::BridgeError::Upstream.failure()))
+            } else {
+                Ok(())
+            }
+        })
+        .await
+        .map_err(|_| crate::bridge::BridgeError::Upstream.failure())?
     }
 
     fn remind_selected_fixtures(&self, app: &AppHandle, batch: &DailyBatch) {
@@ -851,18 +925,27 @@ impl Poller {
 pub struct PollerState(pub Arc<Poller>);
 
 pub fn start(app: AppHandle, poller: Arc<Poller>) {
-    // Detail-watch loop: always runs while a match is open in the UI,
-    // independent of the notification settings.
+    // Detail-watch loop: sleeps cleanly on `watch_rx` with 0 idle wakeups when no match is watched.
     let watch_app = app.clone();
     let watch_poller = poller.clone();
     tauri::async_runtime::spawn(async move {
         sleep(Duration::from_secs(5)).await; // let the first match load settle
+        let mut watch_rx = watch_poller.subscribe_watch();
         loop {
-            if watch_poller.watched().is_some() {
-                watch_poller.tick_watch(&watch_app).await;
-                sleep(WATCH_TICK).await;
-            } else {
-                sleep(Duration::from_secs(1)).await;
+            if watch_rx.borrow_and_update().is_none() {
+                if watch_rx.changed().await.is_err() {
+                    break;
+                }
+                continue;
+            }
+            watch_poller.tick_watch(&watch_app).await;
+            tokio::select! {
+                _ = sleep(WATCH_TICK) => {}
+                res = watch_rx.changed() => {
+                    if res.is_err() {
+                        break;
+                    }
+                }
             }
         }
     });
@@ -870,9 +953,10 @@ pub fn start(app: AppHandle, poller: Arc<Poller>) {
     tauri::async_runtime::spawn(async move {
         sleep(Duration::from_secs(8)).await;
         let mut pause = BASE_TICK;
+        let mut revision_rx = poller.subscribe_revision();
         loop {
             poller.check_wake_gap(now_ms());
-            let revision = poller.revision.load(Ordering::Relaxed);
+            let revision = *revision_rx.borrow_and_update();
             match poller.tick(&app).await {
                 Ok(()) => {
                     let now = now_ms();
@@ -900,14 +984,10 @@ pub fn start(app: AppHandle, poller: Arc<Poller>) {
                     );
                 }
             }
-            // Configuration/key changes and OS sleep/wake gaps wake the loop within two seconds.
-            let until = tokio::time::Instant::now() + pause;
-            while tokio::time::Instant::now() < until
-                && poller.revision.load(Ordering::Relaxed) == revision
-            {
-                sleep(Duration::from_secs(2)).await;
-                if poller.check_wake_gap(now_ms()) {
-                    break;
+            if *revision_rx.borrow_and_update() == revision {
+                tokio::select! {
+                    _ = sleep(pause) => {}
+                    _ = revision_rx.wait_for(|&rev| rev != revision) => {}
                 }
             }
         }

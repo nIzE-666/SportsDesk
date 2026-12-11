@@ -92,7 +92,7 @@ fn canonical_name_with(name: &str, team_aliases: &HashMap<String, String>) -> St
     team_aliases.get(&key).cloned().unwrap_or(key)
 }
 
-fn canonical_name(name: &str) -> String {
+pub fn canonical_name(name: &str) -> String {
     canonical_name_with(name, &contract().team_aliases)
 }
 
@@ -130,6 +130,7 @@ pub fn club_key(name: &str) -> String {
     c.club_aliases.get(&key).cloned().unwrap_or(key)
 }
 
+#[cfg(test)]
 pub fn favorite_name(team: &str, favorites: &[String]) -> bool {
     let key = canonical_name(team);
     !key.is_empty() && favorites.iter().any(|name| canonical_name(name) == key)

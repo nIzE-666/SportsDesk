@@ -455,7 +455,10 @@ async fn football_outcome(
         )
         .await
         {
-            Ok(reply) if !reply.stale => scan.add_payload(&reply.payload),
+            Ok(reply) if !reply.stale => match reply.parse_payload() {
+                Some(payload) => scan.add_payload(&payload),
+                None => scan.failed = true,
+            },
             _ => scan.failed = true,
         }
     }
@@ -465,7 +468,15 @@ async fn football_outcome(
 async fn f1_outcome(state: &Arc<AppStateInner>, window: &Window) -> Outcome {
     let schedule =
         match fetch_with_cache(state.clone(), "jolpica".into(), SCHEDULE_PATH.into()).await {
-            Ok(reply) if !reply.stale => reply.payload,
+            Ok(reply) if !reply.stale => match reply.parse_payload() {
+                Some(payload) => payload,
+                None => {
+                    return Outcome {
+                        incomplete: true,
+                        ..Default::default()
+                    }
+                }
+            },
             _ => {
                 return Outcome {
                     incomplete: true,
@@ -476,10 +487,15 @@ async fn f1_outcome(state: &Arc<AppStateInner>, window: &Window) -> Outcome {
     let mut out = Outcome::default();
     for session in finished_sessions(&schedule, window) {
         match fetch_with_cache(state.clone(), "jolpica".into(), results_path(&session)).await {
-            Ok(reply) if !reply.stale => match result_event(&session, &reply.payload) {
-                Some(event) => out.events.push(event),
-                None => out.incomplete = true,
-            },
+            Ok(reply) if !reply.stale => {
+                match reply
+                    .parse_payload()
+                    .and_then(|payload| result_event(&session, &payload))
+                {
+                    Some(event) => out.events.push(event),
+                    None => out.incomplete = true,
+                }
+            }
             _ => out.incomplete = true,
         }
     }
@@ -505,56 +521,92 @@ async fn run_pass(
     backoff: &mut Backoff,
     now: i64,
 ) {
-    let cache = &state.cache;
     let mut events_changed = false;
     let mut summary_changed = false;
+    let config_ready = poller.config_ready();
+    let cfg = config_ready.then(|| poller.config());
+    let observing = poller_observing(poller);
+    let football_after = backoff.football_after;
+    let f1_after = backoff.f1_after;
 
-    // Футбол ждёт настоящей конфигурации: до неё избранное пустое, и курсор
-    // ушёл бы вперёд без проверки.
-    if poller.config_ready() {
-        let cfg = poller.config();
-        match cache.sync_cursor(FOOTBALL) {
-            Ok(None) => {
-                let _ = cache.set_sync_cursor(FOOTBALL, now, now);
-            }
-            Ok(Some(cursor)) => match plan_window(Some(cursor), now, GAP_MS) {
-                Some(window) if now >= backoff.football_after => {
-                    let outcome = football_outcome(state, &cfg, &window).await;
-                    let applied = apply_outcome(cache, FOOTBALL, &window, outcome, true, now_ms());
-                    events_changed |= applied.inserted > 0;
-                    summary_changed |= applied.summary_changed;
-                    backoff.football_after = if applied.advanced { 0 } else { now + RETRY_MS };
-                }
-                Some(_) => {}
-                None => {
-                    // Поллер сам видит завершения, пока лента свежая.
-                    if poller_observing(poller) {
+    // Group both cursor reads/initializations into a single blocking task.
+    let plans = {
+        let state = Arc::clone(state);
+        tokio::task::spawn_blocking(move || {
+            let cache = &state.cache;
+            let mut football_window = None;
+            if config_ready {
+                match cache.sync_cursor(FOOTBALL) {
+                    Ok(None) => {
                         let _ = cache.set_sync_cursor(FOOTBALL, now, now);
                     }
+                    Ok(Some(cursor)) => match plan_window(Some(cursor), now, GAP_MS) {
+                        Some(window) if now >= football_after => {
+                            football_window = Some(window);
+                        }
+                        Some(_) => {}
+                        None => {
+                            // Поллер сам видит завершения, пока лента свежая.
+                            if observing {
+                                let _ = cache.set_sync_cursor(FOOTBALL, now, now);
+                            }
+                        }
+                    },
+                    Err(_) => {}
                 }
-            },
-            Err(_) => {}
+            }
+
+            // Ф1: поллер итоги не записывает, поэтому проход идёт и во время работы.
+            let mut f1_window = None;
+            match cache.sync_cursor(F1) {
+                Ok(None) => {
+                    let _ = cache.set_sync_cursor(F1, now, now);
+                }
+                Ok(Some(cursor)) => {
+                    if let Some(window) = plan_window(Some(cursor), now, F1_INTERVAL_MS) {
+                        if now >= f1_after {
+                            let lagging = now - cursor >= GAP_MS;
+                            f1_window = Some((window, lagging));
+                        }
+                    }
+                }
+                Err(_) => {}
+            }
+            (football_window, f1_window)
+        })
+        .await
+    };
+
+    let Ok((football_window, f1_window)) = plans else {
+        return;
+    };
+
+    if let (Some(window), Some(cfg)) = (football_window, cfg.as_ref()) {
+        let outcome = football_outcome(state, cfg, &window).await;
+        let state = Arc::clone(state);
+        if let Ok(applied) = tokio::task::spawn_blocking(move || {
+            apply_outcome(&state.cache, FOOTBALL, &window, outcome, true, now_ms())
+        })
+        .await
+        {
+            events_changed |= applied.inserted > 0;
+            summary_changed |= applied.summary_changed;
+            backoff.football_after = if applied.advanced { 0 } else { now + RETRY_MS };
         }
     }
 
-    // Ф1: поллер итоги не записывает, поэтому проход идёт и во время работы.
-    match cache.sync_cursor(F1) {
-        Ok(None) => {
-            let _ = cache.set_sync_cursor(F1, now, now);
+    if let Some((window, lagging)) = f1_window {
+        let outcome = f1_outcome(state, &window).await;
+        let state = Arc::clone(state);
+        if let Ok(applied) = tokio::task::spawn_blocking(move || {
+            apply_outcome(&state.cache, F1, &window, outcome, lagging, now_ms())
+        })
+        .await
+        {
+            events_changed |= applied.inserted > 0;
+            summary_changed |= applied.summary_changed;
+            backoff.f1_after = if applied.advanced { 0 } else { now + RETRY_MS };
         }
-        Ok(Some(cursor)) => {
-            if let Some(window) = plan_window(Some(cursor), now, F1_INTERVAL_MS) {
-                if now >= backoff.f1_after {
-                    let lagging = now - cursor >= GAP_MS;
-                    let outcome = f1_outcome(state, &window).await;
-                    let applied = apply_outcome(cache, F1, &window, outcome, lagging, now_ms());
-                    events_changed |= applied.inserted > 0;
-                    summary_changed |= applied.summary_changed;
-                    backoff.f1_after = if applied.advanced { 0 } else { now + RETRY_MS };
-                }
-            }
-        }
-        Err(_) => {}
     }
 
     if events_changed {

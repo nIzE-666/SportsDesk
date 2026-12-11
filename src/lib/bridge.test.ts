@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { __resetBridgeCacheForTest, api, rpc } from './bridge';
+import { __resetBridgeCacheForTest, api, RESPONSE_CACHE_MAX_ENTRIES, rpc } from './bridge';
 import { __resetForTest } from './resourceHealth';
 import * as searchIndex from './searchIndex';
 
@@ -86,7 +86,7 @@ describe('bridge response memo and search-index deduplication', () => {
     expect(fetchMock).toHaveBeenCalledTimes(12);
   });
 
-  it('bounds the response cache to 64 entries using LRU eviction', async () => {
+  it('bounds the response cache to 192 entries using LRU eviction', async () => {
     const fetchMock = vi.fn().mockImplementation(() =>
       Promise.resolve(
         jsonResponse({
@@ -99,24 +99,53 @@ describe('bridge response memo and search-index deduplication', () => {
     );
     vi.stubGlobal('fetch', fetchMock);
 
-    for (let i = 0; i < 64; i += 1) {
+    expect(RESPONSE_CACHE_MAX_ENTRIES).toBe(192);
+    for (let i = 0; i < RESPONSE_CACHE_MAX_ENTRIES; i += 1) {
       await api('jolpica', `resource-${i}.json`);
     }
-    expect(fetchMock).toHaveBeenCalledTimes(64);
+    expect(fetchMock).toHaveBeenCalledTimes(RESPONSE_CACHE_MAX_ENTRIES);
 
     // Touch resource-0 so resource-1 becomes the oldest.
     await api('jolpica', 'resource-0.json');
-    expect(fetchMock).toHaveBeenCalledTimes(64);
+    expect(fetchMock).toHaveBeenCalledTimes(RESPONSE_CACHE_MAX_ENTRIES);
 
-    // Adding entry 65 evicts resource-1, not resource-0.
-    await api('jolpica', 'resource-64.json');
-    expect(fetchMock).toHaveBeenCalledTimes(65);
+    // Adding one entry past capacity evicts resource-1, not resource-0.
+    await api('jolpica', `resource-${RESPONSE_CACHE_MAX_ENTRIES}.json`);
+    expect(fetchMock).toHaveBeenCalledTimes(RESPONSE_CACHE_MAX_ENTRIES + 1);
 
     await api('jolpica', 'resource-0.json');
-    expect(fetchMock).toHaveBeenCalledTimes(65);
+    expect(fetchMock).toHaveBeenCalledTimes(RESPONSE_CACHE_MAX_ENTRIES + 1);
 
     await api('jolpica', 'resource-1.json');
-    expect(fetchMock).toHaveBeenCalledTimes(66);
+    expect(fetchMock).toHaveBeenCalledTimes(RESPONSE_CACHE_MAX_ENTRIES + 2);
+  });
+
+  it('uses an extended TTL for immutable/historical queries while keeping force: true bypass', async () => {
+    const fetchMock = vi.fn().mockImplementation(() =>
+      Promise.resolve(
+        jsonResponse({
+          payload: { ok: true },
+          source: 'openf1',
+          fetchedAt: '2026-11-16T12:00:00Z',
+          stale: false,
+        }),
+      ),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    await api('openf1', 'laps?session_key=9158');
+    await api('jolpica', '2024/driverStandings.json');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    // Past the 5s default TTL, immutable/historical entries remain cached.
+    await vi.advanceTimersByTimeAsync(30_000);
+    await api('openf1', 'laps?session_key=9158');
+    await api('jolpica', '2024/driverStandings.json');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    // force: true still bypasses immediately.
+    await api('openf1', 'laps?session_key=9158', { force: true });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
   it('deduplicates indexSportsPayload for identical (source, path, fetchedAt) and re-indexes on change', async () => {
