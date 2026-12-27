@@ -1,0 +1,242 @@
+/// Live celebration overlay for Football Goals and Formula 1 Race/Sprint Finishes.
+/// Renders bounded animated confetti / champagne particle bursts (`<= 48` strokes, `<= 72` tris;
+/// cleanly suppressed when `reduced_motion == true`) paired with a Liquid Glass banner or
+/// 3-step team-colored F1 podium card.
+namespace sportsdesk.app
+
+/// Active celebration banner displayed over the workspace when a live goal or F1 podium lands.
+@derive(Eq)
+pub struct CelebrationBanner {
+    pub kind: str
+    pub title: str
+    pub subtitle: str
+    pub started_ns: u64
+    pub accent: ui.Color
+    pub podium: Vec<sportsdesk.domain.F1PodiumEntry> = []
+}
+
+@overflow(wrap)
+priv fn particle_hash(seed: u64) -> u64 {
+    let x = seed ^ 0x9E37_79B9_7F4A_7C15u64
+    let a = x * 0xBF58_476D_1CE4_E5B9u64
+    let b = (a ^ (a >> 27u64)) * 0x94D0_49BB_1331_11EBu64
+    b ^ (b >> 31u64)
+}
+
+priv fn hash_unit(seed: u64) -> f32 {
+    let h = particle_hash(seed) & 0xFFFFu64
+    h.to_f32() / 65535.0
+}
+
+priv fn paint_celebration_particles(
+    mut c: ui.canvas.Ctx,
+    p: Palette,
+    banner_kind: str,
+    banner_accent: ui.Color,
+    elapsed_s: f32,
+) {
+    let w = c.bounds.w
+    let h = c.bounds.h
+    let is_f1 = banner_kind == "f1_finish"
+    let t = std.f32.clamp(elapsed_s, 0.0, 12.0)
+
+    if is_f1 {
+        // 44 champagne droplets arcing from lower-left and lower-right corners (44 strokes << 256).
+        let gold = color_hex(0xf5c84cu32, 0.92)
+        let silver = color_hex(0xdde4eeu32, 0.88)
+        for i in 0u64..44u64 {
+            let from_left = i % 2u64 == 0u64
+            let ox: f32 = if from_left { w * 0.14 } else { w * 0.86 }
+            let oy: f32 = h * 0.92
+            let spread = hash_unit(i * 17u64 + 3u64)
+            let speed = 130.0 + hash_unit(i * 31u64 + 7u64) * 140.0
+            let angle: f32 = if from_left {
+                -0.35 - spread * 0.95
+            } else {
+                -std.f32.PI + 0.35 + spread * 0.95
+            }
+            let vx = std.f32.cos(angle) * speed
+            let vy = std.f32.sin(angle) * speed
+            let cycle = t - std.f32.floor(t / 2.4) * 2.4
+            let px = ox + vx * cycle
+            let py = oy + vy * cycle + 115.0 * cycle * cycle
+            if px >= 0.0 && px <= w && py >= 0.0 && py <= h {
+                let fade = ui.clamp01(1.0 - cycle / 2.4)
+                let col = match i % 3u64 {
+                    0u64 => ui.Color.scale_alpha(gold, fade)
+                    1u64 => ui.Color.scale_alpha(banner_accent, fade)
+                    _ => ui.Color.scale_alpha(silver, fade)
+                }
+                let drop_st = ui.canvas.StrokeStyle { width: 3.4, ink: col, caps: ui.CAP_ROUND }
+                c.line(
+                    ui.canvas.Pt.new(px, py),
+                    ui.canvas.Pt.new(px - vx * 0.028, py - (vy + 230.0 * cycle) * 0.028),
+                    drop_st,
+                )
+            }
+        }
+    } else {
+        // 32 goal confetti ribbons -> 64 triangles (<< 128 CTX_TRIS) and 0 dropped!
+        for i in 0u64..32u64 {
+            let sx = hash_unit(i * 19u64 + 5u64) * w
+            let speed_y = 32.0 + hash_unit(i * 23u64 + 11u64) * 44.0
+            let phase = hash_unit(i * 29u64 + 13u64) * std.f32.TAU
+            let raw_y = hash_unit(i * 37u64 + 1u64) * h + t * speed_y
+            let py = raw_y - std.f32.floor(raw_y / h) * h
+            let px = sx + std.f32.sin(t * 2.4 + phase) * 18.0
+            let rot = t * 3.1 + phase
+            let dx = std.f32.cos(rot) * 4.5
+            let dy = std.f32.sin(rot) * 4.5
+            let nx = -dy * 0.55
+            let ny = dx * 0.55
+            let col = match i % 4u64 {
+                0u64 => banner_accent
+                1u64 => p.warning
+                2u64 => p.win
+                _ => p.chart1
+            }
+            let a = ui.canvas.Pt.new(px - dx - nx, py - dy - ny)
+            let b = ui.canvas.Pt.new(px + dx - nx, py + dy - ny)
+            let d = ui.canvas.Pt.new(px + dx + nx, py + dy + ny)
+            let e = ui.canvas.Pt.new(px - dx + nx, py - dy + ny)
+            c.tri_solid(a, b, d, col, 0u32)
+            c.tri_solid(a, d, e, col, 0u32)
+        }
+    }
+}
+
+priv fn find_podium_pos(podium: [sportsdesk.domain.F1PodiumEntry], pos: u64) -> Option<sportsdesk.domain.F1PodiumEntry> {
+    for entry in podium {
+        if entry.position == pos {
+            return .Some(entry.clone())
+        }
+    }
+    .None
+}
+
+priv fn draw_podium_step<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    entry: sportsdesk.domain.F1PodiumEntry,
+    step_h: f32,
+    p: Palette,
+) {
+    let team_col = color_hex(sportsdesk.domain.f1_team_color_hex(entry.constructor_id), 1.0)
+    let pos_col = match entry.position {
+        1u64 => color_hex(0xf5c84cu32, 1.0)
+        2u64 => color_hex(0xc9d2deu32, 1.0)
+        _ => color_hex(0xd49463u32, 1.0)
+    }
+    let card_st = v.style(ui.Style {
+        bg: .Some(ui.Color.over_srgb(p.surface2, team_col, 0.22))
+        border: .Some(team_col)
+        border_w: 1.5
+        radius: 10.0
+        squircle: true
+        pad: ui.Insets.xy(10.0, 8.0)
+    })
+    let pos_st = v.style(ui.Style {
+        color: .Some(pos_col)
+        font: ui.Font.sized(15.0, ui.FACE_TABULAR_MONO)
+    })
+    let drv_st = st_subhead(mut v, p)
+    let team_st = st_muted(mut v, p)
+    let bar_st = v.style(ui.Style { bg: .Some(team_col), radius: 3.0 })
+
+    v.col(key, ui.Box { w: ui.Sizing.fixed(152.0), min_h: step_h, style: card_st, gap: 4.0, justify: .End }) { mut v =>
+        v.rect("stripe", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.fixed(3.0), style: bar_st })
+        v.text("pos", "P${entry.position}", pos_st)
+        v.text("drv", entry.driver, drv_st)
+        if !entry.team.is_empty() {
+            v.text("team", entry.team, team_st)
+        }
+    }
+}
+
+/// Renders the live celebration overlay (animated particles unless `reduced_motion == true`,
+/// plus sleek Liquid Glass goal banner or 3-step team-colored F1 podium card and dismiss button).
+pub fn draw_celebration_overlay<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    p: Palette,
+    banner: CelebrationBanner,
+    now_ns: u64,
+    reduced_motion: bool,
+    move on_dismiss: Msg,
+) {
+    let is_f1 = banner.kind == "f1_finish"
+
+    let overlay_wrap_st = v.style(ui.Style {
+        overlay: true
+        blocks_input: false
+        pad: ui.Insets.xy(24.0, 18.0)
+    })
+    let glass_card_st = v.style(ui.Style {
+        bg: .Some(p.glass_surface)
+        gradient: .Some(ui.Gradient {
+            from: ui.Color.over_srgb(p.glass_surface, banner.accent, 0.14)
+            to: p.glass_surface
+            vertical: true
+            rim_alpha: 0.16
+        })
+        border: .Some(ui.Color.with_alpha(banner.accent, 0.55))
+        border_w: 1.5
+        radius: 16.0
+        squircle: true
+        pad: ui.Insets.all(18.0)
+        shadow_blur: 28.0
+        shadow_dy: 10.0
+        shadow_alpha: 0.36
+        overlay: true
+        blocks_input: true
+    })
+    let bar_st = v.style(ui.Style { bg: .Some(banner.accent), radius: 999.0 })
+    let title_st = st_heading(mut v, p)
+    let sub_st = st_muted(mut v, p)
+    let dismiss_st = st_btn_ghost(mut v, p)
+
+    v.col("celebration_overlay", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.hug(), align: .Center, style: overlay_wrap_st }) { mut v =>
+        v.stack("cel_stack", ui.Box { w: ui.Sizing.fixed(540.0), h: ui.Sizing.hug(), align: .Center }) { mut v =>
+            if !reduced_motion {
+                v.canvas("cel_particles", ui.Size { w: 540.0, h: 170.0 }) { mut c, frame_t =>
+                    let eff_ns = if now_ns > 0u64 { now_ns } else { frame_t.ns }
+                    let elapsed_ns = if eff_ns >= banner.started_ns { eff_ns - banner.started_ns } else { 0u64 }
+                    let elapsed_s = (elapsed_ns.to_f64() / 1_000_000_000.0).to_f32()
+                    paint_celebration_particles(mut c, p, banner.kind, banner.accent, elapsed_s)
+                }
+            }
+
+            v.col("cel_card", ui.Box { w: ui.Sizing.fixed(508.0), style: glass_card_st, gap: 12.0 }) { mut v =>
+                v.rect("accent_bar", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.fixed(3.0), style: bar_st })
+
+                v.row("cel_hdr", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
+                    let kind_lbl = if is_f1 { "ФИНИШ ГРАН-ПРИ" } else { "ГОЛ!" }
+                    let kind_tone: BadgeTone = if is_f1 { .Warn } else { .Live }
+                    pill_badge(mut v, "kind_badge", kind_lbl, p, kind_tone)
+                    v.button_box("dismiss", "Закрыть", ui.Sizing.hug(), ui.Sizing.hug(), dismiss_st, on_dismiss.clone())
+                }
+
+                v.col("cel_text", ui.Box { gap: 4.0 }) { mut v =>
+                    v.text("cel_title", banner.title, title_st)
+                    if !banner.subtitle.is_empty() {
+                        v.text("cel_sub", banner.subtitle, sub_st)
+                    }
+                }
+
+                // Visual 3-step F1 podium: P2 (left) | P1 (center tallest) | P3 (right)
+                if !banner.podium.is_empty() {
+                    v.row("podium_steps", ui.Box { gap: 10.0, align: .End, justify: .Center }) { mut v =>
+                        if find_podium_pos(banner.podium, 2u64) is .Some(p2) {
+                            draw_podium_step(mut v, "p2", p2, 86.0, p)
+                        }
+                        if find_podium_pos(banner.podium, 1u64) is .Some(p1) {
+                            draw_podium_step(mut v, "p1", p1, 104.0, p)
+                        }
+                        if find_podium_pos(banner.podium, 3u64) is .Some(p3) {
+                            draw_podium_step(mut v, "p3", p3, 74.0, p)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

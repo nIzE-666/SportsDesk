@@ -1,5 +1,173 @@
 namespace sportsdesk.core
 
+/// SportsDesk Core version string (matches `sportsdesk.domain.VERSION`).
 pub fn core_version() -> str {
     sportsdesk.domain.VERSION
+}
+
+/// Current wall-clock UTC timestamp in milliseconds since Unix epoch.
+pub fn wall_now_ms() -> i64 needs { std.sys.Clock } {
+    std.sys.Clock.wall().ns / 1_000_000
+}
+
+/// Removes a stale 0-byte SQLite `-shm` sidecar before opening a database writable on Windows.
+/// Windows `bsqlite` refuses a 0-byte `-shm` file on write or checkpoint.
+pub fn remove_stale_shm(db_path: str) needs { std.sys.Fs } {
+    let shm_path = "${db_path}-shm"
+    if (try std.sys.Fs.stat(shm_path)).ok() is .Some(st) {
+        if st.len == 0 {
+            let removed = (try std.sys.Fs.remove(shm_path)).is_ok()
+            let _ = removed
+        }
+    }
+}
+
+/// Ensures the parent directory of `path` exists (best-effort if `path` has a parent).
+priv fn ensure_parent_dir(path: str) needs { std.sys.Fs } {
+    if (try std.path.parent(path)).ok() is .Some(dir) {
+        if !dir.is_empty() {
+            let created = (try std.sys.Fs.make_dir_all(dir)).is_ok()
+            let _ = created
+        }
+    }
+}
+
+/// Extracts a cell from a `bsqlite.RowSet` as a `str`, defaulting to `""`.
+priv fn cell_str(rows: bsqlite.RowSet, row: u64, col: u64) -> str {
+    if rows.cell(row, col) is .Some(v) {
+        v.as_str() ?? ""
+    } else {
+        ""
+    }
+}
+
+/// Extracts a cell from a `bsqlite.RowSet` as an `Option<i64>`.
+priv fn cell_i64(rows: bsqlite.RowSet, row: u64, col: u64) -> Option<i64> {
+    if rows.cell(row, col) is .Some(v) {
+        v.as_i64()
+    } else {
+        .None
+    }
+}
+
+/// Extracts a cell from a `bsqlite.RowSet` as an `i64` with fallback.
+priv fn cell_i64_or(rows: bsqlite.RowSet, row: u64, col: u64, fallback: i64) -> i64 {
+    cell_i64(rows, row, col) ?? fallback
+}
+
+/// Extracts a cell from a `bsqlite.RowSet` as a non-negative `u64` with fallback.
+priv fn cell_u64_or(rows: bsqlite.RowSet, row: u64, col: u64, fallback: u64) -> u64 {
+    if cell_i64(rows, row, col) is .Some(v) {
+        if v < 0 { 0 } else { v.to_u64() }
+    } else {
+        fallback
+    }
+}
+
+/// Returns the byte size of `path` on disk, or `0` if absent/unreadable.
+priv fn file_size_or_zero(path: str) -> u64 needs { std.sys.Fs } {
+    if (try std.sys.Fs.stat(path)).ok() is .Some(st) {
+        st.len
+    } else {
+        0
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Safe std.json.Cursor helpers shared across pkg/core
+// ---------------------------------------------------------------------------
+
+priv fn cj_field(c: std.json.Cursor, key: str) -> Option<std.json.Cursor> from { c } {
+    (try c.opt_field(key)).ok() ?? .None
+}
+
+priv fn cj_is_object(c: std.json.Cursor) -> bool {
+    (try c.kind()).ok() is .Some(.Object)
+}
+
+priv fn cj_is_array(c: std.json.Cursor) -> bool {
+    (try c.kind()).ok() is .Some(.Array)
+}
+
+priv fn cj_next_elem(mut c: std.json.Cursor) -> Option<std.json.Cursor> from { c } {
+    (try c.next_elem()).ok() ?? .None
+}
+
+priv fn cj_next_field(mut c: std.json.Cursor) -> Option<std.json.Field> from { c } {
+    (try c.next_field()).ok() ?? .None
+}
+
+priv fn cj_str(c: std.json.Cursor) -> Option<str> {
+    let .Some(k) = (try c.kind()).ok() else { return .None }
+    match k {
+        .Str => (try c.as_str()).ok()
+        .Number => {
+            if (try c.raw()).ok() is .Some(raw) {
+                .Some(std.text.from_utf8_lossy(raw))
+            } else {
+                .None
+            }
+        }
+        _ => .None
+    }
+}
+
+priv fn cj_str_field(c: std.json.Cursor, key: str) -> str {
+    if cj_field(c, key) is .Some(v) {
+        cj_str(v) ?? ""
+    } else {
+        ""
+    }
+}
+
+priv fn cj_i64(c: std.json.Cursor) -> Option<i64> {
+    let .Some(k) = (try c.kind()).ok() else { return .None }
+    match k {
+        .Number => (try c.as_i64()).ok()
+        .Str => {
+            let .Some(s) = (try c.as_str()).ok() else { return .None }
+            (try std.num.parse_i64(s.trim())).ok()
+        }
+        _ => .None
+    }
+}
+
+priv fn cj_i64_field(c: std.json.Cursor, key: str) -> Option<i64> {
+    if cj_field(c, key) is .Some(v) {
+        cj_i64(v)
+    } else {
+        .None
+    }
+}
+
+priv fn cj_u64(c: std.json.Cursor) -> Option<u64> {
+    let .Some(k) = (try c.kind()).ok() else { return .None }
+    match k {
+        .Number => (try c.as_u64()).ok()
+        .Str => {
+            let .Some(s) = (try c.as_str()).ok() else { return .None }
+            (try std.num.parse_u64(s.trim())).ok()
+        }
+        _ => .None
+    }
+}
+
+priv fn cj_u64_field(c: std.json.Cursor, key: str) -> Option<u64> {
+    if cj_field(c, key) is .Some(v) {
+        cj_u64(v)
+    } else {
+        .None
+    }
+}
+
+priv fn cj_bool_field(c: std.json.Cursor, key: str) -> Option<bool> {
+    let .Some(v) = cj_field(c, key) else { return .None }
+    let .Some(k) = (try v.kind()).ok() else { return .None }
+    match k {
+        .Bool => (try v.as_bool()).ok()
+        .Number => {
+            if (try v.as_i64()).ok() is .Some(n) { .Some(n != 0) } else { .None }
+        }
+        _ => .None
+    }
 }

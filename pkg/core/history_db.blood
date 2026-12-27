@@ -1,0 +1,1047 @@
+namespace sportsdesk.core
+
+/// SportsDesk 2.3.0 `history.sqlite3` schema version (`PRAGMA user_version = 2`).
+pub const HISTORY_SCHEMA_VERSION: i64 = 2
+
+/// Maximum matches accepted in a single `upsert_season` call.
+pub const MAX_SEASON_UPSERT_MATCHES: u64 = 2_000
+
+/// Maximum durable offline season packages stored in `offline_seasons`.
+pub const MAX_OFFLINE_PACKAGES: u64 = 60
+
+/// Maximum matches inside one `OfflineSeason` package.
+pub const MAX_OFFLINE_MATCHES: u64 = 2_000
+
+/// Maximum serialized UTF-8 byte size of one `OfflineSeason` package (2 MB).
+pub const MAX_OFFLINE_BYTES: u64 = 2_000_000
+
+/// Maximum `history_matches` rows accepted when importing a vetted backup snapshot.
+pub const MAX_SNAPSHOT_MATCHES: u64 = 500_000
+
+/// Errors returned by `HistoryDb` operations.
+@derive(Eq, Show)
+pub enum HistoryDbError {
+    Sqlite(bsqlite.Error)
+    SchemaTooNew
+    InvalidData(str)
+    LimitExceeded(str)
+    PinnedProtected
+    UnsafeSnapshot(str)
+    NotFound
+}
+
+/// Summary row for a league season stored in `history_matches`.
+@derive(std.Json, Eq, Show)
+pub struct HistorySeasonInfo {
+    pub league_id: str
+    pub league_name: str
+    pub season: str
+    pub match_count: u64
+    pub last_stored_at: i64
+}
+
+/// Single match stored inside a durable SportsDesk 2.3.0 `OfflineSeason` package.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+pub struct OfflineMatch {
+    pub id: str
+    pub home_id: str
+    pub home_name: str
+    pub away_id: str
+    pub away_name: str
+    pub home_score: Option<i64> = .None
+    pub away_score: Option<i64> = .None
+    pub status: str
+    pub date: str = ""
+    pub time_utc: Option<str> = .None
+    pub round: str = ""
+}
+
+/// Durable offline season fixture package (`offline_seasons` JSON payload, SportsDesk 2.3.0 compatible).
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+pub struct OfflineSeason {
+    pub version: u64 = 1
+    pub league_id: str
+    pub league_name: str
+    pub season: str
+    pub fetched_at: str
+    pub pinned: bool = false
+    pub duplicates: u64 = 0
+    pub matches: Vec<OfflineMatch> = []
+}
+
+/// Completeness metrics for an `OfflineSeason` package.
+@derive(std.Json, Eq, Show)
+pub struct OfflineCoverage {
+    pub state: str
+    pub expected: Option<u64> = .None
+    pub finished: u64 = 0
+    pub missing_scores: u64 = 0
+    pub missing_dates: u64 = 0
+    pub missing_times: u64 = 0
+}
+
+/// Metadata summary returned by `HistoryDb.offline_list` and `HistoryDb.offline_put`.
+@derive(std.Json, Eq, Show)
+pub struct OfflineSeasonSummary {
+    pub version: u64
+    pub league_id: str
+    pub league_name: str
+    pub season: str
+    pub fetched_at: str
+    pub pinned: bool
+    pub duplicates: u64
+    pub matches: u64
+    pub bytes: u64
+    pub coverage: OfflineCoverage
+}
+
+/// Single-owner SQLite history database (`history.sqlite3`, schema v2).
+pub linear struct HistoryDb {
+    priv db: bsqlite.Database
+    priv gen: u64
+}
+
+priv struct SnapshotMatchRow {
+    id: str
+    league_id: str
+    league_name: str
+    season: str
+    home_id: str
+    home_name: str
+    away_id: str
+    away_name: str
+    home_score: i64
+    away_score: i64
+    status: str
+    date: str
+    round: str
+    stored_at: i64
+}
+
+priv fn read_user_version(mut db: bsqlite.Database) -> i64 needs { std.sys.Fs } fails { HistoryDbError } {
+    let rows = try {
+        db.query("PRAGMA user_version")?
+    } catch {
+        e => fail .Sqlite(e)
+    }
+    if rows.is_empty() { 0 } else { cell_i64_or(rows, 0, 0, 0) }
+}
+
+priv fn init_history_schema(mut db: bsqlite.Database, enable_wal: bool) needs { std.sys.Fs, std.sys.Clock } fails { HistoryDbError } {
+    db.set_clock_wall_ns(std.sys.Clock.wall().ns)
+    let schema = read_user_version(mut db)?
+    if schema > HISTORY_SCHEMA_VERSION {
+        fail .SchemaTooNew
+    }
+    let pragma_sql = if enable_wal {
+        "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;"
+    } else {
+        "PRAGMA foreign_keys=ON;"
+    }
+    let _ = try {
+        db.exec(pragma_sql)?
+    } catch {
+        e => fail .Sqlite(e)
+    }
+
+    let _ = try {
+        db.transaction_immediate { mut tx =>
+            let _ = tx.exec(
+                """
+                CREATE TABLE IF NOT EXISTS history_matches (
+                    id TEXT NOT NULL,
+                    league_id TEXT NOT NULL,
+                    league_name TEXT NOT NULL,
+                    season TEXT NOT NULL,
+                    home_id TEXT NOT NULL,
+                    home_name TEXT NOT NULL,
+                    away_id TEXT NOT NULL,
+                    away_name TEXT NOT NULL,
+                    home_score INTEGER NOT NULL,
+                    away_score INTEGER NOT NULL,
+                    status TEXT NOT NULL,
+                    date TEXT NOT NULL,
+                    round TEXT NOT NULL,
+                    stored_at INTEGER NOT NULL,
+                    PRIMARY KEY (league_id, season, id)
+                );
+                """,
+            )?
+            if schema < HISTORY_SCHEMA_VERSION {
+                let _ = tx.exec("DROP INDEX IF EXISTS idx_history_home; DROP INDEX IF EXISTS idx_history_away;")?
+            }
+            let _ = tx.exec(
+                """
+                CREATE INDEX IF NOT EXISTS idx_history_date ON history_matches (date);
+                CREATE INDEX IF NOT EXISTS idx_history_home_date ON history_matches (home_id, date DESC, id DESC);
+                CREATE INDEX IF NOT EXISTS idx_history_away_date ON history_matches (away_id, date DESC, id DESC);
+                CREATE INDEX IF NOT EXISTS idx_history_h2h ON history_matches (home_id, away_id, date DESC);
+                CREATE TABLE IF NOT EXISTS offline_seasons (
+                    league_id TEXT NOT NULL,
+                    season TEXT NOT NULL,
+                    payload TEXT NOT NULL,
+                    PRIMARY KEY (league_id, season)
+                );
+                """,
+            )?
+        }?
+    } catch {
+        e => fail .Sqlite(e)
+    }
+
+    if schema < HISTORY_SCHEMA_VERSION {
+        let _ = try {
+            db.exec("PRAGMA user_version = 2;")?
+        } catch {
+            e => fail .Sqlite(e)
+        }
+    }
+}
+
+/// Opens (or creates/migrates) `history.sqlite3` at `path`, removing any stale 0-byte `-shm` first.
+pub fn HistoryDb.open(path: str) -> HistoryDb needs { std.sys.Fs, std.sys.Clock } fails { HistoryDbError } {
+    ensure_parent_dir(path)
+    remove_stale_shm(path)
+    let db = try {
+        bsqlite.Database.open_rw(path)?
+    } catch {
+        e => fail .Sqlite(e)
+    }
+    errdefer bsqlite.Database.close(move db)
+    init_history_schema(mut db, true)?
+    HistoryDb { db, gen: 0 }
+}
+
+/// Opens an in-memory `HistoryDb` for deterministic offline tests.
+pub fn HistoryDb.open_memory() -> HistoryDb needs { std.sys.Fs, std.sys.Clock } fails { HistoryDbError } {
+    let db = try {
+        bsqlite.Database.open_memory_rw()?
+    } catch {
+        e => fail .Sqlite(e)
+    }
+    errdefer bsqlite.Database.close(move db)
+    init_history_schema(mut db, false)?
+    HistoryDb { db, gen: 0 }
+}
+
+/// Closes `HistoryDb`, checkpointing committed WAL frames into the main file.
+pub fn HistoryDb.close(move h: HistoryDb) needs { std.sys.Fs } {
+    let HistoryDb { db, gen: _ } = move h
+    let flushed = (try db.exec("PRAGMA wal_checkpoint(TRUNCATE);")).is_ok()
+    let _ = flushed
+    bsqlite.Database.close(move db)
+}
+
+/// Returns the monotonically increasing write generation counter.
+pub fn HistoryDb.generation(h: HistoryDb) -> u64 {
+    h.gen
+}
+
+priv fn score_to_db(s: Option<u64>) -> i64 {
+    if s is .Some(v) { v.to_i64() } else { -1 }
+}
+
+priv fn score_from_db(v: i64) -> Option<u64> {
+    if v < 0 { .None } else { .Some(v.to_u64()) }
+}
+
+priv fn match_from_history_row(rows: bsqlite.RowSet, r: u64) -> sportsdesk.domain.Match {
+    let id = cell_str(rows, r, 0)
+    let league_id = cell_str(rows, r, 1)
+    let league_name = cell_str(rows, r, 2)
+    let season = cell_str(rows, r, 3)
+    let home_id = cell_str(rows, r, 4)
+    let home_name = cell_str(rows, r, 5)
+    let away_id = cell_str(rows, r, 6)
+    let away_name = cell_str(rows, r, 7)
+    let hs = score_from_db(cell_i64_or(rows, r, 8, -1))
+    let as_ = score_from_db(cell_i64_or(rows, r, 9, -1))
+    let status = cell_str(rows, r, 10)
+    let date = cell_str(rows, r, 11)
+    let round = cell_str(rows, r, 12)
+    let phase = sportsdesk.domain.classify_status(status, "")
+    let kickoff_ms = sportsdesk.domain.parse_date_midnight_ms(date) ?? 0
+    sportsdesk.domain.Match {
+        id
+        competition_id: league_id
+        competition_name: league_name
+        season
+        round_name: round
+        date
+        kickoff_ms
+        status
+        phase
+        home: sportsdesk.domain.TeamRef {
+            id: home_id
+            name: home_name
+        }
+        away: sportsdesk.domain.TeamRef {
+            id: away_id
+            name: away_name
+        }
+        score_home: hs
+        score_away: as_
+    }
+}
+
+/// Upserts 1..=2000 matches for one league season in a single transaction. Returns rows stored.
+pub fn HistoryDb.upsert_season(
+    mut h: HistoryDb,
+    league_id: str,
+    league_name: str,
+    season: str,
+    matches: [sportsdesk.domain.Match],
+    now_ms: i64,
+) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { HistoryDbError } {
+    if league_id.trim().is_empty() || season.trim().is_empty() || matches.is_empty() {
+        fail .InvalidData("Пустой набор матчей или параметров сезона.")
+    }
+    if matches.len() > MAX_SEASON_UPSERT_MATCHES {
+        fail .LimitExceeded("Превышен лимит 2000 матчей за один пакет.")
+    }
+    h.db.set_clock_wall_ns(std.sys.Clock.wall().ns)
+    let stored = try {
+        h.db.transaction_immediate { mut db =>
+            let count: u64 = 0
+            for m in matches {
+                if m.id.trim().is_empty() { continue }
+                let params: Vec<bsqlite.OwnedVal> = [
+                    bsqlite.OwnedVal.text(m.id)
+                    bsqlite.OwnedVal.text(league_id)
+                    bsqlite.OwnedVal.text(league_name)
+                    bsqlite.OwnedVal.text(season)
+                    bsqlite.OwnedVal.text(m.home.id)
+                    bsqlite.OwnedVal.text(m.home.name)
+                    bsqlite.OwnedVal.text(m.away.id)
+                    bsqlite.OwnedVal.text(m.away.name)
+                    bsqlite.OwnedVal.Int(score_to_db(m.score_home))
+                    bsqlite.OwnedVal.Int(score_to_db(m.score_away))
+                    bsqlite.OwnedVal.text(m.status)
+                    bsqlite.OwnedVal.text(m.date)
+                    bsqlite.OwnedVal.text(m.round_name)
+                    bsqlite.OwnedVal.Int(now_ms)
+                ]
+                let ch = db.exec_params(
+                    "INSERT INTO history_matches (id, league_id, league_name, season, home_id, home_name, away_id, away_name, home_score, away_score, status, date, round, stored_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14) ON CONFLICT(league_id, season, id) DO UPDATE SET league_name = excluded.league_name, home_id = excluded.home_id, home_name = excluded.home_name, away_id = excluded.away_id, away_name = excluded.away_name, home_score = excluded.home_score, away_score = excluded.away_score, status = excluded.status, date = excluded.date, round = excluded.round, stored_at = excluded.stored_at",
+                    params.view_of(),
+                )?
+                if ch > 0 { count += ch.to_u64() }
+            }
+            count
+        }?
+    } catch {
+        e => fail .Sqlite(e)
+    }
+    h.gen += 1
+    stored
+}
+
+/// Lists all league seasons stored in `history_matches`.
+pub fn HistoryDb.list_seasons(
+    mut h: HistoryDb,
+) -> Vec<HistorySeasonInfo> needs { std.sys.Fs, std.sys.Clock } fails { HistoryDbError } {
+    h.db.set_clock_wall_ns(std.sys.Clock.wall().ns)
+    let rows = try {
+        h.db.query(
+            "SELECT league_id, MAX(league_name), season, COUNT(*), MAX(stored_at) FROM history_matches GROUP BY league_id, season ORDER BY season DESC, league_id ASC",
+        )?
+    } catch {
+        e => fail .Sqlite(e)
+    }
+    let out: Vec<HistorySeasonInfo> = []
+    for r in 0u64..rows.len() {
+        out.push(HistorySeasonInfo {
+            league_id: cell_str(rows, r, 0)
+            league_name: cell_str(rows, r, 1)
+            season: cell_str(rows, r, 2)
+            match_count: cell_u64_or(rows, r, 3, 0)
+            last_stored_at: cell_i64_or(rows, r, 4, 0)
+        })
+    }
+    out
+}
+
+/// Returns all stored matches for `(league_id, season)` ordered chronologically.
+pub fn HistoryDb.season_matches(
+    mut h: HistoryDb,
+    league_id: str,
+    season: str,
+) -> Vec<sportsdesk.domain.Match> needs { std.sys.Fs, std.sys.Clock } fails { HistoryDbError } {
+    h.db.set_clock_wall_ns(std.sys.Clock.wall().ns)
+    let params: Vec<bsqlite.OwnedVal> = [
+        bsqlite.OwnedVal.text(league_id)
+        bsqlite.OwnedVal.text(season)
+    ]
+    let rows = try {
+        h.db.query_params(
+            "SELECT id, league_id, league_name, season, home_id, home_name, away_id, away_name, home_score, away_score, status, date, round FROM history_matches WHERE league_id = ?1 AND season = ?2 ORDER BY date ASC, id ASC",
+            params.view_of(),
+        )?
+    } catch {
+        e => fail .Sqlite(e)
+    }
+    let out: Vec<sportsdesk.domain.Match> = []
+    for r in 0u64..rows.len() {
+        out.push(match_from_history_row(rows, r))
+    }
+    out
+}
+
+/// Returns head-to-head matches between `team_a` and `team_b`, newest first.
+pub fn HistoryDb.head_to_head(
+    mut h: HistoryDb,
+    team_a: str,
+    team_b: str,
+) -> Vec<sportsdesk.domain.Match> needs { std.sys.Fs, std.sys.Clock } fails { HistoryDbError } {
+    h.db.set_clock_wall_ns(std.sys.Clock.wall().ns)
+    let params: Vec<bsqlite.OwnedVal> = [
+        bsqlite.OwnedVal.text(team_a)
+        bsqlite.OwnedVal.text(team_b)
+    ]
+    let rows = try {
+        h.db.query_params(
+            "SELECT id, league_id, league_name, season, home_id, home_name, away_id, away_name, home_score, away_score, status, date, round FROM history_matches WHERE (home_id = ?1 AND away_id = ?2) OR (home_id = ?2 AND away_id = ?1) ORDER BY date DESC, id DESC LIMIT 100",
+            params.view_of(),
+        )?
+    } catch {
+        e => fail .Sqlite(e)
+    }
+    let out: Vec<sportsdesk.domain.Match> = []
+    for r in 0u64..rows.len() {
+        out.push(match_from_history_row(rows, r))
+    }
+    out
+}
+
+/// Returns matches played by `team_id`, optionally restricted to finished matches with scores.
+pub fn HistoryDb.team_matches(
+    mut h: HistoryDb,
+    team_id: str,
+    finished_only: bool,
+) -> Vec<sportsdesk.domain.Match> needs { std.sys.Fs, std.sys.Clock } fails { HistoryDbError } {
+    h.db.set_clock_wall_ns(std.sys.Clock.wall().ns)
+    let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(team_id)]
+    let sql = if finished_only {
+        "SELECT id, league_id, league_name, season, home_id, home_name, away_id, away_name, home_score, away_score, status, date, round FROM history_matches WHERE (home_id = ?1 OR away_id = ?1) AND home_score >= 0 AND away_score >= 0 ORDER BY date DESC, id DESC LIMIT 200"
+    } else {
+        "SELECT id, league_id, league_name, season, home_id, home_name, away_id, away_name, home_score, away_score, status, date, round FROM history_matches WHERE home_id = ?1 OR away_id = ?1 ORDER BY date DESC, id DESC LIMIT 200"
+    }
+    let rows = try {
+        h.db.query_params(sql, params.view_of())?
+    } catch {
+        e => fail .Sqlite(e)
+    }
+    let out: Vec<sportsdesk.domain.Match> = []
+    for r in 0u64..rows.len() {
+        let m = match_from_history_row(rows, r)
+        if !finished_only || (m.phase is .Finished) {
+            out.push(move m)
+        }
+    }
+    out
+}
+
+/// Returns `(history_matches_count, offline_seasons_count)` for diagnostics.
+pub fn HistoryDb.counts(
+    mut h: HistoryDb,
+) -> (u64, u64) needs { std.sys.Fs, std.sys.Clock } fails { HistoryDbError } {
+    h.db.set_clock_wall_ns(std.sys.Clock.wall().ns)
+    let r1 = try {
+        h.db.query("SELECT COUNT(*) FROM history_matches")?
+    } catch {
+        e => fail .Sqlite(e)
+    }
+    let r2 = try {
+        h.db.query("SELECT COUNT(*) FROM offline_seasons")?
+    } catch {
+        e => fail .Sqlite(e)
+    }
+    (cell_u64_or(r1, 0, 0, 0), cell_u64_or(r2, 0, 0, 0))
+}
+
+// ---------------------------------------------------------------------------
+// Durable Offline Season Packages (max 60 packages, max 2000 matches, max 2 MB)
+// ---------------------------------------------------------------------------
+
+priv fn bounded_str(s: str, max_chars: u64, allow_empty: bool) -> bool {
+    std.text.char_count(s) <= max_chars && (allow_empty || !s.trim().is_empty())
+}
+
+priv fn valid_iso_time(s: str) -> bool {
+    s.len() <= 40 && sportsdesk.domain.parse_utc_ms(s).is_some()
+}
+
+/// Validates an `OfflineSeason` package against all SportsDesk 2.3.0 limits.
+pub fn validate_offline_season(pkg: OfflineSeason) -> str fails { HistoryDbError } {
+    if pkg.version != 1 {
+        fail .InvalidData("Неподдерживаемая версия офлайн-пакета.")
+    }
+    if !bounded_str(pkg.league_id, 100, false)
+        || !bounded_str(pkg.league_name, 200, false)
+        || !bounded_str(pkg.season, 30, false)
+        || !valid_iso_time(pkg.fetched_at)
+    {
+        fail .InvalidData("Некорректные метаданные офлайн-пакета.")
+    }
+    if pkg.matches.is_empty() {
+        fail .InvalidData("Офлайн-пакет не содержит матчей.")
+    }
+    if pkg.matches.len() > MAX_OFFLINE_MATCHES {
+        fail .LimitExceeded("Офлайн-пакет превышает лимит 2000 матчей.")
+    }
+
+    let seen_ids: Set<str> = Set.new()
+    for m in pkg.matches {
+        if !bounded_str(m.id, 100, false)
+            || !bounded_str(m.home_id, 100, false)
+            || !bounded_str(m.away_id, 100, false)
+            || m.home_id == m.away_id
+            || !bounded_str(m.home_name, 200, false)
+            || !bounded_str(m.away_name, 200, false)
+            || !bounded_str(m.status, 100, false)
+            || !bounded_str(m.round, 200, true)
+        {
+            fail .InvalidData("Повреждённый матч внутри офлайн-пакета.")
+        }
+        if !seen_ids.insert(m.id.clone()) {
+            fail .InvalidData("Дублирующийся идентификатор матча в офлайн-пакете.")
+        }
+        if m.home_score is .Some(hs) && (hs < 0 || hs > 100) {
+            fail .InvalidData("Некорректный счёт матча.")
+        }
+        if m.away_score is .Some(as_) && (as_ < 0 || as_ > 100) {
+            fail .InvalidData("Некорректный счёт матча.")
+        }
+        if !m.date.is_empty() && !sportsdesk.domain.is_valid_ymd(m.date) {
+            fail .InvalidData("Некорректная дата матча в офлайн-пакете.")
+        }
+        if m.time_utc is .Some(tu) && !valid_iso_time(tu) {
+            fail .InvalidData("Некорректное время матча в офлайн-пакете.")
+        }
+    }
+
+    let encoded = std.json.encode(pkg)
+    if encoded.len() > MAX_OFFLINE_BYTES {
+        fail .LimitExceeded("Офлайн-пакет превышает лимит 2 МБ.")
+    }
+    encoded
+}
+
+priv fn expected_teams_for_season(league_id: str, season: str) -> Option<u64> {
+    if season.len() != 9 || season.byte(4) != '/' { return .None }
+    let y1_view: view str = season[0..4]
+    let y2_view: view str = season[5..9]
+    let .Some(y1) = (try std.num.parse_u64(y1_view.to_owned())).ok() else { return .None }
+    let .Some(y2) = (try std.num.parse_u64(y2_view.to_owned())).ok() else { return .None }
+    if y1 < 2021 || y1 > 2026 || y2 != y1 + 1 { return .None }
+    match league_id {
+        "l_4WFCIZ" | "l_0ErfuF" | "l_0ALvwF" => .Some(20)
+        "l_1Isor4" => .Some(18)
+        "l_3FJFUl" => if y1 >= 2023 { .Some(18) } else { .Some(20) }
+        _ => .None
+    }
+}
+
+/// Builds an `OfflineSeasonSummary` from a validated `OfflineSeason` and its JSON byte length.
+pub fn summarize_offline_season(pkg: OfflineSeason, byte_len: u64) -> OfflineSeasonSummary {
+    let teams_opt = expected_teams_for_season(pkg.league_id, pkg.season)
+    let expected: Option<u64> = if teams_opt is .Some(n) { .Some(n * (n - 1)) } else { .None }
+    let team_ids: Set<str> = Set.new()
+    let pairs: Set<str> = Set.new()
+    let finished: u64 = 0
+    let missing_scores: u64 = 0
+    let missing_dates: u64 = 0
+    let missing_times: u64 = 0
+
+    for m in pkg.matches {
+        let _ = team_ids.insert(m.home_id.clone())
+        let _ = team_ids.insert(m.away_id.clone())
+        let _ = pairs.insert("${m.home_id}|${m.away_id}")
+        let is_fin = sportsdesk.domain.classify_status(m.status, "") is .Finished
+        if is_fin {
+            finished += 1
+            if m.home_score.is_none() || m.away_score.is_none() {
+                missing_scores += 1
+            }
+        }
+        if m.date.is_empty() { missing_dates += 1 }
+        if m.time_utc.is_none() { missing_times += 1 }
+    }
+
+    let state = if expected is .Some(exp) && teams_opt is .Some(tn) {
+        if exp == pkg.matches.len() && tn == team_ids.len() && exp == pairs.len() && missing_dates == 0 {
+            "complete"
+        } else {
+            "partial"
+        }
+    } else {
+        "unverified"
+    }
+
+    OfflineSeasonSummary {
+        version: pkg.version
+        league_id: pkg.league_id.clone()
+        league_name: pkg.league_name.clone()
+        season: pkg.season.clone()
+        fetched_at: pkg.fetched_at.clone()
+        pinned: pkg.pinned
+        duplicates: pkg.duplicates
+        matches: pkg.matches.len()
+        bytes: byte_len
+        coverage: OfflineCoverage {
+            state
+            expected
+            finished
+            missing_scores
+            missing_dates
+            missing_times
+        }
+    }
+}
+
+/// Converts a slice of `sportsdesk.domain.Match` fixtures into an `OfflineSeason` package.
+pub fn offline_season_from_matches(
+    league_id: str,
+    league_name: str,
+    season: str,
+    matches: [sportsdesk.domain.Match],
+    fetched_at_ms: i64,
+    pinned: bool,
+) -> OfflineSeason {
+    let seen: Set<str> = Set.new()
+    let out: Vec<OfflineMatch> = []
+    let dups: u64 = 0
+    for m in matches {
+        if m.id.trim().is_empty() || m.home.id == m.away.id { continue }
+        if !seen.insert(m.id.clone()) {
+            dups += 1
+            continue
+        }
+        let hs: Option<i64> = if m.score_home is .Some(v) { .Some(v.to_i64()) } else { .None }
+        let as_: Option<i64> = if m.score_away is .Some(v) { .Some(v.to_i64()) } else { .None }
+        let tu: Option<str> = if !m.time_utc.is_empty() && valid_iso_time(m.time_utc) {
+            .Some(m.time_utc.clone())
+        } else {
+            .None
+        }
+        let st = if !m.status.trim().is_empty() { m.status.clone() } else { "scheduled" }
+        let dt = if sportsdesk.domain.is_valid_ymd(m.date) { m.date.clone() } else { "" }
+        out.push(OfflineMatch {
+            id: m.id.clone()
+            home_id: m.home.id.clone()
+            home_name: m.home.name.clone()
+            away_id: m.away.id.clone()
+            away_name: m.away.name.clone()
+            home_score: hs
+            away_score: as_
+            status: st
+            date: dt
+            time_utc: tu
+            round: m.round_name.clone()
+        })
+    }
+    OfflineSeason {
+        version: 1
+        league_id: league_id.clone()
+        league_name: league_name.clone()
+        season: season.clone()
+        fetched_at: sportsdesk.domain.format_utc_iso(fetched_at_ms)
+        pinned
+        duplicates: dups
+        matches: out
+    }
+}
+
+priv fn read_offline_packages_from_db(mut db: bsqlite.Database) -> Vec<(OfflineSeason, u64)> needs { std.sys.Fs } fails { HistoryDbError } {
+    let rows = try {
+        db.query("SELECT league_id, season, payload FROM offline_seasons LIMIT 61")?
+    } catch {
+        e => fail .Sqlite(e)
+    }
+    let out: Vec<(OfflineSeason, u64)> = []
+    for r in 0u64..rows.len() {
+        let league_id = cell_str(rows, r, 0)
+        let season = cell_str(rows, r, 1)
+        let raw = cell_str(rows, r, 2)
+        if raw.len() > MAX_OFFLINE_BYTES {
+            fail .LimitExceeded("Слишком большой офлайн-пакет.")
+        }
+        let pkg = try {
+            std.json.decode<OfflineSeason>(raw)?
+        } catch {
+            _ => fail .InvalidData("Неподдерживаемый формат офлайн-пакета.")
+        }
+        let encoded = validate_offline_season(pkg)?
+        if pkg.league_id != league_id || pkg.season != season {
+            fail .InvalidData("Повреждён индекс офлайн-пакета.")
+        }
+        out.push((move pkg, encoded.len()))
+    }
+    if out.len() > MAX_OFFLINE_PACKAGES {
+        fail .LimitExceeded("Превышен лимит 60 офлайн-пакетов.")
+    }
+    out
+}
+
+/// Lists summaries for all stored durable offline seasons, sorted newest season first.
+pub fn HistoryDb.offline_list(
+    mut h: HistoryDb,
+) -> Vec<OfflineSeasonSummary> needs { std.sys.Fs, std.sys.Clock } fails { HistoryDbError } {
+    h.db.set_clock_wall_ns(std.sys.Clock.wall().ns)
+    let pkgs = read_offline_packages_from_db(mut h.db)?
+    let out: Vec<OfflineSeasonSummary> = []
+    for pair in pkgs {
+        out.push(summarize_offline_season(pair.0, pair.1))
+    }
+    out.sort_by { a, b =>
+        let sc = sportsdesk.domain.cmp_str(b.season, a.season)
+        if sc is .Equal {
+            sportsdesk.domain.cmp_str(a.league_name, b.league_name)
+        } else {
+            sc
+        }
+    }
+    out
+}
+
+/// Retrieves a stored durable offline season package by `(league_id, season)`.
+pub fn HistoryDb.offline_get(
+    mut h: HistoryDb,
+    league_id: str,
+    season: str,
+) -> Option<OfflineSeason> needs { std.sys.Fs, std.sys.Clock } fails { HistoryDbError } {
+    h.db.set_clock_wall_ns(std.sys.Clock.wall().ns)
+    let params: Vec<bsqlite.OwnedVal> = [
+        bsqlite.OwnedVal.text(league_id)
+        bsqlite.OwnedVal.text(season)
+    ]
+    let rows = try {
+        h.db.query_params(
+            "SELECT payload FROM offline_seasons WHERE league_id = ?1 AND season = ?2",
+            params.view_of(),
+        )?
+    } catch {
+        e => fail .Sqlite(e)
+    }
+    if rows.is_empty() {
+        return .None
+    }
+    let raw = cell_str(rows, 0, 0)
+    if raw.len() > MAX_OFFLINE_BYTES {
+        fail .LimitExceeded("Слишком большой офлайн-пакет.")
+    }
+    let pkg = try {
+        std.json.decode<OfflineSeason>(raw)?
+    } catch {
+        _ => fail .InvalidData("Неподдерживаемый офлайн-пакет.")
+    }
+    let _ = validate_offline_season(pkg)?
+    if pkg.league_id != league_id || pkg.season != season {
+        fail .InvalidData("Повреждён индекс офлайн-пакета.")
+    }
+    .Some(pkg)
+}
+
+/// Stores or replaces a durable offline season package and updates `history_matches` in one transaction.
+/// Enforces max 60 packages, max 2000 matches, and max 2 MB UTF-8 size.
+pub fn HistoryDb.offline_put(
+    mut h: HistoryDb,
+    pkg: OfflineSeason,
+    now_ms: i64,
+) -> OfflineSeasonSummary needs { std.sys.Fs, std.sys.Clock } fails { HistoryDbError } {
+    let payload = validate_offline_season(pkg)?
+    let summary = summarize_offline_season(pkg, payload.len())
+    h.db.set_clock_wall_ns(std.sys.Clock.wall().ns)
+
+    let count_params: Vec<bsqlite.OwnedVal> = [
+        bsqlite.OwnedVal.text(pkg.league_id)
+        bsqlite.OwnedVal.text(pkg.season)
+    ]
+    let count_rows = try {
+        h.db.query_params(
+            "SELECT COUNT(*) FROM offline_seasons WHERE NOT (league_id = ?1 AND season = ?2)",
+            count_params.view_of(),
+        )?
+    } catch {
+        e => fail .Sqlite(e)
+    }
+    let other_count = cell_u64_or(count_rows, 0, 0, 0)
+    if other_count >= MAX_OFFLINE_PACKAGES {
+        fail .LimitExceeded("Лимит 60 офлайн-сезонов. Открепите и удалите ненужный пакет.")
+    }
+
+    let _ = try {
+        h.db.transaction_immediate { mut db =>
+            let up_params: Vec<bsqlite.OwnedVal> = [
+                bsqlite.OwnedVal.text(pkg.league_id)
+                bsqlite.OwnedVal.text(pkg.season)
+                bsqlite.OwnedVal.text(payload)
+            ]
+            let _ = db.exec_params(
+                "INSERT INTO offline_seasons (league_id, season, payload) VALUES (?1, ?2, ?3) ON CONFLICT(league_id, season) DO UPDATE SET payload = excluded.payload",
+                up_params.view_of(),
+            )?
+            for m in pkg.matches {
+                let hs: i64 = m.home_score ?? -1
+                let as_: i64 = m.away_score ?? -1
+                let m_params: Vec<bsqlite.OwnedVal> = [
+                    bsqlite.OwnedVal.text(m.id)
+                    bsqlite.OwnedVal.text(pkg.league_id)
+                    bsqlite.OwnedVal.text(pkg.league_name)
+                    bsqlite.OwnedVal.text(pkg.season)
+                    bsqlite.OwnedVal.text(m.home_id)
+                    bsqlite.OwnedVal.text(m.home_name)
+                    bsqlite.OwnedVal.text(m.away_id)
+                    bsqlite.OwnedVal.text(m.away_name)
+                    bsqlite.OwnedVal.Int(hs)
+                    bsqlite.OwnedVal.Int(as_)
+                    bsqlite.OwnedVal.text(m.status)
+                    bsqlite.OwnedVal.text(m.date)
+                    bsqlite.OwnedVal.text(m.round)
+                    bsqlite.OwnedVal.Int(now_ms)
+                ]
+                let _ = db.exec_params(
+                    "INSERT INTO history_matches (id, league_id, league_name, season, home_id, home_name, away_id, away_name, home_score, away_score, status, date, round, stored_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14) ON CONFLICT(league_id, season, id) DO UPDATE SET league_name = excluded.league_name, home_id = excluded.home_id, home_name = excluded.home_name, away_id = excluded.away_id, away_name = excluded.away_name, home_score = excluded.home_score, away_score = excluded.away_score, status = excluded.status, date = excluded.date, round = excluded.round, stored_at = excluded.stored_at",
+                    m_params.view_of(),
+                )?
+            }
+        }?
+    } catch {
+        e => fail .Sqlite(e)
+    }
+
+    h.gen += 1
+    summary
+}
+
+/// Pins or unpins an existing offline season package.
+pub fn HistoryDb.offline_pin(
+    mut h: HistoryDb,
+    league_id: str,
+    season: str,
+    pinned: bool,
+) needs { std.sys.Fs, std.sys.Clock } fails { HistoryDbError } {
+    let .Some(existing) = h.offline_get(league_id, season)? else {
+        fail .NotFound
+    }
+    let updated = existing
+    updated.pinned = pinned
+    let encoded = validate_offline_season(updated)?
+    let params: Vec<bsqlite.OwnedVal> = [
+        bsqlite.OwnedVal.text(league_id)
+        bsqlite.OwnedVal.text(season)
+        bsqlite.OwnedVal.text(encoded)
+    ]
+    let _ = try {
+        h.db.exec_params(
+            "UPDATE offline_seasons SET payload = ?3 WHERE league_id = ?1 AND season = ?2",
+            params.view_of(),
+        )?
+    } catch {
+        e => fail .Sqlite(e)
+    }
+    h.gen += 1
+}
+
+/// Removes an offline season package while preserving `history_matches` analytics.
+/// Fails with `HistoryDbError.PinnedProtected` if the package is pinned.
+pub fn HistoryDb.offline_remove(
+    mut h: HistoryDb,
+    league_id: str,
+    season: str,
+) needs { std.sys.Fs, std.sys.Clock } fails { HistoryDbError } {
+    let .Some(existing) = h.offline_get(league_id, season)? else {
+        return
+    }
+    if existing.pinned {
+        fail .PinnedProtected
+    }
+    let params: Vec<bsqlite.OwnedVal> = [
+        bsqlite.OwnedVal.text(league_id)
+        bsqlite.OwnedVal.text(season)
+    ]
+    let _ = try {
+        h.db.exec_params(
+            "DELETE FROM offline_seasons WHERE league_id = ?1 AND season = ?2",
+            params.view_of(),
+        )?
+    } catch {
+        e => fail .Sqlite(e)
+    }
+    h.gen += 1
+}
+
+// ---------------------------------------------------------------------------
+// Snapshot Vetting & Row-Only Safe Import (Zero Triggers / Zero Views)
+// ---------------------------------------------------------------------------
+
+priv fn read_and_vet_snapshot(
+    snapshot_path: str,
+) -> (Vec<SnapshotMatchRow>, Vec<(str, str, str)>) needs { std.sys.Fs, std.sys.Clock } fails { HistoryDbError } {
+    let src = try {
+        bsqlite.Database.open(snapshot_path)?
+    } catch {
+        e => fail .Sqlite(e)
+    }
+    defer bsqlite.Database.close(move src)
+    src.set_clock_wall_ns(std.sys.Clock.wall().ns)
+
+    // 1. Structural integrity check.
+    let integrity = try {
+        src.query("PRAGMA integrity_check")?
+    } catch {
+        e => fail .Sqlite(e)
+    }
+    if integrity.len() != 1 || cell_str(integrity, 0, 0) != "ok" {
+        fail .UnsafeSnapshot("Проверка целостности снимка SQLite не пройдена.")
+    }
+
+    // 2. Schema allowlist: ZERO triggers, ZERO views, ONLY history_matches / offline_seasons tables.
+    let master = try {
+        src.query("SELECT type, name, tbl_name FROM sqlite_master")?
+    } catch {
+        e => fail .Sqlite(e)
+    }
+    let has_history = false
+    let has_offline = false
+    for r in 0u64..master.len() {
+        let kind = cell_str(master, r, 0)
+        let name = cell_str(master, r, 1)
+        let tbl = cell_str(master, r, 2)
+        if kind == "trigger" || kind == "view" {
+            fail .UnsafeSnapshot("Снимок содержит запрещённый триггер или представление.")
+        }
+        if kind == "table" {
+            if name == "history_matches" {
+                has_history = true
+            } else if name == "offline_seasons" {
+                has_offline = true
+            } else if !name.starts_with("sqlite_") {
+                fail .UnsafeSnapshot("Снимок содержит неизвестную таблицу.")
+            }
+        } else if kind == "index" {
+            let allowed_idx = name.starts_with("sqlite_")
+                || tbl == "history_matches"
+                || tbl == "offline_seasons"
+            if !allowed_idx {
+                fail .UnsafeSnapshot("Снимок содержит неизвестный индекс.")
+            }
+        } else {
+            fail .UnsafeSnapshot("Снимок содержит неизвестный объект схемы.")
+        }
+    }
+    if !has_history {
+        fail .UnsafeSnapshot("В снимке отсутствует таблица history_matches.")
+    }
+
+    // 3. Schema version guard (must be <= 2).
+    let schema = read_user_version(mut src)?
+    if schema > HISTORY_SCHEMA_VERSION {
+        fail .SchemaTooNew
+    }
+    if schema >= 2 && !has_offline {
+        fail .UnsafeSnapshot("В снимке версии 2 отсутствует таблица offline_seasons.")
+    }
+
+    // 4. Materialize vetted history_matches rows (<= 500_000).
+    let m_rows = try {
+        src.query(
+            "SELECT id, league_id, league_name, season, home_id, home_name, away_id, away_name, home_score, away_score, status, date, round, stored_at FROM history_matches LIMIT 500001",
+        )?
+    } catch {
+        e => fail .Sqlite(e)
+    }
+    if m_rows.len() > MAX_SNAPSHOT_MATCHES {
+        fail .LimitExceeded("Слишком много матчей в снимке (максимум 500 000).")
+    }
+    let vetted_matches: Vec<SnapshotMatchRow> = []
+    for r in 0u64..m_rows.len() {
+        vetted_matches.push(SnapshotMatchRow {
+            id: cell_str(m_rows, r, 0)
+            league_id: cell_str(m_rows, r, 1)
+            league_name: cell_str(m_rows, r, 2)
+            season: cell_str(m_rows, r, 3)
+            home_id: cell_str(m_rows, r, 4)
+            home_name: cell_str(m_rows, r, 5)
+            away_id: cell_str(m_rows, r, 6)
+            away_name: cell_str(m_rows, r, 7)
+            home_score: cell_i64_or(m_rows, r, 8, -1)
+            away_score: cell_i64_or(m_rows, r, 9, -1)
+            status: cell_str(m_rows, r, 10)
+            date: cell_str(m_rows, r, 11)
+            round: cell_str(m_rows, r, 12)
+            stored_at: cell_i64_or(m_rows, r, 13, 0)
+        })
+    }
+
+    // 5. Materialize and validate offline_seasons packages (<= 60).
+    let vetted_offline: Vec<(str, str, str)> = []
+    if has_offline {
+        let pkgs = read_offline_packages_from_db(mut src)?
+        for pair in pkgs {
+            let pkg = pair.0
+            let encoded = std.json.encode(pkg)
+            vetted_offline.push((pkg.league_id.clone(), pkg.season.clone(), encoded))
+        }
+    }
+
+    (vetted_matches, vetted_offline)
+}
+
+/// Opens `snapshot_path` read-only, vets integrity & schema (zero triggers/views, `user_version <= 2`),
+/// and replaces `h`'s rows inside a single transaction. Returns `(matches_imported, offline_imported)`.
+pub fn HistoryDb.vet_and_import_snapshot(
+    mut h: HistoryDb,
+    snapshot_path: str,
+) -> (u64, u64) needs { std.sys.Fs, std.sys.Clock } fails { HistoryDbError } {
+    let (vetted_matches, vetted_offline) = read_and_vet_snapshot(snapshot_path)?
+    let match_count = vetted_matches.len()
+    let offline_count = vetted_offline.len()
+
+    h.db.set_clock_wall_ns(std.sys.Clock.wall().ns)
+    let _ = try {
+        h.db.transaction_immediate { mut db =>
+            let _ = db.exec("DELETE FROM history_matches; DELETE FROM offline_seasons;")?
+            for r in vetted_matches {
+                let params: Vec<bsqlite.OwnedVal> = [
+                    bsqlite.OwnedVal.text(r.id)
+                    bsqlite.OwnedVal.text(r.league_id)
+                    bsqlite.OwnedVal.text(r.league_name)
+                    bsqlite.OwnedVal.text(r.season)
+                    bsqlite.OwnedVal.text(r.home_id)
+                    bsqlite.OwnedVal.text(r.home_name)
+                    bsqlite.OwnedVal.text(r.away_id)
+                    bsqlite.OwnedVal.text(r.away_name)
+                    bsqlite.OwnedVal.Int(r.home_score)
+                    bsqlite.OwnedVal.Int(r.away_score)
+                    bsqlite.OwnedVal.text(r.status)
+                    bsqlite.OwnedVal.text(r.date)
+                    bsqlite.OwnedVal.text(r.round)
+                    bsqlite.OwnedVal.Int(r.stored_at)
+                ]
+                let _ = db.exec_params(
+                    "INSERT INTO history_matches (id, league_id, league_name, season, home_id, home_name, away_id, away_name, home_score, away_score, status, date, round, stored_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                    params.view_of(),
+                )?
+            }
+            for o in vetted_offline {
+                let params: Vec<bsqlite.OwnedVal> = [
+                    bsqlite.OwnedVal.text(o.0)
+                    bsqlite.OwnedVal.text(o.1)
+                    bsqlite.OwnedVal.text(o.2)
+                ]
+                let _ = db.exec_params(
+                    "INSERT INTO offline_seasons (league_id, season, payload) VALUES (?1, ?2, ?3)",
+                    params.view_of(),
+                )?
+            }
+        }?
+    } catch {
+        e => fail .Sqlite(e)
+    }
+
+    h.gen += 1
+    (match_count, offline_count)
+}

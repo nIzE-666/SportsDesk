@@ -1,0 +1,1080 @@
+namespace sportsdesk.core
+
+/// Result returned by `load_competition_matches`.
+@derive(std.Json, Eq, Show)
+pub struct LoadMatchesResult {
+    pub comp_id: str
+    pub matches: Vec<sportsdesk.domain.Match> = []
+    pub fetched_at_ms: i64 = 0
+    pub stale: bool = false
+    pub upserted_history: u64 = 0
+    pub error: Option<str> = .None
+}
+
+/// Aggregated Formula 1 season data loaded from Jolpica.
+@derive(std.Json, Eq, Show)
+pub struct F1SeasonBundle {
+    pub season: str
+    pub calendar: Vec<sportsdesk.domain.F1RaceWeekend> = []
+    pub drivers: Vec<sportsdesk.domain.F1DriverStanding> = []
+    pub constructors: Vec<sportsdesk.domain.F1ConstructorStanding> = []
+    pub latest_results: Vec<sportsdesk.domain.F1RaceResultRow> = []
+    pub latest_round: u64 = 0
+    pub fetched_at_ms: i64 = 0
+    pub stale: bool = false
+}
+
+/// Aggregated OpenF1 telemetry analysis for one session.
+@derive(std.Json, Eq, Show)
+pub struct F1SessionAnalysis {
+    pub year: str
+    pub session_key: str
+    pub raw_laps: Vec<sportsdesk.domain.F1LapPoint> = []
+    pub clean_laps: Vec<sportsdesk.domain.F1LapPoint> = []
+    pub stints: Vec<sportsdesk.domain.F1Stint> = []
+    pub pits: Vec<sportsdesk.domain.F1PitStop> = []
+    pub fetched_at_ms: i64 = 0
+    pub stale: bool = false
+}
+
+/// Application update metadata returned by `check_app_update`.
+@derive(std.Json, Eq, Show)
+pub struct UpdateInfo {
+    pub current_version: str
+    pub latest_version: str
+    pub notes: str = ""
+    pub download_url: str = ""
+    pub published_at: str = ""
+}
+
+// ---------------------------------------------------------------------------
+// Football & Formula 1 High-Level Loaders
+// ---------------------------------------------------------------------------
+
+/// Computes the current European football season label (e.g. `"2026/2027"`) from UTC ms.
+pub fn current_football_season(now_ms: i64) -> str {
+    let (year, month, _, _, _, _) = sportsdesk.domain.utc_parts_from_ms(now_ms)
+    let start_year = if month >= 7 { year } else { year - 1 }
+    let end_year = start_year + 1
+    "$start_year/$end_year"
+}
+
+/// Loads the current live football feed from LiveScore and/or ESPN according to `live_source`.
+pub fn load_live_feed(
+    mut bridge: ApiBridge,
+    mut cache: CacheDb,
+    live_source: str,
+    now_ms: i64,
+) -> Vec<sportsdesk.domain.Match> needs {
+    sportsdesk.win32.NetClient,
+    sportsdesk.win32.SecretStore,
+    std.sys.Fs,
+    std.sys.Clock,
+} {
+    let mode = sportsdesk.domain.ascii_lower(live_source.trim())
+    let out: Vec<sportsdesk.domain.Match> = []
+
+    if mode != "espn" {
+        let ls_res = try bridge.fetch(mut cache, .LiveScore, "live/soccer/0?MD=1", false, now_ms)
+        if ls_res is .Ok(reply) {
+            let parsed = sportsdesk.domain.parse_livescore_live(reply.payload, 0)
+            if !parsed.is_empty() || mode == "livescore" {
+                return parsed
+            }
+        }
+    }
+
+    // ESPN scoreboard fallback (or explicit "espn" mode).
+    let slugs: Vec<str> = ["eng.1", "esp.1", "ita.1", "ger.1", "fra.1", "uefa.champions"]
+    for slug in slugs {
+        let res = try bridge.fetch(mut cache, .Espn, "$slug/scoreboard", false, now_ms)
+        if res is .Ok(reply) {
+            let ms = sportsdesk.domain.parse_espn_scoreboard(reply.payload)
+            out.append_move(move ms)
+        }
+    }
+    out
+}
+
+/// Loads fixtures for one competition, overlaying live scores via `merge_live_matches`
+/// and upserting finished matches into `HistoryDb`.
+pub fn load_competition_matches(
+    mut bridge: ApiBridge,
+    mut cache: CacheDb,
+    mut history: HistoryDb,
+    comp_id: str,
+    live_source: str,
+    force: bool,
+    now_ms: i64,
+) -> LoadMatchesResult needs {
+    sportsdesk.win32.NetClient,
+    sportsdesk.win32.SecretStore,
+    std.sys.Fs,
+    std.sys.Clock,
+} {
+    let comp_opt = sportsdesk.domain.find_competition(comp_id)
+    let comp_name = if comp_opt is .Some(c) { c.name_ru.clone() } else { comp_id.clone() }
+    let espn_slug = if comp_opt is .Some(c) { c.espn_slug.clone() } else { "" }
+    let season = current_football_season(now_ms)
+    let season_enc = season.replace("/", "%2F")
+
+    let base_matches: Vec<sportsdesk.domain.Match> = []
+    let fetched_at: i64 = now_ms
+    let stale = false
+    let err_msg: Option<str> = .None
+
+    // 1. Primary season fixtures from PitchAPI when key is configured.
+    if sportsdesk.win32.SecretStore.has_secret("pitchapi") {
+        let pitch_path = "leagues/$comp_id/matches?season=$season_enc&status=all"
+        let res = try bridge.fetch(mut cache, .Pitch, pitch_path, force, now_ms)
+        match move res {
+            .Ok(reply) => {
+                base_matches = sportsdesk.domain.parse_pitch_matches(reply.payload)
+                fetched_at = reply.fetched_at_ms
+                stale = reply.stale
+                if reply.failure is .Some(f) {
+                    err_msg = .Some(f.message)
+                }
+            }
+            .Err(f) => {
+                err_msg = .Some(f.message)
+            }
+        }
+    }
+
+    // 2. Fallback to ESPN scoreboard if PitchAPI returned nothing.
+    if base_matches.is_empty() && !espn_slug.is_empty() {
+        let res = try bridge.fetch(mut cache, .Espn, "$espn_slug/scoreboard", force, now_ms)
+        match move res {
+            .Ok(reply) => {
+                base_matches = sportsdesk.domain.parse_espn_scoreboard(reply.payload)
+                fetched_at = reply.fetched_at_ms
+                stale = reply.stale
+            }
+            .Err(f) => {
+                if err_msg.is_none() {
+                    err_msg = .Some(f.message)
+                }
+            }
+        }
+    }
+
+    // 3. Overlay live scores via merge_live_matches.
+    let live_matches = load_live_feed(mut bridge, mut cache, live_source, now_ms)
+    let merged: Vec<sportsdesk.domain.Match> = if !base_matches.is_empty() {
+        sportsdesk.domain.merge_live_matches(base_matches.view_of(), live_matches.view_of())
+    } else {
+        let filtered: Vec<sportsdesk.domain.Match> = []
+        for m in live_matches {
+            if m.competition_id == comp_id {
+                filtered.push(m.clone())
+            }
+        }
+        filtered
+    }
+
+    // 4. Local history fallback if offline and both live/upstream returned empty.
+    let final_matches: Vec<sportsdesk.domain.Match> = if !merged.is_empty() {
+        move merged
+    } else {
+        let hist = (try history.season_matches(comp_id, season)).ok() ?? []
+        if !hist.is_empty() { stale = true }
+        hist
+    }
+
+    // 5. Persist finished matches into HistoryDb.
+    let finished: Vec<sportsdesk.domain.Match> = []
+    for m in final_matches {
+        let ph = if m.phase is .Unknown {
+            sportsdesk.domain.classify_status(m.status, m.status_text)
+        } else {
+            m.phase
+        }
+        if ph is .Finished && m.score_home.is_some() && m.score_away.is_some() {
+            finished.push(m.clone())
+        }
+    }
+    let upserted: u64 = if !finished.is_empty() {
+        (try history.upsert_season(comp_id, comp_name, season, finished.view_of(), now_ms)).ok() ?? 0
+    } else {
+        0
+    }
+
+    LoadMatchesResult {
+        comp_id: comp_id.clone()
+        matches: final_matches
+        fetched_at_ms: fetched_at
+        stale
+        upserted_history: upserted
+        error: err_msg
+    }
+}
+
+/// Loads standings for `comp_id` from SportScore widget API, falling back to `compute_standings`.
+pub fn load_standings(
+    mut bridge: ApiBridge,
+    mut cache: CacheDb,
+    comp_id: str,
+    matches_fallback: [sportsdesk.domain.Match],
+    force: bool,
+    now_ms: i64,
+) -> Vec<sportsdesk.domain.StandingRow> needs {
+    sportsdesk.win32.NetClient,
+    sportsdesk.win32.SecretStore,
+    std.sys.Fs,
+    std.sys.Clock,
+} {
+    if sportsdesk.domain.find_competition(comp_id) is .Some(comp) {
+        if !comp.sportscore_slug.is_empty() {
+            let res = try bridge.fetch(
+                mut cache,
+                .SportScore,
+                "standings/${comp.sportscore_slug}",
+                force,
+                now_ms,
+            )
+            if res is .Ok(reply) {
+                let rows = sportsdesk.domain.parse_sportscore_standings(reply.payload)
+                if !rows.is_empty() {
+                    return rows
+                }
+            }
+        }
+    }
+    sportsdesk.domain.compute_standings(matches_fallback, comp_id, "all")
+}
+
+/// Loads full match detail (`MatchDetailBundle`) from PitchAPI (or LiveScore/ESPN for prefixed IDs).
+pub fn load_match_detail(
+    mut bridge: ApiBridge,
+    mut cache: CacheDb,
+    mut history: HistoryDb,
+    match_id: str,
+    force: bool,
+    now_ms: i64,
+) -> sportsdesk.domain.MatchDetailBundle needs {
+    sportsdesk.win32.NetClient,
+    sportsdesk.win32.SecretStore,
+    std.sys.Fs,
+    std.sys.Clock,
+} fails { ApiFailure } {
+    let _ = history.generation()
+    if match_id.starts_with("livescore:") {
+        let eid_v: view str = match_id[10..]
+        let eid = eid_v.to_owned()
+        let reply = bridge.fetch(mut cache, .LiveScore, "scoreboard/soccer/$eid", force, now_ms)?
+        let parsed = sportsdesk.domain.parse_livescore_live(reply.payload, 0)
+        if !parsed.is_empty() {
+            let f = parsed[0].clone()
+            return sportsdesk.domain.MatchDetailBundle { fixture: f }
+        }
+        fail make_failure(.LiveScore, .ParseError, 200)
+    }
+
+    if match_id.starts_with("espn:") {
+        let eid_v: view str = match_id[5..]
+        let eid = eid_v.to_owned()
+        let reply = bridge.fetch(mut cache, .Espn, "all/summary?event=$eid", force, now_ms)?
+        let parsed = sportsdesk.domain.parse_espn_scoreboard(reply.payload)
+        if !parsed.is_empty() {
+            let f = parsed[0].clone()
+            return sportsdesk.domain.MatchDetailBundle { fixture: f }
+        }
+        fail make_failure(.Espn, .ParseError, 200)
+    }
+
+    let reply = bridge.fetch(mut cache, .Pitch, "matches/$match_id", force, now_ms)?
+    let .Some(bundle) = sportsdesk.domain.parse_pitch_match_detail(reply.payload) else {
+        fail make_failure(.Pitch, .ParseError, 200)
+    }
+    bundle
+}
+
+/// Loads Formula 1 season schedule, driver standings, constructor standings, and latest results from Jolpica.
+pub fn load_f1_season(
+    mut bridge: ApiBridge,
+    mut cache: CacheDb,
+    year: str,
+    force: bool,
+    now_ms: i64,
+) -> F1SeasonBundle needs {
+    sportsdesk.win32.NetClient,
+    sportsdesk.win32.SecretStore,
+    std.sys.Fs,
+    std.sys.Clock,
+} fails { ApiFailure } {
+    let clean_year = if year.trim().is_empty() { "current" } else { year.trim() }
+    let sched_reply = bridge.fetch(mut cache, .Jolpica, "$clean_year.json", force, now_ms)?
+    let calendar = sportsdesk.domain.parse_jolpica_schedule(sched_reply.payload)
+    let stale = sched_reply.stale
+    let fetched_at = sched_reply.fetched_at_ms
+
+    let drivers: Vec<sportsdesk.domain.F1DriverStanding> = []
+    if (try bridge.fetch(mut cache, .Jolpica, "$clean_year/driverStandings.json", force, now_ms)) is .Ok(dr) {
+        drivers = sportsdesk.domain.parse_jolpica_driver_standings(dr.payload)
+        if dr.stale { stale = true }
+    }
+
+    let constructors: Vec<sportsdesk.domain.F1ConstructorStanding> = []
+    if (try bridge.fetch(mut cache, .Jolpica, "$clean_year/constructorStandings.json", force, now_ms)) is .Ok(cr) {
+        constructors = sportsdesk.domain.parse_jolpica_constructor_standings(cr.payload)
+        if cr.stale { stale = true }
+    }
+
+    let latest_results: Vec<sportsdesk.domain.F1RaceResultRow> = []
+    let latest_round: u64 = 0
+    if (try bridge.fetch(mut cache, .Jolpica, "$clean_year/last/results.json", force, now_ms)) is .Ok(rr) {
+        latest_results = sportsdesk.domain.parse_jolpica_race_results(rr.payload)
+        let root = std.json.Cursor.new(rr.payload)
+        if cj_field(root, "MRData") is .Some(mr)
+            && cj_field(mr, "RaceTable") is .Some(rt)
+            && cj_field(rt, "Races") is .Some(rc)
+            && cj_is_array(rc)
+        {
+            let arr = rc
+            if cj_next_elem(mut arr) is .Some(first) {
+                latest_round = cj_u64_field(first, "round") ?? 0
+            }
+        }
+        if rr.stale { stale = true }
+    }
+
+    F1SeasonBundle {
+        season: clean_year
+        calendar
+        drivers
+        constructors
+        latest_results
+        latest_round
+        fetched_at_ms: fetched_at
+        stale
+    }
+}
+
+priv fn pace_openf1(mut bridge: ApiBridge, now_ms: i64) -> i64 needs { std.sys.Clock } {
+    let wait = bridge.openf1_wait_ms(now_ms)
+    if wait > 0 {
+        std.sys.Clock.sleep(std.time.millis(wait))
+        now_ms + wait
+    } else {
+        now_ms
+    }
+}
+
+priv fn driver_num_allowed(driver_nums: [u64], num: u64) -> bool {
+    if driver_nums.is_empty() { return true }
+    for d in driver_nums {
+        if d == num { return true }
+    }
+    false
+}
+
+/// Loads OpenF1 laps, tyre stints, and pit stops for a session, filtering to `driver_nums`
+/// (if non-empty) and computing outlier-filtered `clean_laps`.
+pub fn load_f1_openf1_session(
+    mut bridge: ApiBridge,
+    mut cache: CacheDb,
+    year: str,
+    session_key: str,
+    driver_nums: [u64],
+    now_ms: i64,
+) -> F1SessionAnalysis needs {
+    sportsdesk.win32.NetClient,
+    sportsdesk.win32.SecretStore,
+    std.sys.Fs,
+    std.sys.Clock,
+} fails { ApiFailure } {
+    let eff_now = pace_openf1(mut bridge, now_ms)
+    let laps_reply = bridge.fetch(mut cache, .OpenF1, "laps?session_key=$session_key", false, eff_now)?
+    let all_laps = sportsdesk.domain.parse_openf1_laps(laps_reply.payload)
+    let raw_laps: Vec<sportsdesk.domain.F1LapPoint> = []
+    for l in all_laps {
+        if driver_num_allowed(driver_nums, l.driver_number) {
+            raw_laps.push(l)
+        }
+    }
+    let clean_laps = sportsdesk.domain.filter_clean_pace_laps(raw_laps.view_of())
+    let stale = laps_reply.stale
+
+    eff_now = pace_openf1(mut bridge, eff_now)
+    let stints: Vec<sportsdesk.domain.F1Stint> = []
+    if (try bridge.fetch(mut cache, .OpenF1, "stints?session_key=$session_key", false, eff_now)) is .Ok(sr) {
+        let all_stints = sportsdesk.domain.parse_openf1_stints(sr.payload)
+        for st in all_stints {
+            if driver_num_allowed(driver_nums, st.driver_number) {
+                stints.push(st.clone())
+            }
+        }
+        if sr.stale { stale = true }
+    }
+
+    eff_now = pace_openf1(mut bridge, eff_now)
+    let pits: Vec<sportsdesk.domain.F1PitStop> = []
+    if (try bridge.fetch(mut cache, .OpenF1, "pit?session_key=$session_key", false, eff_now)) is .Ok(pr) {
+        let all_pits = sportsdesk.domain.parse_openf1_pits(pr.payload)
+        for p in all_pits {
+            if driver_num_allowed(driver_nums, p.driver_number) {
+                pits.push(p)
+            }
+        }
+        if pr.stale { stale = true }
+    }
+
+    F1SessionAnalysis {
+        year: year.clone()
+        session_key: session_key.clone()
+        raw_laps
+        clean_laps
+        stints
+        pits
+        fetched_at_ms: laps_reply.fetched_at_ms
+        stale
+    }
+}
+
+// ---------------------------------------------------------------------------
+// KinoPub OAuth2 Device Flow & In-Memory Live TV Channel Loader
+// ---------------------------------------------------------------------------
+
+/// KinoPub OAuth2 client settings stored in DPAPI secret `"kinoclient"`.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct KinoClientConfig {
+    pub base_url: str
+    pub client_id: str
+    pub client_secret: str
+}
+
+/// KinoPub OAuth2 token bundle stored in DPAPI secret `"kino"`.
+@derive(std.Json, Eq, Show)
+pub struct KinoTokens {
+    pub access_token: str
+    pub refresh_token: str
+    pub expires_at_ms: i64
+    pub base_url: str = ""
+}
+
+/// Device authorization challenge returned by `kino_start_device_auth`.
+@derive(std.Json, Eq, Show)
+pub struct KinoDeviceCode {
+    pub code: str
+    pub user_code: str
+    pub verification_uri: str
+    pub expires_in: u64
+    pub interval: u64
+}
+
+/// Result of polling KinoPub OAuth2 device authorization.
+@derive(std.Json, Copy, Eq, Show)
+pub enum KinoPollStatus {
+    Pending
+    Authenticated
+    Denied
+    Expired
+}
+
+/// Errors raised by KinoPub OAuth2 and channel loading operations.
+@derive(Copy, Eq, Show)
+pub enum KinoError {
+    MissingConfig
+    InvalidConfig
+    NoSession
+    StartFailed
+    PollFailed
+    Denied
+    Expired
+    RefreshFailed
+    ChannelsFailed
+    Secret
+    Network
+}
+
+/// Russian user-facing error message for `KinoError`.
+pub fn kino_error_message(e: KinoError) -> str {
+    match e {
+        .MissingConfig => "Настройки клиента KinoPub не заданы. Откройте «Настройки → Просмотр»."
+        .InvalidConfig => "Адрес KinoPub должен начинаться с https://, а Client ID и Secret не могут быть пустыми."
+        .NoSession => "Нет активной сессии KinoPub. Войдите по коду."
+        .StartFailed => "Не удалось запустить авторизацию KinoPub."
+        .PollFailed => "Ошибка опроса авторизации KinoPub. Попробуйте ещё раз."
+        .Denied => "Доступ отклонён пользователем."
+        .Expired => "Код авторизации истёк. Запросите новый."
+        .RefreshFailed => "Не удалось обновить сессию KinoPub. Войдите заново."
+        .ChannelsFailed => "Не удалось получить список каналов KinoPub."
+        .Secret => "Ошибка хранилища секретов."
+        .Network => "Сетевая ошибка KinoPub."
+    }
+}
+
+/// Validates and normalizes an `https://` base URL (no userinfo, query, fragment, backslash, or whitespace).
+pub fn validate_kino_base_url(base_url: str) -> Option<str> {
+    let trimmed = base_url.trim()
+    let end = trimmed.len()
+    while end > 0 && trimmed.byte(end - 1) == '/' {
+        end -= 1
+    }
+    let clean_v: view str = trimmed[0..end]
+    let clean = clean_v.to_owned()
+    if clean.len() < 9 || clean.len() > 512 { return .None }
+    if !clean.starts_with("https://") { return .None }
+    let rest_v: view str = clean[8..]
+    let rest = rest_v.to_owned()
+    if rest.is_empty() || rest.starts_with("/") { return .None }
+    for i in 0u64..rest.len() {
+        let b = rest.byte(i)
+        if b <= 32 || b == 127 || b == '\\' || b == '@' || b == '?' || b == '#' {
+            return .None
+        }
+    }
+    let slash_idx = (try rest.find("/")).ok() ?? rest.len()
+    if slash_idx == 0 { return .None }
+    .Some(clean)
+}
+
+/// Validates and stores KinoPub client settings into DPAPI secret `"kinoclient"`.
+pub fn save_kino_client_config(
+    base_url: str,
+    client_id: str,
+    client_secret: str,
+) needs { sportsdesk.win32.SecretStore } fails { KinoError } {
+    let .Some(clean_base) = validate_kino_base_url(base_url) else {
+        fail .InvalidConfig
+    }
+    let id = client_id.trim()
+    let secret = client_secret.trim()
+    if id.is_empty() || secret.is_empty() || id.len() > 512 || secret.len() > 512 {
+        fail .InvalidConfig
+    }
+    let cfg = KinoClientConfig {
+        base_url: clean_base
+        client_id: id
+        client_secret: secret
+    }
+    let encoded = std.json.encode(cfg)
+    try {
+        sportsdesk.win32.SecretStore.write_secret("kinoclient", encoded)?
+    } catch {
+        _ => fail .Secret
+    }
+}
+
+priv fn load_kino_client() -> KinoClientConfig needs { sportsdesk.win32.SecretStore } fails { KinoError } {
+    let raw_opt = try {
+        sportsdesk.win32.SecretStore.read_secret("kinoclient")?
+    } catch {
+        _ => fail .MissingConfig
+    }
+    let .Some(raw) = raw_opt else { fail .MissingConfig }
+    let cfg = try {
+        std.json.decode<KinoClientConfig>(raw)?
+    } catch {
+        _ => fail .MissingConfig
+    }
+    let .Some(clean_base) = validate_kino_base_url(cfg.base_url) else {
+        fail .InvalidConfig
+    }
+    if cfg.client_id.trim().is_empty() || cfg.client_secret.trim().is_empty() {
+        fail .InvalidConfig
+    }
+    KinoClientConfig {
+        base_url: clean_base
+        client_id: cfg.client_id.trim()
+        client_secret: cfg.client_secret.trim()
+    }
+}
+
+priv fn hex_upper_nibble(v: u8) -> u8 {
+    if v < 10 { '0' + v } else { 'A' + (v - 10) }
+}
+
+priv fn form_urlencode(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 16)
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        let unreserved = (b >= 'A' && b <= 'Z')
+            || (b >= 'a' && b <= 'z')
+            || (b >= '0' && b <= '9')
+            || b == '-' || b == '_' || b == '.' || b == '~'
+        if unreserved {
+            out.push_byte(b)
+        } else {
+            out.push_byte('%')
+            out.push_byte(hex_upper_nibble(b >> 4))
+            out.push_byte(hex_upper_nibble(b & 0x0F))
+        }
+    }
+    out.into_str() ?? ""
+}
+
+priv fn kino_form_post(
+    url: str,
+    pairs: [(str, str)],
+) -> sportsdesk.win32.NetResponse needs { sportsdesk.win32.NetClient } fails { KinoError } {
+    let body = std.bytes.Bytes.new()
+    for i in 0u64..pairs.len() {
+        if i > 0 { body.push_byte('&') }
+        body.push_str(form_urlencode(pairs[i].0))
+        body.push_byte('=')
+        body.push_str(form_urlencode(pairs[i].1))
+    }
+    let req = sportsdesk.win32.NetRequest {
+        method: "POST"
+        url: url.clone()
+        headers: [
+            sportsdesk.win32.NetHeader { name: "Accept", value: "application/json" }
+            sportsdesk.win32.NetHeader { name: "Content-Type", value: "application/x-www-form-urlencoded" }
+            sportsdesk.win32.NetHeader { name: "User-Agent", value: "SportsDesk/3.0.0" }
+        ]
+        body: body.into_vec()
+        timeout_ms: 20000
+        max_bytes: 1048576
+        allow_http: false
+    }
+    try {
+        sportsdesk.win32.NetClient.request(req)?
+    } catch {
+        _ => fail .Network
+    }
+}
+
+priv fn load_kino_tokens() -> Option<KinoTokens> needs { sportsdesk.win32.SecretStore } {
+    let raw_opt = (try sportsdesk.win32.SecretStore.read_secret("kino")).ok() ?? .None
+    let .Some(raw) = raw_opt else { return .None }
+    let cur = std.json.Cursor.new(raw)
+    if !cj_is_object(cur) { return .None }
+    let access = cj_str_field(cur, "access_token")
+    let refresh = cj_str_field(cur, "refresh_token")
+    if access.is_empty() || refresh.is_empty() { return .None }
+    let exp = cj_i64_field(cur, "expires_at") ?? cj_i64_field(cur, "expires_at_ms") ?? 0
+    let base_url = cj_str_field(cur, "baseUrl")
+    let base_final = if !base_url.is_empty() { base_url } else { cj_str_field(cur, "base_url") }
+    .Some(KinoTokens {
+        access_token: access
+        refresh_token: refresh
+        expires_at_ms: exp
+        base_url: base_final
+    })
+}
+
+priv fn save_kino_tokens(tokens: KinoTokens) needs { sportsdesk.win32.SecretStore } fails { KinoError } {
+    // Wire format compatible with SportsDesk 2.3.0 kino.dpapi.
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("access_token", tokens.access_token)
+    w.field_str("refresh_token", tokens.refresh_token)
+    w.field_i64("expires_at", tokens.expires_at_ms)
+    w.field_str("baseUrl", tokens.base_url)
+    w.end_object()
+    let encoded = w.finish()
+    try {
+        sportsdesk.win32.SecretStore.write_secret("kino", encoded)?
+    } catch {
+        _ => fail .Secret
+    }
+}
+
+priv fn parse_kino_token_response(text: str, base_url: str, now_ms: i64) -> Option<KinoTokens> {
+    let cur = std.json.Cursor.new(text)
+    if !cj_is_object(cur) { return .None }
+    let access = cj_str_field(cur, "access_token")
+    let refresh = cj_str_field(cur, "refresh_token")
+    if access.is_empty() || refresh.is_empty() { return .None }
+    let expires_in = cj_i64_field(cur, "expires_in") ?? 86_400
+    let safe_ttl = if expires_in < 60 { 60 } else { expires_in }
+    let expires_at = now_ms + (safe_ttl - 60) * 1_000
+    .Some(KinoTokens {
+        access_token: access
+        refresh_token: refresh
+        expires_at_ms: expires_at
+        base_url: base_url.clone()
+    })
+}
+
+/// Starts KinoPub OAuth2 Device Authorization flow (`POST /oauth2/device`).
+pub fn kino_start_device_auth() -> KinoDeviceCode needs {
+    sportsdesk.win32.NetClient,
+    sportsdesk.win32.SecretStore,
+} fails { KinoError } {
+    let cfg = load_kino_client()?
+    let pairs: Vec<(str, str)> = [
+        ("grant_type", "device_code")
+        ("client_id", cfg.client_id)
+        ("client_secret", cfg.client_secret)
+    ]
+    let resp = kino_form_post("${cfg.base_url}/oauth2/device", pairs.view_of())?
+    if resp.status < 200 || resp.status > 299 {
+        fail .StartFailed
+    }
+    let text = try {
+        std.text.from_utf8(resp.body)?
+    } catch {
+        _ => fail .StartFailed
+    }
+    let cur = std.json.Cursor.new(text)
+    if !cj_is_object(cur) { fail .StartFailed }
+    let code = cj_str_field(cur, "code")
+    let user_code = cj_str_field(cur, "user_code")
+    if code.is_empty() || user_code.is_empty() {
+        fail .StartFailed
+    }
+    let raw_uri = cj_str_field(cur, "verification_uri")
+    let uri = if raw_uri.starts_with("https://") { raw_uri } else { "https://kino.pub/device" }
+    let raw_exp = cj_u64_field(cur, "expires_in") ?? 600
+    let exp = if raw_exp == 0 { 600 } else if raw_exp > 86_400 { 86_400 } else { raw_exp }
+    let raw_int = cj_u64_field(cur, "interval") ?? 5
+    let interval = if raw_int == 0 { 5 } else { raw_int }
+
+    KinoDeviceCode {
+        code
+        user_code
+        verification_uri: uri
+        expires_in: exp
+        interval
+    }
+}
+
+/// Polls KinoPub OAuth2 Device Authorization (`POST /oauth2/device`) for `code`.
+/// On approval, persists encrypted tokens to DPAPI secret `"kino"`.
+pub fn kino_poll_device_auth(
+    code: str,
+    now_ms: i64,
+) -> KinoPollStatus needs {
+    sportsdesk.win32.NetClient,
+    sportsdesk.win32.SecretStore,
+} fails { KinoError } {
+    if code.trim().is_empty() {
+        fail .Expired
+    }
+    let cfg = load_kino_client()?
+    let pairs: Vec<(str, str)> = [
+        ("grant_type", "device_token")
+        ("client_id", cfg.client_id)
+        ("client_secret", cfg.client_secret)
+        ("code", code.clone())
+    ]
+    let resp = kino_form_post("${cfg.base_url}/oauth2/device", pairs.view_of())?
+    let text = (try std.text.from_utf8(resp.body)).ok() ?? ""
+
+    if resp.status < 200 || resp.status > 299 {
+        let cur = std.json.Cursor.new(text)
+        let err_code = if cj_is_object(cur) { cj_str_field(cur, "error") } else { "" }
+        return match err_code {
+            "authorization_pending" | "slow_down" => .Pending
+            "access_denied" => .Denied
+            "expired_token" => .Expired
+            _ => fail .PollFailed
+        }
+    }
+
+    let .Some(tokens) = parse_kino_token_response(text, cfg.base_url, now_ms) else {
+        return .Pending
+    }
+    save_kino_tokens(tokens)?
+    .Authenticated
+}
+
+priv fn kino_refresh_tokens(
+    cfg: KinoClientConfig,
+    refresh_token: str,
+    now_ms: i64,
+) -> KinoTokens needs {
+    sportsdesk.win32.NetClient,
+    sportsdesk.win32.SecretStore,
+} fails { KinoError } {
+    let pairs: Vec<(str, str)> = [
+        ("grant_type", "refresh_token")
+        ("client_id", cfg.client_id.clone())
+        ("client_secret", cfg.client_secret.clone())
+        ("refresh_token", refresh_token.clone())
+    ]
+    let resp = kino_form_post("${cfg.base_url}/oauth2/token", pairs.view_of())?
+    if resp.status < 200 || resp.status > 299 {
+        fail .RefreshFailed
+    }
+    let text = try {
+        std.text.from_utf8(resp.body)?
+    } catch {
+        _ => fail .RefreshFailed
+    }
+    let .Some(tokens) = parse_kino_token_response(text, cfg.base_url, now_ms) else {
+        fail .RefreshFailed
+    }
+    save_kino_tokens(tokens)?
+    tokens
+}
+
+priv fn sanitize_http_url(raw: str) -> str {
+    let s = raw.trim()
+    let lower = sportsdesk.domain.ascii_lower(s)
+    if lower.starts_with("https://") || lower.starts_with("http://") {
+        s
+    } else {
+        ""
+    }
+}
+
+priv fn is_sport_channel_title(title: str, slug: str) -> bool {
+    let hay = sportsdesk.domain.fold_text("$title $slug")
+    hay.contains("матч")
+        || hay.contains("спорт")
+        || hay.contains("sport")
+        || hay.contains("футбол")
+        || hay.contains("football")
+        || hay.contains("eurosport")
+        || hay.contains("setanta")
+        || hay.contains("okko")
+        || hay.contains("кхл")
+        || hay.contains("khl")
+        || hay.contains("арена")
+        || hay.contains("arena")
+        || hay.contains("ufc")
+        || hay.contains("бокс")
+        || hay.contains("теннис")
+        || hay.contains("tennis")
+        || hay.contains("formula")
+        || hay.contains("f1")
+}
+
+priv fn parse_kino_channels_array(arr_c: std.json.Cursor) -> Vec<sportsdesk.domain.KinoChannel> {
+    let out: Vec<sportsdesk.domain.KinoChannel> = []
+    if !cj_is_array(arr_c) { return out }
+    let arr = arr_c
+    while cj_next_elem(mut arr) is .Some(item) {
+        if !cj_is_object(item) { continue }
+        let .Some(id) = cj_u64_field(item, "id") else { continue }
+        if id == 0 { continue }
+        let raw_title = cj_str_field(item, "title")
+        let title = if !raw_title.is_empty() {
+            raw_title
+        } else {
+            let n = cj_str_field(item, "name")
+            if !n.is_empty() { n } else { "Канал $id" }
+        }
+        let slug = cj_str_field(item, "slug")
+        let logo_raw = if cj_field(item, "logos") is .Some(lc) && cj_is_object(lc) {
+            let m = cj_str_field(lc, "m")
+            if !m.is_empty() { m } else { cj_str_field(lc, "s") }
+        } else {
+            cj_str_field(item, "logo")
+        }
+        let stream_raw = cj_str_field(item, "stream")
+        let stream_url = sanitize_http_url(
+            if !stream_raw.is_empty() { stream_raw } else { cj_str_field(item, "url") },
+        )
+        let is_sport = is_sport_channel_title(title, slug)
+        out.push(sportsdesk.domain.KinoChannel {
+            id
+            title
+            slug
+            logo_url: sanitize_http_url(logo_raw)
+            stream_url
+            is_sport
+        })
+    }
+    out
+}
+
+priv fn extract_kino_channels(text: str) -> Vec<sportsdesk.domain.KinoChannel> {
+    let root = std.json.Cursor.new(text)
+    if cj_is_array(root) {
+        return parse_kino_channels_array(root)
+    }
+    if !cj_is_object(root) {
+        return []
+    }
+    if cj_field(root, "items") is .Some(c) && cj_is_array(c) {
+        return parse_kino_channels_array(c)
+    }
+    if cj_field(root, "channels") is .Some(c) && cj_is_array(c) {
+        return parse_kino_channels_array(c)
+    }
+    if cj_field(root, "data") is .Some(dc) && cj_is_object(dc) {
+        if cj_field(dc, "items") is .Some(c) && cj_is_array(c) {
+            return parse_kino_channels_array(c)
+        }
+        if cj_field(dc, "channels") is .Some(c) && cj_is_array(c) {
+            return parse_kino_channels_array(c)
+        }
+    }
+    []
+}
+
+/// Loads live TV channels from KinoPub `GET /v1/tv`, refreshing expired tokens automatically.
+/// Channel stream URLs stay strictly in memory and are NEVER persisted to SQLite.
+pub fn kino_load_channels(
+    now_ms: i64,
+) -> Vec<sportsdesk.domain.KinoChannel> needs {
+    sportsdesk.win32.NetClient,
+    sportsdesk.win32.SecretStore,
+} fails { KinoError } {
+    let cfg = load_kino_client()?
+    let .Some(saved) = load_kino_tokens() else {
+        fail .NoSession
+    }
+    if !saved.base_url.is_empty() && saved.base_url != cfg.base_url {
+        fail .NoSession
+    }
+
+    let tokens = if now_ms >= saved.expires_at_ms {
+        kino_refresh_tokens(cfg, saved.refresh_token, now_ms)?
+    } else {
+        saved
+    }
+
+    for attempt in 0u64..2u64 {
+        let req = sportsdesk.win32.NetRequest {
+            method: "GET"
+            url: "${cfg.base_url}/v1/tv"
+            headers: [
+                sportsdesk.win32.NetHeader { name: "Accept", value: "application/json" }
+                sportsdesk.win32.NetHeader {
+                    name: "Authorization"
+                    value: "Bearer ${tokens.access_token}"
+                }
+                sportsdesk.win32.NetHeader { name: "User-Agent", value: "SportsDesk/3.0.0" }
+            ]
+            body: []
+            timeout_ms: 20000
+            max_bytes: 4194304
+            allow_http: false
+        }
+        let resp = try {
+            sportsdesk.win32.NetClient.request(req)?
+        } catch {
+            _ => fail .Network
+        }
+        if resp.status == 401 && attempt == 0 {
+            tokens = kino_refresh_tokens(cfg, tokens.refresh_token, now_ms)?
+            continue
+        }
+        if resp.status < 200 || resp.status > 299 {
+            fail .ChannelsFailed
+        }
+        let text = try {
+            std.text.from_utf8(resp.body)?
+        } catch {
+            _ => fail .ChannelsFailed
+        }
+        return extract_kino_channels(text)
+    }
+    fail .ChannelsFailed
+}
+
+/// Logs out of KinoPub by deleting the `"kino"` DPAPI secret.
+pub fn kino_logout() needs { sportsdesk.win32.SecretStore } fails { KinoError } {
+    try {
+        sportsdesk.win32.SecretStore.delete_secret("kino")?
+    } catch {
+        _ => fail .Secret
+    }
+}
+
+// ---------------------------------------------------------------------------
+// HTTPS `latest.json` Update Checker
+// ---------------------------------------------------------------------------
+
+priv fn parse_semver_triple(raw: str) -> (u64, u64, u64) {
+    let s = raw.trim()
+    let clean = if s.starts_with("v") || s.starts_with("V") {
+        let tail: view str = s[1..]
+        tail.to_owned()
+    } else {
+        s
+    }
+    let parts = clean.split(".")
+    let maj = if parts.len() > 0 { (try std.num.parse_u64(parts[0])).ok() ?? 0 } else { 0 }
+    let min = if parts.len() > 1 { (try std.num.parse_u64(parts[1])).ok() ?? 0 } else { 0 }
+    let pat = if parts.len() > 2 {
+        let p_str = parts[2].split("-")[0]
+        (try std.num.parse_u64(p_str)).ok() ?? 0
+    } else {
+        0
+    }
+    (maj, min, pat)
+}
+
+priv fn is_newer_version(latest: str, current: str) -> bool {
+    let (l1, l2, l3) = parse_semver_triple(latest)
+    let (c1, c2, c3) = parse_semver_triple(current)
+    if l1 != c1 { return l1 > c1 }
+    if l2 != c2 { return l2 > c2 }
+    l3 > c3
+}
+
+/// Checks an HTTPS `latest.json` manifest endpoint for a version newer than `current_version`.
+pub fn check_app_update(
+    endpoint_url: str,
+    current_version: str,
+) -> Option<UpdateInfo> needs { sportsdesk.win32.NetClient } fails { ApiFailure } {
+    let .Some(clean_url) = validate_kino_base_url(endpoint_url) else {
+        fail make_failure(.Pitch, .InvalidPath, 0)
+    }
+    let req = sportsdesk.win32.NetRequest {
+        method: "GET"
+        url: clean_url
+        headers: [
+            sportsdesk.win32.NetHeader { name: "Accept", value: "application/json" }
+            sportsdesk.win32.NetHeader { name: "User-Agent", value: "SportsDesk/3.0.0" }
+        ]
+        body: []
+        timeout_ms: 15000
+        max_bytes: 524288
+        allow_http: false
+    }
+    let resp = try {
+        sportsdesk.win32.NetClient.request(req)?
+    } catch {
+        sportsdesk.win32.NetError.Timeout => fail make_failure(.Pitch, .Timeout, 0)
+        sportsdesk.win32.NetError.InvalidUrl | sportsdesk.win32.NetError.InvalidHeader => {
+            fail make_failure(.Pitch, .InvalidPath, 0)
+        }
+        sportsdesk.win32.NetError.Network
+        | sportsdesk.win32.NetError.TlsError
+        | sportsdesk.win32.NetError.BodyTooLarge => fail make_failure(.Pitch, .Network, 0)
+    }
+    if resp.status < 200 || resp.status > 299 {
+        fail make_failure(.Pitch, .Upstream, resp.status)
+    }
+    let text = try {
+        std.text.from_utf8(resp.body)?
+    } catch {
+        _ => fail make_failure(.Pitch, .ParseError, resp.status)
+    }
+    let root = std.json.Cursor.new(text)
+    if !cj_is_object(root) {
+        fail make_failure(.Pitch, .ParseError, resp.status)
+    }
+    let latest = cj_str_field(root, "version")
+    if latest.is_empty() || !is_newer_version(latest, current_version) {
+        return .None
+    }
+    let notes = cj_str_field(root, "notes")
+    let notes_final = if !notes.is_empty() { notes } else { cj_str_field(root, "body") }
+    let published = cj_str_field(root, "pub_date")
+    let pub_final = if !published.is_empty() { published } else { cj_str_field(root, "published_at") }
+
+    let raw_dl = cj_str_field(root, "url")
+    let dl_cand = if !raw_dl.is_empty() {
+        raw_dl
+    } else {
+        let d2 = cj_str_field(root, "download_url")
+        if !d2.is_empty() {
+            d2
+        } else if cj_field(root, "platforms") is .Some(pc)
+            && cj_field(pc, "windows-x86_64") is .Some(wc)
+        {
+            cj_str_field(wc, "url")
+        } else {
+            ""
+        }
+    }
+    let dl_final = if dl_cand.starts_with("https://") { dl_cand } else { "" }
+
+    .Some(UpdateInfo {
+        current_version: current_version.clone()
+        latest_version: latest
+        notes: notes_final
+        download_url: dl_final
+        published_at: pub_final
+    })
+}

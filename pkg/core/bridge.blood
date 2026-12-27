@@ -1,0 +1,602 @@
+namespace sportsdesk.core
+
+/// Minimum cache age (5s) before a manual `force` refresh bypasses a fresh cache entry.
+pub const FORCE_MIN_AGE_MS: i64 = 5_000
+
+/// OpenF1 minimum spacing between consecutive requests (500ms).
+pub const OPENF1_MIN_SPACING_MS: i64 = 500
+
+/// OpenF1 sliding window request limit (30 requests per 60 seconds).
+pub const OPENF1_WINDOW_MS: i64 = 60_000
+pub const OPENF1_MAX_PER_WINDOW: u64 = 30
+
+/// Maximum recent sanitized error records retained in `ApiBridge`.
+pub const MAX_BRIDGE_DIAGNOSTICS: u64 = 32
+
+/// Upstream HTTP API providers allowed by SportsDesk.
+@derive(std.Json, Copy, Eq, Show)
+pub enum ApiSource {
+    Pitch
+    LiveScore
+    Espn
+    SportScore
+    Jolpica
+    OpenF1
+}
+
+/// Canonical string identifier for `ApiSource` (matches `api_cache.source`).
+pub fn ApiSource.as_str(s: ApiSource) -> str {
+    match s {
+        .Pitch => "pitch"
+        .LiveScore => "livescore"
+        .Espn => "espn"
+        .SportScore => "sportscore"
+        .Jolpica => "jolpica"
+        .OpenF1 => "openf1"
+    }
+}
+
+/// Strict allowlisted HTTPS base URL for `ApiSource`.
+pub fn ApiSource.base_url(s: ApiSource) -> str {
+    match s {
+        .Pitch => "https://api.pitchapi.dev/v1/"
+        .LiveScore => "https://prod-public-api.livescore.com/v1/api/app/"
+        .Espn => "https://site.api.espn.com/apis/site/v2/sports/soccer/"
+        .SportScore => "https://sportscore.com/api/widget/"
+        .Jolpica => "https://api.jolpi.ca/ergast/f1/"
+        .OpenF1 => "https://api.openf1.org/v1/"
+    }
+}
+
+/// Categorized upstream API failure kinds.
+@derive(std.Json, Copy, Eq, Show)
+pub enum ApiFailureKind {
+    MissingKey
+    Unauthorized
+    RateLimited
+    Timeout
+    Network
+    Upstream
+    InvalidPath
+    ParseError
+}
+
+/// Structured failure emitted by `ApiBridge.fetch` (never contains secrets/tokens).
+@derive(std.Json, Eq, Show)
+pub struct ApiFailure {
+    pub kind: ApiFailureKind
+    pub source: ApiSource
+    pub message: str
+    pub status: u32 = 0
+    pub retryable: bool = false
+}
+
+/// Reply returned by `ApiBridge.fetch`, including stale-cache fallback metadata.
+@derive(std.Json, Eq, Show)
+pub struct ApiReply {
+    pub payload: str
+    pub source: ApiSource
+    pub fetched_at_ms: i64
+    pub stale: bool = false
+    pub failure: Option<ApiFailure> = .None
+}
+
+/// Sanitized recent API error entry for Settings -> Diagnostics.
+@derive(std.Json, Eq, Show)
+pub struct ApiDiagnosticEntry {
+    pub timestamp_ms: i64
+    pub source: str
+    pub kind: ApiFailureKind
+    pub message: str
+    pub status: u32 = 0
+}
+
+/// Stateful API bridge managing OpenF1 rate limiting and sanitized diagnostics.
+pub struct ApiBridge {
+    pub last_openf1_ms: i64 = 0
+    pub openf1_window_ms: Vec<i64> = []
+    pub recent_errors: Vec<ApiDiagnosticEntry> = []
+    pub source_last_ok_ms: Vec<(str, i64)> = []
+    pub source_last_err: Vec<(str, str)> = []
+}
+
+/// Creates a fresh `ApiBridge`.
+pub fn ApiBridge.new() -> ApiBridge {
+    ApiBridge {}
+}
+
+// ---------------------------------------------------------------------------
+// Path Security & LiveScore Strict Allowlist Grammar (2.3.0 Parity)
+// ---------------------------------------------------------------------------
+
+priv fn is_ascii_digits(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if b < '0' || b > '9' { return false }
+    }
+    true
+}
+
+priv fn valid_compact_date(s: str) -> bool {
+    if s.len() != 8 || !is_ascii_digits(s) { return false }
+    let y_v: view str = s[0..4]
+    let m_v: view str = s[4..6]
+    let d_v: view str = s[6..8]
+    sportsdesk.domain.is_valid_ymd("${y_v.to_owned()}-${m_v.to_owned()}-${d_v.to_owned()}")
+}
+
+priv fn valid_livescore_offset(s: str) -> bool {
+    if s.is_empty() || s.starts_with("+") { return false }
+    let digits = if s.starts_with("-") {
+        let tail: view str = s[1..]
+        tail.to_owned()
+    } else {
+        s.clone()
+    }
+    if !is_ascii_digits(digits) { return false }
+    let .Some(val) = (try std.num.parse_i64(s)).ok() else { return false }
+    val >= -12 && val <= 14
+}
+
+priv fn valid_livescore_slug(s: str) -> bool {
+    if s.is_empty() || s.len() > 64 { return false }
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-'
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn valid_livescore_event_id(s: str) -> bool {
+    !s.is_empty() && s.len() <= 24 && is_ascii_digits(s)
+}
+
+priv fn valid_livescore_path(path: str) -> bool {
+    if path.ends_with("?MD=1") {
+        let rest_v: view str = path[0..(path.len() - 5)]
+        let parts = rest_v.to_owned().split("/")
+        if parts.len() == 4 && parts[0] == "date" && parts[1] == "soccer" {
+            return valid_compact_date(parts[2]) && valid_livescore_offset(parts[3])
+        }
+        if parts.len() == 3 && parts[0] == "live" && parts[1] == "soccer" {
+            return valid_livescore_offset(parts[2])
+        }
+        if parts.len() == 5 && parts[0] == "stage" && parts[1] == "soccer" && parts[4] == "0" {
+            return valid_livescore_slug(parts[2]) && valid_livescore_slug(parts[3])
+        }
+        return false
+    }
+    if path.contains("?") {
+        return false
+    }
+    let parts = path.split("/")
+    if parts.len() == 3 && parts[1] == "soccer" {
+        let ep = parts[0]
+        if ep == "scoreboard" || ep == "incidents" || ep == "statistics" || ep == "lineups" {
+            return valid_livescore_event_id(parts[2])
+        }
+    }
+    false
+}
+
+/// Validates a relative upstream API path for `source`:
+/// - Rejects empty, `> 2048` bytes, leading `/`/`\`, URL schemes (`://` or `:` before `/`),
+///   `..`, `\`, `//`, control characters, and whitespace.
+/// - Checks `%2e`, `%2f`, `%5c`, `%25` ONLY in the path portion before `?` so query values
+///   such as `season=2026%2F2027` remain valid!
+/// - Enforces LiveScore's strict endpoint allowlist grammar.
+pub fn validate_api_path(source: ApiSource, path: str) -> bool {
+    if path.is_empty() || path.len() > 2048 {
+        return false
+    }
+    if path.starts_with("/") || path.starts_with("\\") {
+        return false
+    }
+    if path.contains("://") || path.contains("..") || path.contains("\\") || path.contains("//") {
+        return false
+    }
+
+    // Reject control characters and whitespace anywhere in the path.
+    for i in 0u64..path.len() {
+        let b = path.byte(i)
+        if b <= 32 || b == 127 {
+            return false
+        }
+    }
+    // Reject colon before the first `/` (scheme smuggling like `http:foo` or `file:bar`).
+    if (try path.find(":")).ok() is .Some(colon_idx) {
+        let prefix_v: view str = path[0..colon_idx]
+        if !prefix_v.to_owned().contains("/") {
+            return false
+        }
+    }
+
+    // Check percent-encoded traversal ONLY in the path segment BEFORE `?`.
+    let q_idx = (try path.find("?")).ok() ?? path.len()
+    let path_only_v: view str = path[0..q_idx]
+    let lower_path = sportsdesk.domain.ascii_lower(path_only_v.to_owned())
+    if lower_path.contains("%2e")
+        || lower_path.contains("%2f")
+        || lower_path.contains("%5c")
+        || lower_path.contains("%25")
+    {
+        return false
+    }
+
+    if source is .LiveScore {
+        return valid_livescore_path(path)
+    }
+    true
+}
+
+/// Returns SportsDesk 2.3.0-compatible cache TTL in milliseconds for `(source, path)`.
+pub fn cache_ttl_ms(source: ApiSource, path: str) -> i64 {
+    let p = sportsdesk.domain.ascii_lower(path)
+    match source {
+        .LiveScore => {
+            if p.starts_with("live/")
+                || p.starts_with("scoreboard/")
+                || p.starts_with("incidents/")
+                || p.starts_with("statistics/")
+            {
+                15_000
+            } else if p.starts_with("lineups/") {
+                60_000
+            } else if p.starts_with("stage/") {
+                120_000
+            } else {
+                600_000
+            }
+        }
+        .Espn => {
+            if p.contains("/summary") {
+                15_000
+            } else if p.contains("scoreboard") || p.contains("matches") {
+                20_000
+            } else {
+                300_000
+            }
+        }
+        .SportScore => {
+            if p.contains("standing") || p.contains("premier-league") || p.contains("spanish-la-liga") {
+                120_000
+            } else if p.contains("match") {
+                60_000
+            } else {
+                300_000
+            }
+        }
+        .Jolpica => 900_000
+        .OpenF1 => 86_400_000
+        .Pitch => {
+            if p.starts_with("matches/") || p.starts_with("date/") {
+                60_000
+            } else {
+                300_000
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// OpenF1 Rate Limiter & Sanitized Diagnostics
+// ---------------------------------------------------------------------------
+
+/// Computes how many milliseconds must elapse before the next OpenF1 request is permitted
+/// under the 500ms spacing and 30 requests / 60 seconds limits.
+pub fn ApiBridge.openf1_wait_ms(mut b: ApiBridge, now_ms: i64) -> i64 {
+    let kept: Vec<i64> = []
+    for ts in b.openf1_window_ms {
+        if now_ms >= ts && (now_ms - ts) < OPENF1_WINDOW_MS {
+            kept.push(ts)
+        }
+    }
+    b.openf1_window_ms = kept
+
+    let spacing_wait: i64 = if b.last_openf1_ms > 0 && now_ms < b.last_openf1_ms + OPENF1_MIN_SPACING_MS {
+        (b.last_openf1_ms + OPENF1_MIN_SPACING_MS) - now_ms
+    } else {
+        0
+    }
+    let window_wait: i64 = if b.openf1_window_ms.len() >= OPENF1_MAX_PER_WINDOW {
+        let oldest = b.openf1_window_ms[0]
+        if now_ms < oldest + OPENF1_WINDOW_MS {
+            (oldest + OPENF1_WINDOW_MS) - now_ms
+        } else {
+            0
+        }
+    } else {
+        0
+    }
+    if spacing_wait > window_wait { spacing_wait } else { window_wait }
+}
+
+priv fn failure_user_message(kind: ApiFailureKind) -> str {
+    match kind {
+        .MissingKey => "Ключ PitchAPI не настроен. Добавьте ключ в настройках."
+        .Unauthorized => "Провайдер отклонил доступ. Проверьте ключ или сессию."
+        .RateLimited => "Провайдер ограничил частоту запросов. Попробуйте позже."
+        .Timeout => "Провайдер не ответил вовремя."
+        .Network => "Нет соединения с провайдером данных."
+        .Upstream => "Данные провайдера временно недоступны."
+        .InvalidPath => "Недопустимый путь запроса."
+        .ParseError => "Провайдер вернул некорректный JSON-ответ."
+    }
+}
+
+priv fn is_retryable_kind(kind: ApiFailureKind, status: u32) -> bool {
+    match kind {
+        .Timeout | .Network | .RateLimited => true
+        .Upstream => status == 0 || status >= 500
+        _ => false
+    }
+}
+
+priv fn make_failure(source: ApiSource, kind: ApiFailureKind, status: u32) -> ApiFailure {
+    ApiFailure {
+        kind
+        source
+        message: failure_user_message(kind)
+        status
+        retryable: is_retryable_kind(kind, status)
+    }
+}
+
+/// Records a sanitized error in the bridge's 32-entry diagnostics ring buffer (never logs keys/tokens).
+pub fn ApiBridge.record_error(mut b: ApiBridge, f: ApiFailure, now_ms: i64) {
+    let src_name = f.source.as_str()
+    let safe_msg = failure_user_message(f.kind)
+    b.recent_errors.push(ApiDiagnosticEntry {
+        timestamp_ms: now_ms
+        source: src_name.clone()
+        kind: f.kind
+        message: safe_msg.clone()
+        status: f.status
+    })
+    if b.recent_errors.len() > MAX_BRIDGE_DIAGNOSTICS {
+        let start = b.recent_errors.len() - MAX_BRIDGE_DIAGNOSTICS
+        let trimmed: Vec<ApiDiagnosticEntry> = []
+        for i in start..b.recent_errors.len() {
+            trimmed.push(b.recent_errors[i].clone())
+        }
+        b.recent_errors = trimmed
+    }
+
+    let found = for i in 0u64..b.source_last_err.len() {
+        if b.source_last_err[i].0 == src_name {
+            b.source_last_err[i] = (src_name.clone(), safe_msg.clone())
+            break true
+        }
+    } else {
+        false
+    }
+    if !found {
+        b.source_last_err.push((src_name, safe_msg))
+    }
+}
+
+/// Records a successful fetch for `source` at `now_ms`.
+pub fn ApiBridge.record_ok(mut b: ApiBridge, source: ApiSource, now_ms: i64) {
+    let src_name = source.as_str()
+    let found = for i in 0u64..b.source_last_ok_ms.len() {
+        if b.source_last_ok_ms[i].0 == src_name {
+            b.source_last_ok_ms[i] = (src_name.clone(), now_ms)
+            break true
+        }
+    } else {
+        false
+    }
+    if !found {
+        b.source_last_ok_ms.push((src_name.clone(), now_ms))
+    }
+
+    let kept_err: Vec<(str, str)> = []
+    for pair in b.source_last_err {
+        if pair.0 != src_name {
+            kept_err.push(pair.clone())
+        }
+    }
+    b.source_last_err = kept_err
+}
+
+/// Builds a `SourceHealth` list across all 6 upstream sources for `DiagnosticsSnapshot`.
+pub fn ApiBridge.source_health_list(
+    b: ApiBridge,
+    cache_counts: Vec<(str, u64)>,
+) -> Vec<sportsdesk.domain.SourceHealth> {
+    let sources: Vec<ApiSource> = [.Pitch, .LiveScore, .Espn, .SportScore, .Jolpica, .OpenF1]
+    let out: Vec<sportsdesk.domain.SourceHealth> = []
+    for src in sources {
+        let name = src.as_str()
+        let last_ok: i64 = 0
+        for p in b.source_last_ok_ms {
+            if p.0 == name { last_ok = p.1; break }
+        }
+        let last_err = ""
+        for p in b.source_last_err {
+            if p.0 == name { last_err = p.1.clone(); break }
+        }
+        let count: u64 = 0
+        for p in cache_counts {
+            if p.0 == name { count = p.1; break }
+        }
+        out.push(sportsdesk.domain.SourceHealth {
+            source: name
+            ok: last_err.is_empty()
+            last_ok_ms: last_ok
+            last_error: last_err
+            cache_entries: count
+        })
+    }
+    out
+}
+
+priv fn should_fallback_stale(kind: ApiFailureKind) -> bool {
+    match kind {
+        .Timeout | .Network | .Upstream | .RateLimited | .ParseError => true
+        _ => false
+    }
+}
+
+/// Fetches a JSON endpoint from `source` at relative `path` through `CacheDb` and `NetClient`:
+/// 1. Validates `path` against traversal & source grammar.
+/// 2. Serves fresh cache hits (respecting 5s throttle on `force: true`).
+/// 3. Attaches DPAPI `x-api-key` for `Pitch` (fails `.MissingKey` if absent).
+/// 4. Enforces OpenF1 rate limits (>=500ms spacing, <=30 req/min).
+/// 5. Caches HTTP 200 JSON responses and falls back to stale cache (<=24h) on transient errors.
+pub fn ApiBridge.fetch(
+    mut bridge: ApiBridge,
+    mut cache: CacheDb,
+    source: ApiSource,
+    path: str,
+    force: bool,
+    now_ms: i64,
+) -> ApiReply needs {
+    sportsdesk.win32.NetClient,
+    sportsdesk.win32.SecretStore,
+    std.sys.Fs,
+    std.sys.Clock,
+} fails { ApiFailure } {
+    if !validate_api_path(source, path) {
+        let f = make_failure(source, .InvalidPath, 0)
+        bridge.record_error(f, now_ms)
+        fail f
+    }
+
+    let src_name = source.as_str()
+    let cached: Option<CacheEntry> = (try cache.get_cache(src_name, path, now_ms)).ok() ?? .None
+    if cached is .Some(entry) && !entry.stale {
+        let age = now_ms - entry.fetched_at
+        if !force || age < FORCE_MIN_AGE_MS {
+            return ApiReply {
+                payload: entry.payload.clone()
+                source
+                fetched_at_ms: entry.fetched_at
+                stale: false
+                failure: .None
+            }
+        }
+    }
+
+    // Read PitchAPI secret before hitting the network (never cached in SQLite or logged).
+    let headers: Vec<sportsdesk.win32.NetHeader> = [
+        sportsdesk.win32.NetHeader { name: "Accept", value: "application/json" }
+        sportsdesk.win32.NetHeader {
+            name: "User-Agent"
+            value: "SportsDesk/3.0.0 (+personal desktop app)"
+        }
+    ]
+    if source is .Pitch {
+        let key_opt = try {
+            sportsdesk.win32.SecretStore.read_secret("pitchapi")?
+        } catch {
+            _ => {
+                let f = make_failure(source, .MissingKey, 0)
+                bridge.record_error(f, now_ms)
+                fail f
+            }
+        }
+        let .Some(key) = key_opt else {
+            let f = make_failure(source, .MissingKey, 0)
+            bridge.record_error(f, now_ms)
+            fail f
+        }
+        if key.trim().is_empty() {
+            let f = make_failure(source, .MissingKey, 0)
+            bridge.record_error(f, now_ms)
+            fail f
+        }
+        headers.push(sportsdesk.win32.NetHeader { name: "x-api-key", value: key })
+    }
+
+    // OpenF1 rate-limit enforcement.
+    if source is .OpenF1 {
+        let wait = bridge.openf1_wait_ms(now_ms)
+        if wait > 0 {
+            let f = make_failure(source, .RateLimited, 429)
+            bridge.record_error(f, now_ms)
+            if cached is .Some(entry) {
+                return ApiReply {
+                    payload: entry.payload.clone()
+                    source
+                    fetched_at_ms: entry.fetched_at
+                    stale: true
+                    failure: .Some(f)
+                }
+            }
+            fail f
+        }
+        bridge.last_openf1_ms = now_ms
+        bridge.openf1_window_ms.push(now_ms)
+    }
+
+    let req = sportsdesk.win32.NetRequest {
+        method: "GET"
+        url: "${source.base_url()}$path"
+        headers
+        body: []
+        timeout_ms: 20000
+        max_bytes: 12582912
+        allow_http: false
+    }
+
+    let net_res = try sportsdesk.win32.NetClient.request(req)
+    let failure_opt: Option<ApiFailure> = match move net_res {
+        .Ok(resp) => {
+            if resp.status >= 200 && resp.status <= 299 {
+                let text_res = try std.text.from_utf8(resp.body)
+                if text_res is .Ok(text) {
+                    let cur = std.json.Cursor.new(text)
+                    if (try cur.kind()).is_ok() {
+                        let ttl = cache_ttl_ms(source, path)
+                        let cached_ok = (try cache.put_cache(src_name, path, text, now_ms, ttl)).is_ok()
+                        let _ = cached_ok
+                        bridge.record_ok(source, now_ms)
+                        return ApiReply {
+                            payload: text
+                            source
+                            fetched_at_ms: now_ms
+                            stale: false
+                            failure: .None
+                        }
+                    }
+                }
+                .Some(make_failure(source, .ParseError, resp.status))
+            } else if resp.status == 401 || resp.status == 403 {
+                .Some(make_failure(source, .Unauthorized, resp.status))
+            } else if resp.status == 429 {
+                .Some(make_failure(source, .RateLimited, resp.status))
+            } else if resp.status == 400 || resp.status == 422 {
+                .Some(make_failure(source, .InvalidPath, resp.status))
+            } else {
+                .Some(make_failure(source, .Upstream, resp.status))
+            }
+        }
+        .Err(ne) => {
+            let kind: ApiFailureKind = match ne {
+                .Timeout => .Timeout
+                .InvalidUrl | .InvalidHeader => .InvalidPath
+                .Network | .TlsError | .BodyTooLarge => .Network
+            }
+            .Some(make_failure(source, kind, 0))
+        }
+    }
+
+    let f = failure_opt ?? make_failure(source, .Upstream, 0)
+    bridge.record_error(f, now_ms)
+
+    if should_fallback_stale(f.kind) {
+        if cached is .Some(entry) {
+            return ApiReply {
+                payload: entry.payload.clone()
+                source
+                fetched_at_ms: entry.fetched_at
+                stale: true
+                failure: .Some(f)
+            }
+        }
+    }
+    fail f
+}

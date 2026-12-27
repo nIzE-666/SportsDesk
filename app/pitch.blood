@@ -1,0 +1,501 @@
+/// Native Direct3D 12 football pitch renderer (`ui.canvas`) powering:
+/// - Confirmed/projected match lineups pitch
+/// - Interactive 105x68m shot map scaled by xG
+/// - Interactive tactical board with movable player tokens and directional arrows
+/// Every canvas stays strictly within `CTX_STROKES = 256` and `CTX_TRIS = 128` (zero drops).
+namespace sportsdesk.app
+
+priv fn pitch_inner_rect(bounds: ui.Rect) -> ui.Rect {
+    let pad_x: f32 = 14.0
+    let pad_y: f32 = 10.0
+    let w = std.f32.max(20.0, bounds.w - pad_x * 2.0)
+    let h = std.f32.max(20.0, bounds.h - pad_y * 2.0)
+    ui.Rect.new(pad_x, pad_y, w, h)
+}
+
+priv fn pitch_to_canvas(bounds: ui.Rect, nx: f64, ny: f64) -> ui.canvas.Pt {
+    let r = pitch_inner_rect(bounds)
+    let cx = if std.f64.is_finite(nx) { std.f64.clamp(nx, 0.0, 1.0).to_f32() } else { 0.5 }
+    let cy = if std.f64.is_finite(ny) { std.f64.clamp(ny, 0.0, 1.0).to_f32() } else { 0.5 }
+    ui.canvas.Pt.new(r.x + cx * r.w, r.y + cy * r.h)
+}
+
+/// Shared football pitch painter: 10 mowed grass stripes (`20` tris) + crisp regulation lines (`29` strokes).
+pub fn paint_pitch_base(mut c: ui.canvas.Ctx, p: Palette) {
+    let r = pitch_inner_rect(c.bounds)
+
+    // 10 alternating vertical mowed grass bands (20 triangles << 128 limit).
+    let bands: u64 = 10u64
+    let bw = r.w / bands.to_f32()
+    for i in 0u64..bands {
+        let x0 = r.x + i.to_f32() * bw
+        let x1 = x0 + bw
+        let y0 = r.y
+        let y1 = r.y + r.h
+        let ink = if i % 2u64 == 0u64 { p.pitch_dark } else { p.pitch_light }
+        let tl = ui.canvas.Pt.new(x0, y0)
+        let tr = ui.canvas.Pt.new(x1, y0)
+        let br = ui.canvas.Pt.new(x1, y1)
+        let bl = ui.canvas.Pt.new(x0, y1)
+        c.tri_solid(tl, tr, br, ink, 0u32)
+        c.tri_solid(tl, br, bl, ink, 0u32)
+    }
+
+    let line_st = ui.canvas.StrokeStyle { width: 1.5, ink: p.pitch_line, caps: ui.CAP_ROUND }
+    let goal_st = ui.canvas.StrokeStyle { width: 2.0, ink: ui.Color.with_alpha(p.text, 0.65), caps: ui.CAP_ROUND }
+
+    let x0 = r.x
+    let x1 = r.x + r.w
+    let y0 = r.y
+    let y1 = r.y + r.h
+    let mx = r.x + r.w * 0.5
+    let my = r.y + r.h * 0.5
+
+    // Outer touchlines & goal lines (4 strokes)
+    c.line(ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y0), line_st)
+    c.line(ui.canvas.Pt.new(x1, y0), ui.canvas.Pt.new(x1, y1), line_st)
+    c.line(ui.canvas.Pt.new(x1, y1), ui.canvas.Pt.new(x0, y1), line_st)
+    c.line(ui.canvas.Pt.new(x0, y1), ui.canvas.Pt.new(x0, y0), line_st)
+
+    // Halfway line + center circle + center spot (3 strokes)
+    c.line(ui.canvas.Pt.new(mx, y0), ui.canvas.Pt.new(mx, y1), line_st)
+    let center_r = r.h * 0.135
+    c.arc(ui.canvas.Pt.new(mx, my), center_r, 0.0, std.f32.TAU, line_st)
+    c.arc(ui.canvas.Pt.new(mx, my), 1.6, 0.0, std.f32.TAU, ui.canvas.StrokeStyle { width: 3.2, ink: p.pitch_line })
+
+    // Regulation 105x68m proportions for penalty area, 6-yard box, penalty spot, and goal.
+    let pen_w = r.w * 0.157
+    let pen_h = r.h * 0.593
+    let pen_y0 = my - pen_h * 0.5
+    let pen_y1 = my + pen_h * 0.5
+
+    let six_w = r.w * 0.052
+    let six_h = r.h * 0.269
+    let six_y0 = my - six_h * 0.5
+    let six_y1 = my + six_h * 0.5
+
+    let goal_d: f32 = 6.0
+    let goal_h = r.h * 0.115
+    let goal_y0 = my - goal_h * 0.5
+    let goal_y1 = my + goal_h * 0.5
+
+    let spot_off = r.w * 0.105
+
+    // Left penalty area, 6-yard box, spot, arc, goal (11 strokes)
+    c.line(ui.canvas.Pt.new(x0, pen_y0), ui.canvas.Pt.new(x0 + pen_w, pen_y0), line_st)
+    c.line(ui.canvas.Pt.new(x0 + pen_w, pen_y0), ui.canvas.Pt.new(x0 + pen_w, pen_y1), line_st)
+    c.line(ui.canvas.Pt.new(x0 + pen_w, pen_y1), ui.canvas.Pt.new(x0, pen_y1), line_st)
+    c.line(ui.canvas.Pt.new(x0, six_y0), ui.canvas.Pt.new(x0 + six_w, six_y0), line_st)
+    c.line(ui.canvas.Pt.new(x0 + six_w, six_y0), ui.canvas.Pt.new(x0 + six_w, six_y1), line_st)
+    c.line(ui.canvas.Pt.new(x0 + six_w, six_y1), ui.canvas.Pt.new(x0, six_y1), line_st)
+    c.arc(ui.canvas.Pt.new(x0 + spot_off, my), 1.5, 0.0, std.f32.TAU, ui.canvas.StrokeStyle { width: 3.0, ink: p.pitch_line })
+    c.arc(ui.canvas.Pt.new(x0 + spot_off, my), center_r, -0.92, 0.92, line_st)
+    c.line(ui.canvas.Pt.new(x0, goal_y0), ui.canvas.Pt.new(x0 - goal_d, goal_y0), goal_st)
+    c.line(ui.canvas.Pt.new(x0 - goal_d, goal_y0), ui.canvas.Pt.new(x0 - goal_d, goal_y1), goal_st)
+    c.line(ui.canvas.Pt.new(x0 - goal_d, goal_y1), ui.canvas.Pt.new(x0, goal_y1), goal_st)
+
+    // Right penalty area, 6-yard box, spot, arc, goal (11 strokes)
+    c.line(ui.canvas.Pt.new(x1, pen_y0), ui.canvas.Pt.new(x1 - pen_w, pen_y0), line_st)
+    c.line(ui.canvas.Pt.new(x1 - pen_w, pen_y0), ui.canvas.Pt.new(x1 - pen_w, pen_y1), line_st)
+    c.line(ui.canvas.Pt.new(x1 - pen_w, pen_y1), ui.canvas.Pt.new(x1, pen_y1), line_st)
+    c.line(ui.canvas.Pt.new(x1, six_y0), ui.canvas.Pt.new(x1 - six_w, six_y0), line_st)
+    c.line(ui.canvas.Pt.new(x1 - six_w, six_y0), ui.canvas.Pt.new(x1 - six_w, six_y1), line_st)
+    c.line(ui.canvas.Pt.new(x1 - six_w, six_y1), ui.canvas.Pt.new(x1, six_y1), line_st)
+    c.arc(ui.canvas.Pt.new(x1 - spot_off, my), 1.5, 0.0, std.f32.TAU, ui.canvas.StrokeStyle { width: 3.0, ink: p.pitch_line })
+    c.arc(ui.canvas.Pt.new(x1 - spot_off, my), center_r, std.f32.PI - 0.92, std.f32.PI + 0.92, line_st)
+    c.line(ui.canvas.Pt.new(x1, goal_y0), ui.canvas.Pt.new(x1 + goal_d, goal_y0), goal_st)
+    c.line(ui.canvas.Pt.new(x1 + goal_d, goal_y0), ui.canvas.Pt.new(x1 + goal_d, goal_y1), goal_st)
+    c.line(ui.canvas.Pt.new(x1 + goal_d, goal_y1), ui.canvas.Pt.new(x1, goal_y1), goal_st)
+}
+
+priv fn fallback_starter_pos(pos_id: u64, idx: u64, is_home: bool) -> (f64, f64) {
+    let base_x: f64 = match pos_id {
+        1u64 => 0.08
+        2u64 => 0.21
+        3u64 => 0.34
+        4u64 => 0.45
+        _ => 0.14 + (idx % 4u64).to_f64() * 0.10
+    }
+    let y: f64 = if pos_id == 1u64 {
+        0.50
+    } else {
+        0.16 + ((idx % 4u64).to_f64() / 3.0) * 0.68
+    }
+    if is_home { (base_x, y) } else { (1.0 - base_x, 1.0 - y) }
+}
+
+priv fn starter_coords(pl: sportsdesk.domain.LineupPlayer, idx: u64, is_home: bool) -> (f64, f64) {
+    if std.f64.is_finite(pl.pitch_x) && std.f64.is_finite(pl.pitch_y) && (pl.pitch_x > 0.0 || pl.pitch_y > 0.0) {
+        let nx = if pl.pitch_x > 1.0 { pl.pitch_x / 100.0 } else { pl.pitch_x }
+        let ny = if pl.pitch_y > 1.0 { pl.pitch_y / 100.0 } else { pl.pitch_y }
+        (nx, ny)
+    } else {
+        fallback_starter_pos(pl.position_id, idx, is_home)
+    }
+}
+
+priv fn paint_player_token(mut c: ui.canvas.Ctx, pt: ui.canvas.Pt, fill: ui.Color, rim: ui.Color, highlight: Option<ui.Color>) {
+    if highlight is .Some(hc) {
+        c.arc(pt, 13.0, 0.0, std.f32.TAU, ui.canvas.StrokeStyle { width: 2.4, ink: hc })
+    }
+    c.arc(pt, 4.5, 0.0, std.f32.TAU, ui.canvas.StrokeStyle { width: 9.0, ink: fill })
+    c.arc(pt, 9.0, 0.0, std.f32.TAU, ui.canvas.StrokeStyle { width: 1.8, ink: rim })
+}
+
+/// Renders match starting lineups on a native GPU pitch plus formation badges and starter rosters.
+pub fn draw_lineups_pitch<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    width: f32,
+    height: f32,
+    p: Palette,
+    lineups: sportsdesk.domain.MatchLineups,
+) {
+    let safe_w = std.f32.max(width, 280.0)
+    let safe_h = std.f32.max(height, 180.0)
+
+    let pitch_wrap_st = v.style(ui.Style {
+        bg: .Some(p.pitch_dark)
+        border: .Some(p.glass_border)
+        border_w: 1.0
+        radius: 14.0
+        squircle: true
+        clip_children: true
+    })
+    let sub_st = st_subhead(mut v, p)
+    let body_st = st_body(mut v, p)
+    let muted_st = st_muted(mut v, p)
+    let mono_st = st_mono_stat(mut v, p)
+    let card_st = st_card(mut v, p)
+
+    let home_form = if lineups.home_formation.is_empty() { "—" } else { lineups.home_formation.clone() }
+    let away_form = if lineups.away_formation.is_empty() { "—" } else { lineups.away_formation.clone() }
+    let status_lbl = if lineups.home_confirmed && lineups.away_confirmed {
+        "Составы подтверждены"
+    } else {
+        "Ориентировочные составы"
+    }
+
+    v.col(key, ui.Box { gap: 10.0 }) { mut v =>
+        v.row("form_hdr", ui.Box { w: ui.Sizing.fixed(safe_w), justify: .SpaceBetween, align: .Center }) { mut v =>
+            v.row("hf", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 8.0, align: .Center }) { mut v =>
+                pill_badge(mut v, "hf_b", "Хозяева · $home_form", p, .Accent)
+                if !lineups.home_coach.is_empty() {
+                    v.text_box("hc", lineups.home_coach, ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
+                }
+            }
+            v.text_box("st", status_lbl, ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
+            v.row("af", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 8.0, align: .Center }) { mut v =>
+                if !lineups.away_coach.is_empty() {
+                    v.text_box("ac", lineups.away_coach, ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
+                }
+                pill_badge(mut v, "af_b", "Гости · $away_form", p, .Warn)
+            }
+        }
+
+        v.stack("field", ui.Box { w: ui.Sizing.fixed(safe_w), h: ui.Sizing.fixed(safe_h), style: pitch_wrap_st }) { mut v =>
+            v.canvas_static("base", ui.Size { w: safe_w, h: safe_h }) { mut c =>
+                paint_pitch_base(mut c, p)
+            }
+            // 22 starters x <= 3 strokes = <= 66 strokes (<< 256).
+            v.canvas_static("xi", ui.Size { w: safe_w, h: safe_h }) { mut c =>
+                let rim = ui.Color.with_alpha(p.text, 0.90)
+                let h_lim = if lineups.home_starters.len() > 11u64 { 11u64 } else { lineups.home_starters.len() }
+                for i in 0u64..h_lim {
+                    let (nx, ny) = starter_coords(lineups.home_starters[i], i, true)
+                    let pt = pitch_to_canvas(c.bounds, nx, ny)
+                    let cap_hl: Option<ui.Color> = if lineups.home_starters[i].is_captain { .Some(p.warning) } else { .None }
+                    paint_player_token(mut c, pt, p.team_home, rim, cap_hl)
+                }
+                let a_lim = if lineups.away_starters.len() > 11u64 { 11u64 } else { lineups.away_starters.len() }
+                for i in 0u64..a_lim {
+                    let (nx, ny) = starter_coords(lineups.away_starters[i], i, false)
+                    let pt = pitch_to_canvas(c.bounds, nx, ny)
+                    let cap_hl: Option<ui.Color> = if lineups.away_starters[i].is_captain { .Some(p.warning) } else { .None }
+                    paint_player_token(mut c, pt, p.team_away, rim, cap_hl)
+                }
+            }
+        }
+
+        // Two-column starter + shirt number sheet below pitch
+        v.row("rosters", ui.Box { w: ui.Sizing.fixed(safe_w), gap: 12.0 }) { mut v =>
+            v.col("home_xi", ui.Box { style: card_st, gap: 4.0 }) { mut v =>
+                v.text("hh", "Старт хозяев ($home_form)", sub_st)
+                for i in 0u64..lineups.home_starters.len() {
+                    let cap = if lineups.home_starters[i].is_captain { " (К)" } else { "" }
+                    v.row_ix(i, ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                        v.text_box("num", "#${lineups.home_starters[i].shirt_number}", ui.Sizing.fixed(30.0), ui.Sizing.hug(), mono_st)
+                        v.text_box("nm", "${lineups.home_starters[i].name}$cap", ui.Sizing.hug(), ui.Sizing.hug(), body_st)
+                    }
+                }
+            }
+            v.col("away_xi", ui.Box { style: card_st, gap: 4.0 }) { mut v =>
+                v.text("ah", "Старт гостей ($away_form)", sub_st)
+                for i in 0u64..lineups.away_starters.len() {
+                    let cap = if lineups.away_starters[i].is_captain { " (К)" } else { "" }
+                    v.row_ix(i, ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                        v.text_box("num", "#${lineups.away_starters[i].shirt_number}", ui.Sizing.fixed(30.0), ui.Sizing.hug(), mono_st)
+                        v.text_box("nm", "${lineups.away_starters[i].name}$cap", ui.Sizing.hug(), ui.Sizing.hug(), body_st)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn shot_outcome_ru(outcome: str, is_goal: bool) -> str {
+    if is_goal { return "Гол" }
+    let k = sportsdesk.domain.ascii_lower(outcome.trim())
+    match k {
+        "goal" => "Гол"
+        "saved" | "save" => "Сэйв"
+        "post" | "woodwork" => "Штанга"
+        "blocked" | "block" => "Блок"
+        "off_target" | "missed" | "wide" => "Мимо"
+        _ => if outcome.is_empty() { "Удар" } else { outcome.clone() }
+    }
+}
+
+/// Interactive 105x68m shot map scaled by xG (filled circle for goals, ring for non-goals)
+/// plus clickable shot selector strip and selected-shot telemetry inspector below.
+pub fn draw_shot_map<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    width: f32,
+    height: f32,
+    p: Palette,
+    shots: [sportsdesk.domain.ShotPoint],
+    home_id: str,
+    selected_idx: Option<u64>,
+    on_select: u64 -> Msg,
+) {
+    let safe_w = std.f32.max(width, 280.0)
+    let safe_h = std.f32.max(height, 180.0)
+
+    let pitch_wrap_st = v.style(ui.Style {
+        bg: .Some(p.pitch_dark)
+        border: .Some(p.glass_border)
+        border_w: 1.0
+        radius: 14.0
+        squircle: true
+        clip_children: true
+    })
+    let card_st = st_card(mut v, p)
+    let pill_idle = st_pill(mut v, p)
+    let pill_sel = st_pill_active(mut v, p)
+    let sub_st = st_subhead(mut v, p)
+    let muted_st = st_muted(mut v, p)
+    let mono_st = st_mono_stat(mut v, p)
+
+    v.col(key, ui.Box { gap: 10.0 }) { mut v =>
+        v.stack("shot_pitch", ui.Box { w: ui.Sizing.fixed(safe_w), h: ui.Sizing.fixed(safe_h), style: pitch_wrap_st }) { mut v =>
+            v.canvas_static("base", ui.Size { w: safe_w, h: safe_h }) { mut c =>
+                paint_pitch_base(mut c, p)
+            }
+            // Cap at 80 shots -> <= 240 strokes (< 256).
+            v.canvas_static("markers", ui.Size { w: safe_w, h: safe_h }) { mut c =>
+                let lim = if shots.len() > 80u64 { 80u64 } else { shots.len() }
+                let white_rim = ui.Color.with_alpha(p.text, 0.92)
+                for i in 0u64..lim {
+                    let pt = pitch_to_canvas(c.bounds, shots[i].x, shots[i].y)
+                    let col = if shots[i].team_id == home_id { p.team_home } else { p.team_away }
+                    let raw_xg = shots[i].xg
+                    let xg_c = if std.f64.is_finite(raw_xg) { std.f64.clamp(raw_xg, 0.02, 0.95).to_f32() } else { 0.08 }
+                    let rad = 4.0 + xg_c * 9.5
+                    let is_sel = if selected_idx is .Some(si) { si == i } else { false }
+                    if is_sel {
+                        c.arc(pt, rad + 4.0, 0.0, std.f32.TAU, ui.canvas.StrokeStyle { width: 2.2, ink: p.warning })
+                    }
+                    if shots[i].is_goal {
+                        c.arc(pt, rad * 0.5, 0.0, std.f32.TAU, ui.canvas.StrokeStyle { width: rad, ink: col })
+                        c.arc(pt, rad, 0.0, std.f32.TAU, ui.canvas.StrokeStyle { width: 1.8, ink: white_rim })
+                    } else {
+                        c.arc(pt, rad, 0.0, std.f32.TAU, ui.canvas.StrokeStyle { width: 2.2, ink: col })
+                    }
+                }
+            }
+        }
+
+        // Selected shot detail card
+        if selected_idx is .Some(si) && si < shots.len() {
+            let is_goal = shots[si].is_goal
+            let outcome_lbl = shot_outcome_ru(shots[si].outcome, is_goal)
+            let mx = std.f64.round(std.f64.clamp(shots[si].x, 0.0, 1.0) * 105.0).to_u64()
+            let my = std.f64.round(std.f64.clamp(shots[si].y, 0.0, 1.0) * 68.0).to_u64()
+            let xg_lbl = fmt_f64_fixed(shots[si].xg, 2u64)
+            v.row("shot_info", ui.Box { w: ui.Sizing.fixed(safe_w), style: card_st, justify: .SpaceBetween, align: .Center }) { mut v =>
+                v.row("left", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 8.0, align: .Center }) { mut v =>
+                    pill_badge(mut v, "out", outcome_lbl, p, if is_goal { .Win } else { .Neutral })
+                    v.text_box("pl", "${shots[si].player_name} · ${shots[si].minute}′", ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
+                }
+                v.row("right", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 12.0, align: .Center }) { mut v =>
+                    v.text_box("xg", "xG $xg_lbl", ui.Sizing.hug(), ui.Sizing.hug(), mono_st)
+                    v.text_box("xy", "${mx}м × ${my}м", ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
+                }
+            }
+        }
+
+        // Interactive shot selector chips (up to 12 shots per strip)
+        let chip_lim = if shots.len() > 12u64 { 12u64 } else { shots.len() }
+        v.row("shot_strip", ui.Box { w: ui.Sizing.fixed(safe_w), gap: 6.0, align: .Center }) { mut v =>
+            for i in 0u64..chip_lim {
+                let is_sel = if selected_idx is .Some(si) { si == i } else { false }
+                let st = if is_sel { pill_sel } else { pill_idle }
+                let tag = if shots[i].is_goal {
+                    "★ ${shots[i].minute}′ ${shots[i].player_name}"
+                } else {
+                    "${shots[i].minute}′ ${shots[i].player_name}"
+                }
+                v.button_box("sh$i", tag, ui.Sizing.hug(), ui.Sizing.hug(), st, on_select(i))
+            }
+        }
+    }
+}
+
+priv fn paint_tactic_arrow(mut c: ui.canvas.Ctx, from: ui.canvas.Pt, to: ui.canvas.Pt, color: ui.Color) {
+    let dx = to.x - from.x
+    let dy = to.y - from.y
+    let len = std.f32.sqrt(dx * dx + dy * dy)
+    if len < 4.0 { return }
+    let shaft_st = ui.canvas.StrokeStyle { width: 2.6, ink: color, caps: ui.CAP_ROUND }
+    c.line(from, to, shaft_st)
+    let angle = std.f32.atan2(dy, dx)
+    let head_len: f32 = 10.0
+    let spread: f32 = 0.52
+    let left = ui.canvas.Pt.new(
+        to.x - head_len * std.f32.cos(angle - spread),
+        to.y - head_len * std.f32.sin(angle - spread),
+    )
+    let right = ui.canvas.Pt.new(
+        to.x - head_len * std.f32.cos(angle + spread),
+        to.y - head_len * std.f32.sin(angle + spread),
+    )
+    c.line(to, left, shaft_st)
+    c.line(to, right, shaft_st)
+}
+
+/// Interactive tactical pitch board displaying home/away player tokens, selected player halo,
+/// directional arrows with arrowheads, and live meter-scale coordinate overlays.
+pub fn draw_tactics_board<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    width: f32,
+    height: f32,
+    p: Palette,
+    scheme: sportsdesk.domain.TacticScheme,
+    selected_player: Option<str>,
+    arrow_mode: bool,
+    arrow_from: Option<sportsdesk.domain.PitchPoint>,
+) {
+    let safe_w = std.f32.max(width, 300.0)
+    let safe_h = std.f32.max(height, 200.0)
+
+    let pitch_wrap_st = v.style(ui.Style {
+        bg: .Some(p.pitch_dark)
+        border: .Some(p.glass_border)
+        border_w: 1.0
+        radius: 14.0
+        squircle: true
+        clip_children: true
+    })
+    let card_st = st_card(mut v, p)
+    let sub_st = st_subhead(mut v, p)
+    let muted_st = st_muted(mut v, p)
+    let mono_st = st_mono_stat(mut v, p)
+
+    let home_tid = if !scheme.players.is_empty() { scheme.players[0u64].team_id.clone() } else { "" }
+
+    v.col(key, ui.Box { gap: 10.0 }) { mut v =>
+        v.row("tac_hdr", ui.Box { w: ui.Sizing.fixed(safe_w), justify: .SpaceBetween, align: .Center }) { mut v =>
+            v.row("title_row", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 8.0, align: .Center }) { mut v =>
+                v.text_box("t", scheme.title, ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
+                if !scheme.home_formation.is_empty() {
+                    pill_badge(mut v, "hf", scheme.home_formation, p, .Accent)
+                }
+                if !scheme.away_formation.is_empty() {
+                    pill_badge(mut v, "af", scheme.away_formation, p, .Warn)
+                }
+            }
+            v.row("mode_row", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 8.0, align: .Center }) { mut v =>
+                let mode_lbl = if arrow_mode { "Режим стрелок" } else { "Расстановка" }
+                pill_badge(mut v, "mode", mode_lbl, p, if arrow_mode { .Warn } else { .Neutral })
+                v.text_box("arr_cnt", "Стрелок: ${scheme.arrows.len()}", ui.Sizing.hug(), ui.Sizing.hug(), mono_st)
+            }
+        }
+
+        v.stack("tactics_pitch", ui.Box { w: ui.Sizing.fixed(safe_w), h: ui.Sizing.fixed(safe_h), style: pitch_wrap_st }) { mut v =>
+            v.canvas_static("base", ui.Size { w: safe_w, h: safe_h }) { mut c =>
+                paint_pitch_base(mut c, p)
+            }
+
+            // Arrows layer: cap at 75 arrows x 3 strokes = 225 strokes + 1 start ring = 226 (< 256).
+            v.canvas_static("arrows", ui.Size { w: safe_w, h: safe_h }) { mut c =>
+                let alim = if scheme.arrows.len() > 75u64 { 75u64 } else { scheme.arrows.len() }
+                for i in 0u64..alim {
+                    let fpt = pitch_to_canvas(c.bounds, scheme.arrows[i].from.x, scheme.arrows[i].from.y)
+                    let tpt = pitch_to_canvas(c.bounds, scheme.arrows[i].to.x, scheme.arrows[i].to.y)
+                    paint_tactic_arrow(mut c, fpt, tpt, p.warning)
+                }
+                if arrow_mode && arrow_from is .Some(af) {
+                    let spt = pitch_to_canvas(c.bounds, af.x, af.y)
+                    let ring_st = ui.canvas.StrokeStyle {
+                        width: 2.2
+                        ink: p.warning
+                        dash_period: 5.0
+                        dash_duty: 0.55
+                        caps: ui.CAP_DASH
+                    }
+                    c.arc(spt, 11.0, 0.0, std.f32.TAU, ring_st)
+                }
+            }
+
+            // Player tokens layer: up to 30 positioned players x <= 3 strokes = <= 90 strokes (< 256).
+            v.canvas_static("tokens", ui.Size { w: safe_w, h: safe_h }) { mut c =>
+                let rim = ui.Color.with_alpha(p.text, 0.92)
+                let drawn: u64 = 0u64
+                for pl in scheme.players {
+                    if drawn >= 30u64 { break }
+                    let .Some(pos) = pl.position else { continue }
+                    let pt = pitch_to_canvas(c.bounds, pos.x, pos.y)
+                    let fill = if pl.team_id == home_tid { p.team_home } else { p.team_away }
+                    let is_sel = if selected_player is .Some(sk) { sk == pl.key } else { false }
+                    let hl: Option<ui.Color> = if is_sel { .Some(p.warning) } else { .None }
+                    paint_player_token(mut c, pt, fill, rim, hl)
+                    drawn += 1u64
+                }
+            }
+        }
+
+        // Coordinate inspector bar below tactical board
+        v.row("coord_bar", ui.Box { w: ui.Sizing.fixed(safe_w), style: card_st, justify: .SpaceBetween, align: .Center }) { mut v =>
+            let sel_info = if selected_player is .Some(sk) {
+                let found_txt = "Игрок не найден"
+                for pl in scheme.players {
+                    if pl.key == sk {
+                        if pl.position is .Some(pos) {
+                            let mx = std.f64.round(pos.x * 105.0).to_u64()
+                            let my = std.f64.round(pos.y * 68.0).to_u64()
+                            found_txt = "#${pl.shirt} ${pl.name} · (${mx}м, ${my}м)"
+                        } else {
+                            found_txt = "#${pl.shirt} ${pl.name} · на скамейке"
+                        }
+                        break
+                    }
+                }
+                found_txt
+            } else {
+                "Выберите игрока для перемещения или включите режим стрелок"
+            }
+            v.text_box("sel", sel_info, ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
+
+            let arrow_info = if arrow_mode && arrow_from is .Some(af) {
+                let ax = std.f64.round(af.x * 105.0).to_u64()
+                let ay = std.f64.round(af.y * 68.0).to_u64()
+                "Старт стрелки: ${ax}м, ${ay}м"
+            } else {
+                "Поле 105 × 68 м"
+            }
+            v.text_box("arr_coord", arrow_info, ui.Sizing.hug(), ui.Sizing.hug(), mono_st)
+        }
+    }
+}

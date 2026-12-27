@@ -1,0 +1,858 @@
+/// Native Direct3D 12 design system for SportsDesk 3.0.
+/// Ports all Modern YouTube + Liquid Glass tokens from SportsDesk 2.3.0 (`src/tokens.css`)
+/// into pure Blood `ui.Color` / `ui.Style` / `ui.View` primitives tuned for Windows Direct3D 12
+/// and DirectWrite (zero `Style.frost`, `ui.FACE_TABULAR_MONO` for numeric alignment).
+namespace sportsdesk.app
+
+/// Visual color scheme for the desktop window.
+@derive(Copy, Eq, Show)
+pub enum Scheme {
+    Dark
+    Light
+}
+
+/// Tournament-aware accent palette (only accent tokens change per competition).
+@derive(Copy, Eq, Show)
+pub enum AccentTheme {
+    Neutral
+    Epl
+    LaLiga
+    SerieA
+    Bundesliga
+    Ligue1
+    Mls
+    F1
+    Ucl
+}
+
+/// Semantic badge tone for status pills and chips.
+@derive(Copy, Eq, Show)
+pub enum BadgeTone {
+    Neutral
+    Accent
+    Live
+    Win
+    Warn
+    Loss
+}
+
+/// Complete resolved SportsDesk color palette for a `(Scheme, AccentTheme)` pair.
+@derive(Copy, Eq)
+pub struct Palette {
+    pub scheme: Scheme
+    pub bg: ui.Color
+    pub surface1: ui.Color
+    pub surface2: ui.Color
+    pub surface3: ui.Color
+    pub scrim: ui.Color
+    pub border: ui.Color
+    pub border_strong: ui.Color
+    pub text: ui.Color
+    pub text_secondary: ui.Color
+    pub text_tertiary: ui.Color
+    pub text_disabled: ui.Color
+    pub accent: ui.Color
+    pub accent_soft: ui.Color
+    pub on_accent: ui.Color
+    pub live: ui.Color
+    pub on_live: ui.Color
+    pub win: ui.Color
+    pub draw: ui.Color
+    pub loss: ui.Color
+    pub warning: ui.Color
+    pub error: ui.Color
+    pub chart1: ui.Color
+    pub chart2: ui.Color
+    pub chart3: ui.Color
+    pub chart4: ui.Color
+    pub chart5: ui.Color
+    pub chart6: ui.Color
+    pub chart7: ui.Color
+    pub chart8: ui.Color
+    pub team_home: ui.Color
+    pub team_away: ui.Color
+    pub tyre_soft: ui.Color
+    pub tyre_medium: ui.Color
+    pub tyre_hard: ui.Color
+    pub tyre_inter: ui.Color
+    pub tyre_wet: ui.Color
+    pub tyre_unknown: ui.Color
+    pub glass_surface: ui.Color
+    pub glass_border: ui.Color
+    pub hero_top: ui.Color
+    pub hero_bottom: ui.Color
+    pub pitch_dark: ui.Color
+    pub pitch_light: ui.Color
+    pub pitch_line: ui.Color
+}
+
+/// Converts a 24-bit `0xRRGGBB` sRGB hex literal and alpha `[0.0, 1.0]` into linear `ui.Color`.
+pub fn color_hex(hex: u32, alpha: f32) -> ui.Color {
+    ui.Color.from_rgb(hex, ui.clamp01(alpha))
+}
+
+/// Maps a SportsDesk `Scheme` to `ui.tokens.Theme`.
+pub fn ui_theme(scheme: Scheme) -> ui.tokens.Theme {
+    match scheme {
+        .Dark => ui.tokens.Theme.Dark
+        .Light => ui.tokens.Theme.Light
+    }
+}
+
+/// Parses a persisted scheme string (`"light"` vs `"dark"`).
+pub fn scheme_from_str(s: str) -> Scheme {
+    if sportsdesk.domain.ascii_lower(s.trim()) == "light" {
+        .Light
+    } else {
+        .Dark
+    }
+}
+
+/// Resolves the tournament accent theme for a competition ID or theme slug.
+pub fn accent_for_competition(comp_id: str) -> AccentTheme {
+    let key = sportsdesk.domain.ascii_lower(comp_id.trim())
+    match key {
+        "l_4wfciz" | "epl" => .Epl
+        "l_0erfuf" | "laliga" => .LaLiga
+        "l_0alvwf" | "seriea" => .SerieA
+        "l_1isor4" | "bundesliga" => .Bundesliga
+        "l_3fjful" | "ligue1" => .Ligue1
+        "l_0eg6c9" | "mls" => .Mls
+        "f1" | "formula1" => .F1
+        "l_0bfbko" | "l_38d9ha" | "l_2wz2tt" | "l_1xltp0" | "ucl" | "uel" | "uecl" | "wc" => .Ucl
+        _ => .Neutral
+    }
+}
+
+priv fn accent_tokens(scheme: Scheme, accent: AccentTheme) -> (ui.Color, ui.Color, ui.Color) {
+    match scheme {
+        .Dark => {
+            let on_dark = color_hex(0x0f0f11u32, 1.0)
+            match accent {
+                .Neutral => (color_hex(0x6aabffu32, 1.0), color_hex(0x1e2838u32, 1.0), on_dark)
+                .Epl => (color_hex(0x6aabffu32, 1.0), color_hex(0x1e2838u32, 1.0), on_dark)
+                .LaLiga => (color_hex(0xb8ef70u32, 1.0), color_hex(0x26311fu32, 1.0), on_dark)
+                .SerieA => (color_hex(0x54c7f0u32, 1.0), color_hex(0x1b2d36u32, 1.0), on_dark)
+                .Bundesliga => (color_hex(0xff7a59u32, 1.0), color_hex(0x332220u32, 1.0), on_dark)
+                .Ligue1 => (color_hex(0xcdd2ffu32, 1.0), color_hex(0x292b3au32, 1.0), on_dark)
+                .Mls => (color_hex(0x7ce2cdu32, 1.0), color_hex(0x1f312fu32, 1.0), on_dark)
+                .F1 => (color_hex(0xff615bu32, 1.0), color_hex(0x342022u32, 1.0), on_dark)
+                .Ucl => (color_hex(0xb1a6ffu32, 1.0), color_hex(0x282638u32, 1.0), on_dark)
+            }
+        }
+        .Light => {
+            let on_light = color_hex(0xffffffu32, 1.0)
+            match accent {
+                .Neutral => (color_hex(0x165ca8u32, 1.0), color_hex(0xdfe9f6u32, 1.0), on_light)
+                .Epl => (color_hex(0x1e58a3u32, 1.0), color_hex(0xe0e9f5u32, 1.0), on_light)
+                .LaLiga => (color_hex(0x356e12u32, 1.0), color_hex(0xe3ece0u32, 1.0), on_light)
+                .SerieA => (color_hex(0x136196u32, 1.0), color_hex(0xddeaf3u32, 1.0), on_light)
+                .Bundesliga => (color_hex(0xb33f1bu32, 1.0), color_hex(0xf5e4dfu32, 1.0), on_light)
+                .Ligue1 => (color_hex(0x3a3f8fu32, 1.0), color_hex(0xe3e5f2u32, 1.0), on_light)
+                .Mls => (color_hex(0x0b7361u32, 1.0), color_hex(0xdceee9u32, 1.0), on_light)
+                .F1 => (color_hex(0xc22b24u32, 1.0), color_hex(0xf7e2e1u32, 1.0), on_light)
+                .Ucl => (color_hex(0x4a3fa8u32, 1.0), color_hex(0xe6e4f4u32, 1.0), on_light)
+            }
+        }
+    }
+}
+
+/// Builds the full resolved SportsDesk `Palette` matching `src/tokens.css` 1:1.
+pub fn palette(scheme: Scheme, accent: AccentTheme) -> Palette {
+    let (acc, acc_soft, on_acc) = accent_tokens(scheme, accent)
+    let tyre_soft = color_hex(0xfa6868u32, 1.0)
+    let tyre_medium = color_hex(0xe7c64bu32, 1.0)
+    let tyre_hard = color_hex(0xc7d0dcu32, 1.0)
+    let tyre_inter = color_hex(0x5bd290u32, 1.0)
+    let tyre_wet = color_hex(0x5aabffu32, 1.0)
+    let tyre_unknown = color_hex(0x8190a2u32, 1.0)
+
+    match scheme {
+        .Dark => {
+            let c1 = color_hex(0x6aabffu32, 1.0)
+            let c2 = color_hex(0xff7a59u32, 1.0)
+            Palette {
+                scheme
+                bg: color_hex(0x0f0f11u32, 1.0)
+                surface1: color_hex(0x18191cu32, 1.0)
+                surface2: color_hex(0x23252au32, 1.0)
+                surface3: color_hex(0x2d3037u32, 1.0)
+                scrim: color_hex(0x05080eu32, 0.74)
+                border: color_hex(0x262930u32, 1.0)
+                border_strong: color_hex(0x383c46u32, 1.0)
+                text: color_hex(0xf4f6fbu32, 1.0)
+                text_secondary: color_hex(0xb4bac5u32, 1.0)
+                text_tertiary: color_hex(0x8d95a5u32, 1.0)
+                text_disabled: color_hex(0x646b78u32, 1.0)
+                accent: acc
+                accent_soft: acc_soft
+                on_accent: on_acc
+                live: color_hex(0xff615bu32, 1.0)
+                on_live: color_hex(0x0f0f11u32, 1.0)
+                win: color_hex(0x22c55eu32, 1.0)
+                draw: color_hex(0xb4bac5u32, 1.0)
+                loss: color_hex(0xff6868u32, 1.0)
+                warning: color_hex(0xe9c477u32, 1.0)
+                error: color_hex(0xff6868u32, 1.0)
+                chart1: c1
+                chart2: c2
+                chart3: color_hex(0xb8ef70u32, 1.0)
+                chart4: color_hex(0xb1a6ffu32, 1.0)
+                chart5: color_hex(0x54c7f0u32, 1.0)
+                chart6: color_hex(0xe9c477u32, 1.0)
+                chart7: color_hex(0xff615bu32, 1.0)
+                chart8: color_hex(0x7ce2cdu32, 1.0)
+                team_home: c1
+                team_away: c2
+                tyre_soft
+                tyre_medium
+                tyre_hard
+                tyre_inter
+                tyre_wet
+                tyre_unknown
+                glass_surface: ui.Color.srgb(28u8, 30u8, 35u8, 0.86)
+                glass_border: ui.Color.srgb(255u8, 255u8, 255u8, 0.08)
+                hero_top: color_hex(0x1e2128u32, 1.0)
+                hero_bottom: color_hex(0x16171bu32, 1.0)
+                pitch_dark: color_hex(0x163a28u32, 1.0)
+                pitch_light: color_hex(0x1c4732u32, 1.0)
+                pitch_line: ui.Color.srgb(244u8, 246u8, 251u8, 0.44)
+            }
+        }
+        .Light => {
+            let c1 = color_hex(0x1e58a3u32, 1.0)
+            let c2 = color_hex(0xb33f1bu32, 1.0)
+            Palette {
+                scheme
+                bg: color_hex(0xf4f6f9u32, 1.0)
+                surface1: color_hex(0xffffffu32, 1.0)
+                surface2: color_hex(0xebeef4u32, 1.0)
+                surface3: color_hex(0xf9fafcu32, 1.0)
+                scrim: color_hex(0x0b1220u32, 0.52)
+                border: color_hex(0xd8dfe9u32, 1.0)
+                border_strong: color_hex(0xb8c3d4u32, 1.0)
+                text: color_hex(0x111827u32, 1.0)
+                text_secondary: color_hex(0x4c596du32, 1.0)
+                text_tertiary: color_hex(0x647082u32, 1.0)
+                text_disabled: color_hex(0x96a0b0u32, 1.0)
+                accent: acc
+                accent_soft: acc_soft
+                on_accent: on_acc
+                live: color_hex(0xc22b24u32, 1.0)
+                on_live: color_hex(0xffffffu32, 1.0)
+                win: color_hex(0x176c40u32, 1.0)
+                draw: color_hex(0x4c596du32, 1.0)
+                loss: color_hex(0xb3261eu32, 1.0)
+                warning: color_hex(0x855600u32, 1.0)
+                error: color_hex(0xb3261eu32, 1.0)
+                chart1: c1
+                chart2: c2
+                chart3: color_hex(0x356e12u32, 1.0)
+                chart4: color_hex(0x4a3fa8u32, 1.0)
+                chart5: color_hex(0x136196u32, 1.0)
+                chart6: color_hex(0x855600u32, 1.0)
+                chart7: color_hex(0xc22b24u32, 1.0)
+                chart8: color_hex(0x0b7361u32, 1.0)
+                team_home: c1
+                team_away: c2
+                tyre_soft
+                tyre_medium
+                tyre_hard
+                tyre_inter
+                tyre_wet
+                tyre_unknown
+                glass_surface: ui.Color.srgb(255u8, 255u8, 255u8, 0.90)
+                glass_border: ui.Color.srgb(15u8, 23u8, 42u8, 0.10)
+                hero_top: color_hex(0xffffffu32, 1.0)
+                hero_bottom: color_hex(0xeef2f8u32, 1.0)
+                pitch_dark: color_hex(0x216141u32, 1.0)
+                pitch_light: color_hex(0x27714cu32, 1.0)
+                pitch_line: ui.Color.srgb(255u8, 255u8, 255u8, 0.68)
+            }
+        }
+    }
+}
+
+/// Cycles through `chart1..chart8` for multi-series visualizations.
+pub fn chart_color(p: Palette, idx: u64) -> ui.Color {
+    match idx % 8u64 {
+        0u64 => p.chart1
+        1u64 => p.chart2
+        2u64 => p.chart3
+        3u64 => p.chart4
+        4u64 => p.chart5
+        5u64 => p.chart6
+        6u64 => p.chart7
+        _ => p.chart8
+    }
+}
+
+/// Returns the official Formula 1 tyre compound color from `p`.
+pub fn tyre_color(p: Palette, compound: str) -> ui.Color {
+    let key = sportsdesk.domain.ascii_lower(compound.trim())
+    match key {
+        "soft" | "s" => p.tyre_soft
+        "medium" | "m" => p.tyre_medium
+        "hard" | "h" => p.tyre_hard
+        "intermediate" | "inter" | "i" => p.tyre_inter
+        "wet" | "w" => p.tyre_wet
+        _ => p.tyre_unknown
+    }
+}
+
+/// Formats a finite `f64` with fixed decimal digits (0..=3) for clean tabular numeric UI labels.
+pub fn fmt_f64_fixed(v: f64, decimals: u64) -> str {
+    if !std.f64.is_finite(v) { return "—" }
+    let neg = v < 0.0
+    let abs_v = std.f64.abs(v)
+    let d = if decimals > 3u64 { 3u64 } else { decimals }
+    if d == 0u64 {
+        let whole = std.f64.round(abs_v).to_u64()
+        return if neg && whole > 0u64 { "-$whole" } else { "$whole" }
+    }
+    let mult: u64 = if d == 1u64 { 10u64 } else if d == 2u64 { 100u64 } else { 1000u64 }
+    let scaled = std.f64.round(abs_v * mult.to_f64()).to_u64()
+    let whole = scaled / mult
+    let frac = scaled % mult
+    let out = std.bytes.Bytes.with_capacity(16u64)
+    if neg && scaled > 0u64 { out.push_byte('-') }
+    out.push_u64(whole)
+    out.push_byte('.')
+    if d == 1u64 {
+        out.push_byte('0' + frac.to_u8())
+    } else if d == 2u64 {
+        out.push_byte('0' + (frac / 10u64).to_u8())
+        out.push_byte('0' + (frac % 10u64).to_u8())
+    } else {
+        out.push_byte('0' + (frac / 100u64).to_u8())
+        out.push_byte('0' + ((frac / 10u64) % 10u64).to_u8())
+        out.push_byte('0' + (frac % 10u64).to_u8())
+    }
+    out.into_str() ?? "0"
+}
+
+/// Formats an F1 lap duration in seconds as `M:SS.mmm` (or `SS.mmm` under 60s).
+pub fn fmt_lap_time(seconds: f64) -> str {
+    if !std.f64.is_finite(seconds) || seconds <= 0.0 { return "—" }
+    let total_ms = std.f64.round(seconds * 1000.0).to_u64()
+    let mins = total_ms / 60_000u64
+    let rem_ms = total_ms % 60_000u64
+    let secs = rem_ms / 1_000u64
+    let ms = rem_ms % 1_000u64
+    let out = std.bytes.Bytes.with_capacity(12u64)
+    if mins > 0u64 {
+        out.push_u64(mins)
+        out.push_byte(':')
+        out.push_byte('0' + (secs / 10u64).to_u8())
+        out.push_byte('0' + (secs % 10u64).to_u8())
+    } else {
+        out.push_u64(secs)
+    }
+    out.push_byte('.')
+    out.push_byte('0' + (ms / 100u64).to_u8())
+    out.push_byte('0' + ((ms / 10u64) % 10u64).to_u8())
+    out.push_byte('0' + (ms % 10u64).to_u8())
+    out.into_str() ?? "—"
+}
+
+// ---------------------------------------------------------------------------
+// Reusable Native Direct3D 12 Liquid Glass Style Builders (NO Style.frost!)
+// ---------------------------------------------------------------------------
+
+priv fn shadow_strength(p: Palette) -> f32 {
+    match p.scheme {
+        .Dark => 0.28
+        .Light => 0.08
+    }
+}
+
+/// Standard SportsDesk surface card (`radius: 14`, squircle, subtle 1px glass border).
+pub fn st_card<Msg>(mut v: ui.View<Msg>, p: Palette) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(p.surface1)
+        border: .Some(p.glass_border)
+        border_w: 1.0
+        radius: 14.0
+        squircle: true
+        pad: ui.Insets.all(14.0)
+        shadow_blur: 10.0
+        shadow_dy: 2.0
+        shadow_alpha: shadow_strength(p)
+    })
+}
+
+/// Elevated glass card for floating popovers, drawers, and highlighted modules.
+pub fn st_card_raised<Msg>(mut v: ui.View<Msg>, p: Palette) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(p.glass_surface)
+        border: .Some(p.border_strong)
+        border_w: 1.0
+        radius: 16.0
+        squircle: true
+        pad: ui.Insets.all(16.0)
+        shadow_blur: 20.0
+        shadow_dy: 6.0
+        shadow_alpha: shadow_strength(p) * 1.4
+    })
+}
+
+/// Interactive clickable card with smooth sRGB hover/press elevation.
+pub fn st_card_clickable<Msg>(mut v: ui.View<Msg>, p: Palette) -> ui.StyleId {
+    let hov = ui.Color.over_srgb(p.surface1, p.text, 0.05)
+    let prs = ui.Color.over_srgb(p.surface1, p.text, 0.10)
+    v.style(ui.Style {
+        bg: .Some(p.surface1)
+        hover_bg: .Some(hov)
+        pressed_bg: .Some(prs)
+        border: .Some(p.glass_border)
+        hover_border: .Some(p.border_strong)
+        border_w: 1.0
+        radius: 14.0
+        squircle: true
+        pad: ui.Insets.all(14.0)
+        shadow_blur: 10.0
+        shadow_dy: 2.0
+        shadow_alpha: shadow_strength(p)
+    })
+}
+
+/// Showcase hero card with vertical Liquid Glass gradient and subtle rim highlight.
+pub fn st_hero_card<Msg>(mut v: ui.View<Msg>, p: Palette) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(p.hero_top)
+        gradient: .Some(ui.Gradient {
+            from: p.hero_top
+            to: p.hero_bottom
+            vertical: true
+            rim_alpha: 0.12
+        })
+        border: .Some(p.glass_border)
+        border_w: 1.0
+        radius: 16.0
+        squircle: true
+        pad: ui.Insets.all(18.0)
+        shadow_blur: 24.0
+        shadow_dy: 8.0
+        shadow_alpha: shadow_strength(p) * 1.5
+    })
+}
+
+/// Neutral filter pill / chip style.
+pub fn st_pill<Msg>(mut v: ui.View<Msg>, p: Palette) -> ui.StyleId {
+    let hov = ui.Color.over_srgb(p.surface2, p.text, 0.06)
+    let prs = ui.Color.over_srgb(p.surface2, p.text, 0.12)
+    v.style(ui.Style {
+        bg: .Some(p.surface2)
+        hover_bg: .Some(hov)
+        pressed_bg: .Some(prs)
+        border: .Some(p.glass_border)
+        border_w: 1.0
+        color: .Some(p.text_secondary)
+        font: ui.Font.sized(12.0, ui.FACE_MEDIUM)
+        radius: 999.0
+        corners: ui.CornerShape.Capsule
+        pad: ui.Insets.xy(11.0, 5.0)
+    })
+}
+
+/// Selected tournament-accented pill / tab chip.
+pub fn st_pill_active<Msg>(mut v: ui.View<Msg>, p: Palette) -> ui.StyleId {
+    let hov = ui.Color.over_srgb(p.accent, p.on_accent, 0.08)
+    v.style(ui.Style {
+        bg: .Some(p.accent)
+        hover_bg: .Some(hov)
+        pressed_bg: .Some(p.accent)
+        color: .Some(p.on_accent)
+        font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD)
+        radius: 999.0
+        corners: ui.CornerShape.Capsule
+        pad: ui.Insets.xy(11.0, 5.0)
+    })
+}
+
+/// High-contrast LIVE broadcast pill badge.
+pub fn st_pill_live<Msg>(mut v: ui.View<Msg>, p: Palette) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(p.live)
+        color: .Some(p.on_live)
+        font: ui.Font.sized(11.0, ui.FACE_BOLD)
+        radius: 999.0
+        corners: ui.CornerShape.Capsule
+        pad: ui.Insets.xy(8.0, 3.0)
+    })
+}
+
+/// Semantic pill badge style for `BadgeTone`.
+pub fn st_badge_tone<Msg>(mut v: ui.View<Msg>, p: Palette, tone: BadgeTone) -> ui.StyleId {
+    let (bg_c, fg_c, brd_c) = match tone {
+        .Neutral => (p.surface2, p.text_secondary, p.glass_border)
+        .Accent => (p.accent_soft, p.accent, ui.Color.with_alpha(p.accent, 0.35))
+        .Live => (p.live, p.on_live, p.live)
+        .Win => (ui.Color.over_srgb(p.surface1, p.win, 0.16), p.win, ui.Color.with_alpha(p.win, 0.36))
+        .Warn => (ui.Color.over_srgb(p.surface1, p.warning, 0.16), p.warning, ui.Color.with_alpha(p.warning, 0.36))
+        .Loss => (ui.Color.over_srgb(p.surface1, p.loss, 0.16), p.loss, ui.Color.with_alpha(p.loss, 0.36))
+    }
+    v.style(ui.Style {
+        bg: .Some(bg_c)
+        border: .Some(brd_c)
+        border_w: 1.0
+        color: .Some(fg_c)
+        font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD)
+        radius: 999.0
+        corners: ui.CornerShape.Capsule
+        pad: ui.Insets.xy(8.0, 3.0)
+    })
+}
+
+/// Sidebar navigation item (idle).
+pub fn st_nav_item<Msg>(mut v: ui.View<Msg>, p: Palette) -> ui.StyleId {
+    let hov = ui.Color.over_srgb(p.bg, p.text, 0.06)
+    let prs = ui.Color.over_srgb(p.bg, p.text, 0.10)
+    v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(hov)
+        pressed_bg: .Some(prs)
+        color: .Some(p.text_secondary)
+        hover_color: .Some(p.text)
+        font: ui.Font.sized(13.5, ui.FACE_MEDIUM)
+        radius: 10.0
+        squircle: true
+        pad: ui.Insets.xy(12.0, 8.0)
+    })
+}
+
+/// Sidebar navigation item (active route).
+pub fn st_nav_item_active<Msg>(mut v: ui.View<Msg>, p: Palette) -> ui.StyleId {
+    let hov = ui.Color.over_srgb(p.accent_soft, p.accent, 0.08)
+    v.style(ui.Style {
+        bg: .Some(p.accent_soft)
+        hover_bg: .Some(hov)
+        border: .Some(ui.Color.with_alpha(p.accent, 0.28))
+        border_w: 1.0
+        color: .Some(p.accent)
+        font: ui.Font.sized(13.5, ui.FACE_SEMIBOLD)
+        radius: 10.0
+        squircle: true
+        pad: ui.Insets.xy(12.0, 8.0)
+    })
+}
+
+/// Top window glass header bar style.
+pub fn st_header<Msg>(mut v: ui.View<Msg>, p: Palette) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(p.glass_surface)
+        border: .Some(p.glass_border)
+        border_w: 1.0
+        pad: ui.Insets.xy(16.0, 10.0)
+    })
+}
+
+/// 1px hairline divider style.
+pub fn st_divider<Msg>(mut v: ui.View<Msg>, p: Palette) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(p.border)
+    })
+}
+
+/// Display page title (`24 pt` bold).
+pub fn st_title<Msg>(mut v: ui.View<Msg>, p: Palette) -> ui.StyleId {
+    v.style(ui.Style {
+        color: .Some(p.text)
+        font: ui.Font.sized(24.0, ui.FACE_BOLD)
+    })
+}
+
+/// Section heading (`17 pt` bold).
+pub fn st_heading<Msg>(mut v: ui.View<Msg>, p: Palette) -> ui.StyleId {
+    v.style(ui.Style {
+        color: .Some(p.text)
+        font: ui.Font.sized(17.0, ui.FACE_BOLD)
+    })
+}
+
+/// Card subheading / group label (`14 pt` semibold).
+pub fn st_subhead<Msg>(mut v: ui.View<Msg>, p: Palette) -> ui.StyleId {
+    v.style(ui.Style {
+        color: .Some(p.text)
+        font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD)
+    })
+}
+
+/// Primary body text (`13.5 pt` regular).
+pub fn st_body<Msg>(mut v: ui.View<Msg>, p: Palette) -> ui.StyleId {
+    v.style(ui.Style {
+        color: .Some(p.text)
+        font: ui.Font.sized(13.5, ui.FACE_REGULAR)
+    })
+}
+
+/// Secondary muted caption text (`12 pt` regular).
+pub fn st_muted<Msg>(mut v: ui.View<Msg>, p: Palette) -> ui.StyleId {
+    v.style(ui.Style {
+        color: .Some(p.text_secondary)
+        font: ui.Font.sized(12.0, ui.FACE_REGULAR)
+    })
+}
+
+/// Tabular-aligned scoreboard digits (`22 pt`, `FACE_TABULAR_MONO` for Windows DirectWrite).
+pub fn st_mono_score<Msg>(mut v: ui.View<Msg>, p: Palette) -> ui.StyleId {
+    v.style(ui.Style {
+        color: .Some(p.text)
+        font: ui.Font.sized(22.0, ui.FACE_TABULAR_MONO)
+    })
+}
+
+/// Tabular-aligned table numbers, minutes, xG, and lap times (`12.5 pt`, `FACE_TABULAR_MONO`).
+pub fn st_mono_stat<Msg>(mut v: ui.View<Msg>, p: Palette) -> ui.StyleId {
+    v.style(ui.Style {
+        color: .Some(p.text)
+        font: ui.Font.sized(12.5, ui.FACE_TABULAR_MONO)
+    })
+}
+
+/// Primary tournament-accented button style.
+pub fn st_btn_primary<Msg>(mut v: ui.View<Msg>, p: Palette) -> ui.StyleId {
+    let hov = ui.Color.over_srgb(p.accent, p.on_accent, 0.10)
+    let prs = ui.Color.over_srgb(p.accent, p.on_accent, 0.18)
+    v.style(ui.Style {
+        bg: .Some(p.accent)
+        hover_bg: .Some(hov)
+        pressed_bg: .Some(prs)
+        color: .Some(p.on_accent)
+        font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
+        radius: 10.0
+        squircle: true
+        pad: ui.Insets.xy(14.0, 8.0)
+    })
+}
+
+/// Subtle ghost / secondary action button style.
+pub fn st_btn_ghost<Msg>(mut v: ui.View<Msg>, p: Palette) -> ui.StyleId {
+    let hov = ui.Color.over_srgb(p.surface2, p.text, 0.08)
+    let prs = ui.Color.over_srgb(p.surface2, p.text, 0.14)
+    v.style(ui.Style {
+        bg: .Some(p.surface2)
+        hover_bg: .Some(hov)
+        pressed_bg: .Some(prs)
+        border: .Some(p.glass_border)
+        border_w: 1.0
+        color: .Some(p.text)
+        font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
+        radius: 10.0
+        squircle: true
+        pad: ui.Insets.xy(12.0, 7.0)
+    })
+}
+
+/// Destructive / danger action button style.
+pub fn st_btn_danger<Msg>(mut v: ui.View<Msg>, p: Palette) -> ui.StyleId {
+    let base_bg = ui.Color.over_srgb(p.surface1, p.error, 0.18)
+    let hov = ui.Color.over_srgb(p.surface1, p.error, 0.28)
+    let prs = ui.Color.over_srgb(p.surface1, p.error, 0.36)
+    v.style(ui.Style {
+        bg: .Some(base_bg)
+        hover_bg: .Some(hov)
+        pressed_bg: .Some(prs)
+        border: .Some(ui.Color.with_alpha(p.error, 0.42))
+        border_w: 1.0
+        color: .Some(p.error)
+        font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
+        radius: 10.0
+        squircle: true
+        pad: ui.Insets.xy(12.0, 7.0)
+    })
+}
+
+/// Text field / input container style.
+pub fn st_input_box<Msg>(mut v: ui.View<Msg>, p: Palette) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(p.surface2)
+        border: .Some(p.border_strong)
+        hover_border: .Some(p.accent)
+        border_w: 1.0
+        color: .Some(p.text)
+        caret_ink: .Some(p.accent)
+        font: ui.Font.sized(13.0, ui.FACE_REGULAR)
+        radius: 10.0
+        squircle: true
+        pad: ui.Insets.xy(10.0, 7.0)
+    })
+}
+
+/// Standings / statistics table header bar style.
+pub fn st_table_header<Msg>(mut v: ui.View<Msg>, p: Palette) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(p.surface2)
+        border: .Some(p.border)
+        border_w: 1.0
+        color: .Some(p.text_tertiary)
+        font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD)
+        radius: 8.0
+        pad: ui.Insets.xy(10.0, 6.0)
+    })
+}
+
+/// Standings / statistics table row style with hover tint.
+pub fn st_table_row<Msg>(mut v: ui.View<Msg>, p: Palette) -> ui.StyleId {
+    let hov = ui.Color.over_srgb(p.surface1, p.text, 0.05)
+    v.style(ui.Style {
+        bg: .Some(p.surface1)
+        hover_bg: .Some(hov)
+        border: .Some(p.glass_border)
+        border_w: 1.0
+        radius: 8.0
+        pad: ui.Insets.xy(10.0, 7.0)
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Reusable Helper Widgets
+// ---------------------------------------------------------------------------
+
+/// Renders a compact capsule pill badge in the requested semantic tone.
+pub fn pill_badge<Msg>(mut v: ui.View<Msg>, key: str, label: str, p: Palette, tone: BadgeTone) {
+    let st = st_badge_tone(mut v, p, tone)
+    v.text_box(key, label, ui.Sizing.hug(), ui.Sizing.hug(), st)
+}
+
+/// Renders a section title with optional muted subtitle.
+pub fn section_header<Msg>(mut v: ui.View<Msg>, key: str, title: str, subtitle: str, p: Palette) {
+    let t_st = st_heading(mut v, p)
+    let sub_st = st_muted(mut v, p)
+    v.col(key, ui.Box { gap: 3.0 }) { mut v =>
+        v.text("title", title, t_st)
+        if !subtitle.is_empty() {
+            v.text("subtitle", subtitle, sub_st)
+        }
+    }
+}
+
+/// Renders a quiet empty-state card with Russian title and explanation body.
+pub fn empty_card<Msg>(mut v: ui.View<Msg>, key: str, title: str, body: str, p: Palette) {
+    let card_st = st_card(mut v, p)
+    let title_st = st_subhead(mut v, p)
+    let body_st = st_muted(mut v, p)
+    v.col(key, ui.Box { style: card_st, gap: 6.0, align: .Center }) { mut v =>
+        v.text("empty_title", title, title_st)
+        if !body.is_empty() {
+            v.text("empty_body", body, body_st)
+        }
+    }
+}
+
+/// Renders a match comparison stat row with home/away tabular values and a proportional split bar.
+pub fn stat_split_bar<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    title: str,
+    home_label: str,
+    away_label: str,
+    home_val: f64,
+    away_val: f64,
+    p: Palette,
+) {
+    let h_safe = if std.f64.is_finite(home_val) && home_val > 0.0 { home_val } else { 0.0 }
+    let a_safe = if std.f64.is_finite(away_val) && away_val > 0.0 { away_val } else { 0.0 }
+    let total = h_safe + a_safe
+    let bar_total_w: f32 = 280.0
+    let home_frac: f32 = if total > 0.0 { (h_safe / total).to_f32() } else { 0.5 }
+    let home_w: f32 = std.f32.clamp(bar_total_w * home_frac, 4.0, bar_total_w - 4.0)
+    let away_w: f32 = std.f32.max(4.0, bar_total_w - home_w)
+
+    let stat_st = st_mono_stat(mut v, p)
+    let title_st = st_muted(mut v, p)
+    let home_bar_st = v.style(ui.Style { bg: .Some(p.team_home), radius: 3.0 })
+    let away_bar_st = v.style(ui.Style { bg: .Some(p.team_away), radius: 3.0 })
+    let track_st = v.style(ui.Style { bg: .Some(p.surface2), radius: 4.0, pad: ui.Insets.all(1.0) })
+
+    v.col(key, ui.Box { gap: 4.0 }) { mut v =>
+        v.row("labels", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
+            v.text_box("home_val", home_label, ui.Sizing.hug(), ui.Sizing.hug(), stat_st)
+            v.text_box("title", title, ui.Sizing.hug(), ui.Sizing.hug(), title_st)
+            v.text_box("away_val", away_label, ui.Sizing.hug(), ui.Sizing.hug(), stat_st)
+        }
+        v.row("track", ui.Box { w: ui.Sizing.fixed(bar_total_w + 4.0), h: ui.Sizing.fixed(8.0), gap: 2.0, style: track_st }) { mut v =>
+            v.rect("home_bar", ui.Box { w: ui.Sizing.fixed(home_w), h: ui.Sizing.fixed(6.0), style: home_bar_st })
+            v.rect("away_bar", ui.Box { w: ui.Sizing.fixed(away_w), h: ui.Sizing.fixed(6.0), style: away_bar_st })
+        }
+    }
+}
+
+/// Renders the 1-5 match interest meter dots (level 5 highlights in warm gold, 1-4 in accent).
+pub fn interest_meter_dots<Msg>(mut v: ui.View<Msg>, key: str, level: u64, p: Palette) {
+    let clamped = if level > 5u64 { 5u64 } else { level }
+    let lit_col = if clamped >= 5u64 { p.warning } else { p.accent }
+    let on_st = v.style(ui.Style { bg: .Some(lit_col), radius: 999.0, corners: ui.CornerShape.Circle })
+    let off_st = v.style(ui.Style { bg: .Some(p.border_strong), radius: 999.0, corners: ui.CornerShape.Circle })
+    v.row(key, ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 3.0, align: .Center }) { mut v =>
+        for i in 0u64..5u64 {
+            let dot_st = if i < clamped { on_st } else { off_st }
+            v.rect("d$i", ui.Box { w: ui.Sizing.fixed(6.0), h: ui.Sizing.fixed(6.0), style: dot_st })
+        }
+    }
+}
+
+/// Renders an official Formula 1 tyre compound pill badge (`S` / `M` / `H` / `I` / `W`).
+pub fn tyre_badge<Msg>(mut v: ui.View<Msg>, key: str, compound: str, p: Palette) {
+    let c = tyre_color(p, compound)
+    let k = sportsdesk.domain.ascii_lower(compound.trim())
+    let short_lbl = match k {
+        "soft" | "s" => "S"
+        "medium" | "m" => "M"
+        "hard" | "h" => "H"
+        "intermediate" | "inter" | "i" => "I"
+        "wet" | "w" => "W"
+        _ => "?"
+    }
+    let pill_st = v.style(ui.Style {
+        bg: .Some(ui.Color.over_srgb(p.surface2, c, 0.16))
+        border: .Some(c)
+        border_w: 1.5
+        color: .Some(c)
+        font: ui.Font.sized(11.0, ui.FACE_TABULAR_MONO)
+        radius: 999.0
+        corners: ui.CornerShape.Circle
+        pad: ui.Insets.xy(6.0, 2.0)
+    })
+    v.text_box(key, short_lbl, ui.Sizing.hug(), ui.Sizing.hug(), pill_st)
+}
+
+/// Renders up to 5 recent match form badges (`W`/`D`/`L` -> Russian `В`/`Н`/`П`).
+pub fn form_badges<Msg>(mut v: ui.View<Msg>, key: str, form: [str], p: Palette) {
+    let win_st = v.style(ui.Style {
+        bg: .Some(ui.Color.over_srgb(p.surface1, p.win, 0.22))
+        color: .Some(p.win)
+        font: ui.Font.sized(10.5, ui.FACE_TABULAR_MONO)
+        radius: 5.0
+        pad: ui.Insets.xy(5.0, 2.0)
+    })
+    let draw_st = v.style(ui.Style {
+        bg: .Some(p.surface2)
+        color: .Some(p.draw)
+        font: ui.Font.sized(10.5, ui.FACE_TABULAR_MONO)
+        radius: 5.0
+        pad: ui.Insets.xy(5.0, 2.0)
+    })
+    let loss_st = v.style(ui.Style {
+        bg: .Some(ui.Color.over_srgb(p.surface1, p.loss, 0.22))
+        color: .Some(p.loss)
+        font: ui.Font.sized(10.5, ui.FACE_TABULAR_MONO)
+        radius: 5.0
+        pad: ui.Insets.xy(5.0, 2.0)
+    })
+    let count = if form.len() > 5u64 { 5u64 } else { form.len() }
+    let start = form.len() - count
+    v.row(key, ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 3.0, align: .Center }) { mut v =>
+        for i in start..form.len() {
+            let code = sportsdesk.domain.ascii_lower(form[i].trim())
+            let (lbl, st) = if code == "w" || code == "в" {
+                ("В", win_st)
+            } else if code == "l" || code == "п" {
+                ("П", loss_st)
+            } else {
+                ("Н", draw_st)
+            }
+            v.text_box("f$i", lbl, ui.Sizing.hug(), ui.Sizing.hug(), st)
+        }
+    }
+}
