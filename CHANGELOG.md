@@ -1,5 +1,14 @@
 # История версий
 
+## [3.0.0] - 2026-12-28 (Global Update 2.0 — Native Blood Rewrite)
+
+### Полный перенос на Blood `v0.0.25` + Direct3D 12
+- **Отказ от WebView2, Chromium, Node.js, React и Tauri/Rust:** всё приложение переписано в 4-пакетный workspace на языке Blood (`pkg/domain`, `pkg/win32`, `pkg/core`, `app`) с компиляцией в один нативный Windows-файл `sportsdesk.exe` (~9.1 МБ, встроенная PE-иконка, 0 сторонних DLL).
+- **Нативный GPU-рендер (Win32 + DirectComposition + Direct3D 12 + DirectWrite):** сохранены тёмная и светлая схемы Modern YouTube + Liquid Glass, 8 динамических турнирных акцентов, моноширинный `FACE_TABULAR_MONO` для счетов/таблиц, все 6 основных разделов («Главное», «Сегодня», «Футбол», «Формула 1», «Смотреть», «Моё»), 9 категорий настроек, «Мини-окно» (`Ctrl+Shift+L`), глобальный поиск (`Ctrl+K` с `ё -> е`), Центр событий и 8-шаговый мастер настройки.
+- **Нативные графики, поле и видео:** карта ударов xG, ступенчатый график xG, импульс давления, прогрессия очков, темп OpenF1 с пит-стопами и стинтами шин, тактическая доска и живое ТВ через `ui.ExternalSlot` (BGRA8 кадры из одного процесса `ffmpeg.exe` под Windows Job Object).
+- **Полная совместимость данных с 2.3.0:** чистый Blood `bsqlite` для `cache.sqlite3` и `history.sqlite3`, WinHTTP Schannel (TLS 1.2/1.3 + автопрокси + gzip), Windows DPAPI (`%LOCALAPPDATA%\SportsDesk\secrets\*.dpapi`), миграция `profile-mirror.json`, резервные копии `.sdbackup.json` (`version: 2`) с Windows CNG SHA-256 (`bcrypt.dll`).
+- **Качество и аудит:** пройдены 3-стороннее EGM Goldfish-ревью, независимый аудит `theo-playbooks` (`#06`/`#04`/`#09`) с устранением 24 багов, 56/56 автоматических тестов, `blood check` и `blood lint` (0 ошибок, 0 предупреждений), а также визуальная проверка 11 D3D12 PNG-скриншотов (`--render-tour`).
+
 ## [2.3.0] - 2026-12-12
 
 ### Дизайн-система Modern YouTube + Liquid Glass и оболочка

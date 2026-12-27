@@ -1,18 +1,26 @@
-node_modules/
-dist/
-src-tauri/target/
-src-tauri/gen/
-src-tauri/keys/
-*.tsbuildinfo
+# Blood toolchain & native Windows build artifacts
+.blood/
+*.exe
+*.pdb
+*.obj
+*.lib
+*.exp
+*.ilk
+
+# Local environment & editor folders
 .env
 .env.*
 !.env.example
 *.log
+*.tsbuildinfo
 .DS_Store
+.antigravitycli/
+.claude/
+.scratch/
+dist/
 releases/
 /.release-stage-*/
 /.release-previous-*/
-test-results/
-playwright-report/
-.antigravitycli/
-.claude/
+src-tauri/gen/
+src-tauri/keys/
+src-tauri/target/
