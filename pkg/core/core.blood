@@ -1,0 +1,5 @@
+namespace sportsdesk.core
+
+pub fn core_version() -> str {
+    sportsdesk.domain.VERSION
+}

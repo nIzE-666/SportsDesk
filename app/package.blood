@@ -1,0 +1,21 @@
+Package {
+    name: "sportsdesk.app"
+    version: "3.0.0"
+    entry: "sportsdesk.app.main"
+    caps: [.Clock, .Env, .Fs, .Process, .Stdio, .Scheduler]
+    windows: Windows {
+        icon: "assets/icon.ico"
+        product: "SportsDesk"
+        description: "SportsDesk - Football, Formula 1 and Live TV"
+        company: "World"
+        copyright: "SportsDesk 3.0"
+    }
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.tokens", source: .Blood }
+        Dep { name: "motion", source: .Blood }
+        Dep { name: "sportsdesk.domain" }
+        Dep { name: "sportsdesk.win32", allow_ffi: true }
+        Dep { name: "sportsdesk.core", caps: [.Clock, .Env, .Fs, .Stdio, .Scheduler] }
+    ]
+}

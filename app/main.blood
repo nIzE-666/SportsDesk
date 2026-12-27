@@ -1,0 +1,6 @@
+namespace sportsdesk.app
+
+pub fn main() -> u8 {
+    let _ = sportsdesk.core.core_version()
+    0u8
+}

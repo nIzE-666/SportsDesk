@@ -1,0 +1,725 @@
+namespace sportsdesk.domain
+
+/// Live finish celebration window: results must be seen unpublished within 20 minutes.
+pub const F1_LIVE_GAP_MS: i64 = 1_200_000
+
+/// Single session inside an F1 race weekend (FP1/FP2/FP3/Sprint/Qualifying/Race).
+@derive(std.Json, Eq, Show)
+pub struct F1Session {
+    pub id: str
+    pub label_ru: str
+    pub date: str
+    pub time_utc: str = ""
+    pub start_ms: i64 = 0
+}
+
+/// Complete Formula 1 Grand Prix race weekend from Jolpica schedule.
+@derive(std.Json, Eq, Show)
+pub struct F1RaceWeekend {
+    pub season: str
+    pub round: u64
+    pub race_name: str
+    pub title_ru: str
+    pub country_code: str
+    pub circuit_id: str = ""
+    pub circuit_name: str = ""
+    pub locality: str = ""
+    pub country: str = ""
+    pub date: str = ""
+    pub time_utc: str = ""
+    pub race_start_ms: i64 = 0
+    pub sessions: Vec<F1Session> = []
+}
+
+/// Drivers' World Championship standing row.
+@derive(std.Json, Eq, Show)
+pub struct F1DriverStanding {
+    pub position: u64
+    pub driver_id: str
+    pub code: str = ""
+    pub full_name: str
+    pub constructor_id: str = ""
+    pub constructor_name: str = ""
+    pub points: f64
+    pub wins: u64
+}
+
+/// Constructors' World Championship standing row.
+@derive(std.Json, Eq, Show)
+pub struct F1ConstructorStanding {
+    pub position: u64
+    pub constructor_id: str
+    pub name: str
+    pub nationality: str = ""
+    pub points: f64
+    pub wins: u64
+}
+
+/// Single classified or retired driver row from Jolpica race/sprint results.
+@derive(std.Json, Eq, Show)
+pub struct F1RaceResultRow {
+    pub position: u64
+    pub position_text: str
+    pub driver_id: str
+    pub driver_name: str
+    pub constructor_id: str = ""
+    pub constructor_name: str = ""
+    pub grid: u64 = 0
+    pub laps: u64 = 0
+    pub status: str = ""
+    pub time_text: str = ""
+    pub points: f64 = 0.0
+}
+
+/// Single lap timing sample from OpenF1 `/laps`.
+@derive(std.Json, Copy, Eq, Show)
+pub struct F1LapPoint {
+    pub driver_number: u64
+    pub lap_number: u64
+    pub duration_s: f64
+    pub sector1_s: f64 = 0.0
+    pub sector2_s: f64 = 0.0
+    pub sector3_s: f64 = 0.0
+    pub is_pit_out: bool = false
+    pub is_pit_in: bool = false
+}
+
+/// Tyre stint record from OpenF1 `/stints`.
+@derive(std.Json, Eq, Show)
+pub struct F1Stint {
+    pub driver_number: u64
+    pub stint_number: u64
+    pub lap_start: u64
+    pub lap_end: u64
+    pub compound: str
+    pub tyre_age_at_start: u64 = 0
+}
+
+/// Pit stop record from OpenF1 `/pit`.
+@derive(std.Json, Copy, Eq, Show)
+pub struct F1PitStop {
+    pub driver_number: u64
+    pub lap_number: u64
+    pub pit_duration_s: f64
+}
+
+/// Single podium finisher entry (P1/P2/P3).
+@derive(std.Json, Eq, Show)
+pub struct F1PodiumEntry {
+    pub position: u64
+    pub driver: str
+    pub team: str = ""
+    pub constructor_id: str = ""
+}
+
+/// Confirmed F1 race or sprint finish event with full 3-driver classified podium.
+@derive(std.Json, Eq, Show)
+pub struct F1FinishEvent {
+    pub id: str
+    pub season: str
+    pub round: u64
+    pub session: str
+    pub label: str
+    pub race_name: str
+    pub title_ru: str
+    pub podium: Vec<F1PodiumEntry>
+    pub is_live: bool
+}
+
+// ---------------------------------------------------------------------------
+// f1Contracts.json exact port (all 30 Grand Prix titles & country codes)
+// ---------------------------------------------------------------------------
+
+/// Translates an English Jolpica Grand Prix name to Russian per `f1Contracts.json`.
+/// Empty input returns `"Гран-при"`; already-Russian or unknown titles pass through unchanged.
+pub fn translate_gp_name(en: str) -> str {
+    let trimmed = en.trim()
+    if trimmed.is_empty() { return "Гран-при" }
+    match trimmed {
+        "Australian Grand Prix" => "Гран-при Австралии"
+        "Chinese Grand Prix" => "Гран-при Китая"
+        "Japanese Grand Prix" => "Гран-при Японии"
+        "Bahrain Grand Prix" => "Гран-при Бахрейна"
+        "Bahrain Grand Prix in Malaysia" => "Гран-при Бахрейна в Малайзии"
+        "Saudi Arabian Grand Prix" => "Гран-при Саудовской Аравии"
+        "Miami Grand Prix" => "Гран-при Майами"
+        "Canadian Grand Prix" => "Гран-при Канады"
+        "Monaco Grand Prix" => "Гран-при Монако"
+        "Spanish Grand Prix" => "Гран-при Испании"
+        "Barcelona Grand Prix" => "Гран-при Барселоны"
+        "Madrid Grand Prix" => "Гран-при Мадрида"
+        "Austrian Grand Prix" => "Гран-при Австрии"
+        "British Grand Prix" => "Гран-при Великобритании"
+        "Belgian Grand Prix" => "Гран-при Бельгии"
+        "Hungarian Grand Prix" => "Гран-при Венгрии"
+        "Dutch Grand Prix" => "Гран-при Нидерландов"
+        "Italian Grand Prix" => "Гран-при Италии"
+        "Azerbaijan Grand Prix" => "Гран-при Азербайджана"
+        "Singapore Grand Prix" => "Гран-при Сингапура"
+        "United States Grand Prix" => "Гран-при США"
+        "Mexico City Grand Prix" => "Гран-при Мехико"
+        "Mexican Grand Prix" => "Гран-при Мексики"
+        "São Paulo Grand Prix" | "Sao Paulo Grand Prix" => "Гран-при Сан-Паулу"
+        "Brazilian Grand Prix" => "Гран-при Бразилии"
+        "Las Vegas Grand Prix" => "Гран-при Лас-Вегаса"
+        "Qatar Grand Prix" => "Гран-при Катара"
+        "Abu Dhabi Grand Prix" => "Гран-при Абу-Даби"
+        "Emilia Romagna Grand Prix" => "Гран-при Эмилии-Романьи"
+        _ => trimmed
+    }
+}
+
+/// Returns the 2-letter ISO country code for a Grand Prix per `f1Contracts.json`, or `""` if unknown.
+pub fn gp_country_code(en: str) -> str {
+    let trimmed = en.trim()
+    match trimmed {
+        "Australian Grand Prix" => "AU"
+        "Chinese Grand Prix" => "CN"
+        "Japanese Grand Prix" => "JP"
+        "Bahrain Grand Prix" => "BH"
+        "Bahrain Grand Prix in Malaysia" => "MY"
+        "Saudi Arabian Grand Prix" => "SA"
+        "Miami Grand Prix" | "United States Grand Prix" | "Las Vegas Grand Prix" => "US"
+        "Canadian Grand Prix" => "CA"
+        "Monaco Grand Prix" => "MC"
+        "Spanish Grand Prix" | "Barcelona Grand Prix" | "Madrid Grand Prix" => "ES"
+        "Austrian Grand Prix" => "AT"
+        "British Grand Prix" => "GB"
+        "Belgian Grand Prix" => "BE"
+        "Hungarian Grand Prix" => "HU"
+        "Dutch Grand Prix" => "NL"
+        "Italian Grand Prix" | "Emilia Romagna Grand Prix" => "IT"
+        "Azerbaijan Grand Prix" => "AZ"
+        "Singapore Grand Prix" => "SG"
+        "Mexico City Grand Prix" | "Mexican Grand Prix" => "MX"
+        "São Paulo Grand Prix" | "Sao Paulo Grand Prix" | "Brazilian Grand Prix" => "BR"
+        "Qatar Grand Prix" => "QA"
+        "Abu Dhabi Grand Prix" => "AE"
+        _ => ""
+    }
+}
+
+/// Returns the 24-bit RGB hex accent color for an F1 constructor ID.
+pub fn f1_team_color_hex(constructor_id: str) -> u32 {
+    let key = ascii_lower(constructor_id.trim())
+    match key {
+        "red_bull" | "redbull" => 0x1E41FF
+        "ferrari" => 0xE8002D
+        "mercedes" => 0x27F4D2
+        "mclaren" => 0xFF8000
+        "aston_martin" => 0x229971
+        "alpine" => 0xFF87BC
+        "williams" => 0x0E7FD6
+        "rb" | "racing_bulls" | "alphatauri" => 0x6692FF
+        "sauber" | "kick_sauber" | "alfa" => 0x52E252
+        "audi" => 0xBB0A30
+        "haas" => 0xB6BABD
+        "cadillac" => 0xD4AF37
+        _ => 0x8A8F98
+    }
+}
+
+/// Russian display name for known F1 drivers.
+pub fn f1_driver_name_ru(driver_id: str) -> str {
+    let key = ascii_lower(driver_id.trim())
+    match key {
+        "max_verstappen" | "verstappen" => "Макс Ферстаппен"
+        "norris" | "lando_norris" => "Ландо Норрис"
+        "piastri" | "oscar_piastri" => "Оскар Пиастри"
+        "leclerc" | "charles_leclerc" => "Шарль Леклер"
+        "hamilton" | "lewis_hamilton" => "Льюис Хэмилтон"
+        "russell" | "george_russell" => "Джордж Расселл"
+        "antonelli" | "kimi_antonelli" => "Андреа Кими Антонелли"
+        "alonso" | "fernando_alonso" => "Фернандо Алонсо"
+        "stroll" | "lance_stroll" => "Лэнс Стролл"
+        "sainz" | "carlos_sainz" => "Карлос Сайнс"
+        "albon" | "alex_albon" => "Александр Албон"
+        "gasly" | "pierre_gasly" => "Пьер Гасли"
+        "colapinto" => "Франко Колапинто"
+        "ocon" | "esteban_ocon" => "Эстебан Окон"
+        "bearman" | "oliver_bearman" => "Оливер Берман"
+        "hulkenberg" | "nico_hulkenberg" => "Нико Хюлькенберг"
+        "bortoleto" | "gabriel_bortoleto" => "Габриэл Бортолето"
+        "tsunoda" | "yuki_tsunoda" => "Юки Цунода"
+        "lawson" | "liam_lawson" => "Лиам Лоусон"
+        "hadjar" | "isack_hadjar" => "Исак Хаджар"
+        "perez" | "sergio_perez" => "Серхио Перес"
+        "bottas" | "valtteri_bottas" => "Валттери Боттас"
+        _ => driver_id.clone()
+    }
+}
+
+/// Display name for known F1 constructors.
+pub fn f1_team_name(constructor_id: str) -> str {
+    let key = ascii_lower(constructor_id.trim())
+    match key {
+        "red_bull" => "Red Bull"
+        "ferrari" => "Ferrari"
+        "mercedes" => "Mercedes"
+        "mclaren" => "McLaren"
+        "aston_martin" => "Aston Martin"
+        "alpine" => "Alpine"
+        "williams" => "Williams"
+        "rb" | "racing_bulls" => "Racing Bulls"
+        "sauber" | "kick_sauber" => "Sauber"
+        "audi" => "Audi"
+        "haas" => "Haas"
+        "cadillac" => "Cadillac"
+        _ => constructor_id.clone()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Jolpica JSON parsers
+// ---------------------------------------------------------------------------
+
+priv fn jolpica_session_start_ms(date: str, time: str) -> i64 {
+    if date.is_empty() { return 0 }
+    if !time.is_empty() {
+        parse_utc_ms("${date}T$time") ?? parse_date_midnight_ms(date) ?? 0
+    } else {
+        parse_date_midnight_ms(date) ?? 0
+    }
+}
+
+priv fn push_jolpica_session(
+    mut sessions: Vec<F1Session>,
+    race_cur: std.json.Cursor,
+    field: str,
+    sid: str,
+    label_ru: str,
+) {
+    let .Some(sc) = j_field(race_cur, field) else { return }
+    if !j_is_object(sc) { return }
+    let date = j_str_field(sc, "date")
+    if date.is_empty() { return }
+    let time_utc = j_str_field(sc, "time")
+    let start_ms = jolpica_session_start_ms(date, time_utc)
+    sessions.push(F1Session {
+        id: sid.clone()
+        label_ru: label_ru.clone()
+        date
+        time_utc
+        start_ms
+    })
+}
+
+/// Parses Jolpica season schedule (`MRData.RaceTable.Races`).
+pub fn parse_jolpica_schedule(json: str) -> Vec<F1RaceWeekend> {
+    let out: Vec<F1RaceWeekend> = []
+    let root = std.json.Cursor.new(json)
+    let .Some(mr) = j_field(root, "MRData") else { return out }
+    let .Some(rt) = j_field(mr, "RaceTable") else { return out }
+    let .Some(races_c) = j_field(rt, "Races") else { return out }
+    if !j_is_array(races_c) { return out }
+    let races = races_c
+
+    while j_next_elem(mut races) is .Some(r) {
+        if !j_is_object(r) { continue }
+        let season = j_str_field(r, "season")
+        let .Some(round) = j_u64_field(r, "round") else { continue }
+        let race_name = j_str_field(r, "raceName")
+        let date = j_str_field(r, "date")
+        if season.is_empty() || race_name.is_empty() { continue }
+        let time_utc = j_str_field(r, "time")
+        let race_start_ms = jolpica_session_start_ms(date, time_utc)
+
+        let circuit_id = ""
+        let circuit_name = ""
+        let locality = ""
+        let country = ""
+        if j_field(r, "Circuit") is .Some(cc) && j_is_object(cc) {
+            circuit_id = j_str_field(cc, "circuitId")
+            circuit_name = j_str_field(cc, "circuitName")
+            if j_field(cc, "Location") is .Some(loc) && j_is_object(loc) {
+                locality = j_str_field(loc, "locality")
+                country = j_str_field(loc, "country")
+            }
+        }
+
+        let sessions: Vec<F1Session> = []
+        push_jolpica_session(mut sessions, r, "FirstPractice", "fp1", "Практика 1")
+        push_jolpica_session(mut sessions, r, "SecondPractice", "fp2", "Практика 2")
+        push_jolpica_session(mut sessions, r, "ThirdPractice", "fp3", "Практика 3")
+        push_jolpica_session(mut sessions, r, "SprintQualifying", "sprint-qualifying", "Спринт-квалификация")
+        push_jolpica_session(mut sessions, r, "SprintShootout", "sprint-qualifying", "Спринт-квалификация")
+        push_jolpica_session(mut sessions, r, "Sprint", "sprint", "Спринт")
+        push_jolpica_session(mut sessions, r, "Qualifying", "qualifying", "Квалификация")
+        if !date.is_empty() {
+            sessions.push(F1Session {
+                id: "race"
+                label_ru: "Гонка"
+                date: date.clone()
+                time_utc: time_utc.clone()
+                start_ms: race_start_ms
+            })
+        }
+
+        out.push(F1RaceWeekend {
+            season
+            round
+            title_ru: translate_gp_name(race_name)
+            country_code: gp_country_code(race_name)
+            race_name
+            circuit_id
+            circuit_name
+            locality
+            country
+            date
+            time_utc
+            race_start_ms
+            sessions
+        })
+    }
+
+    out.sort_by { a, b =>
+        if a.round < b.round {
+            .Less
+        } else if a.round > b.round {
+            .Greater
+        } else {
+            .Equal
+        }
+    }
+    out
+}
+
+/// Parses Jolpica driver standings (`MRData.StandingsTable.StandingsLists[0].DriverStandings`).
+pub fn parse_jolpica_driver_standings(json: str) -> Vec<F1DriverStanding> {
+    let out: Vec<F1DriverStanding> = []
+    let root = std.json.Cursor.new(json)
+    let .Some(mr) = j_field(root, "MRData") else { return out }
+    let .Some(st) = j_field(mr, "StandingsTable") else { return out }
+    let .Some(lists_c) = j_field(st, "StandingsLists") else { return out }
+    if !j_is_array(lists_c) { return out }
+    let lists = lists_c
+    let .Some(first) = j_next_elem(mut lists) else { return out }
+    let .Some(ds_c) = j_field(first, "DriverStandings") else { return out }
+    if !j_is_array(ds_c) { return out }
+    let ds = ds_c
+
+    while j_next_elem(mut ds) is .Some(row) {
+        if !j_is_object(row) { continue }
+        let .Some(drv) = j_field(row, "Driver") else { continue }
+        let driver_id = j_str_field(drv, "driverId")
+        let given = j_str_field(drv, "givenName")
+        let family = j_str_field(drv, "familyName")
+        if driver_id.is_empty() { continue }
+        let full_name = if !given.is_empty() && !family.is_empty() {
+            "$given $family"
+        } else if !family.is_empty() {
+            family
+        } else {
+            given
+        }
+
+        let constructor_id = ""
+        let constructor_name = ""
+        if j_field(row, "Constructors") is .Some(cc) && j_is_array(cc) {
+            let carr = cc
+            if j_next_elem(mut carr) is .Some(con) && j_is_object(con) {
+                constructor_id = j_str_field(con, "constructorId")
+                constructor_name = j_str_field(con, "name")
+            }
+        }
+
+        out.push(F1DriverStanding {
+            position: j_u64_field(row, "position") ?? (out.len() + 1)
+            driver_id
+            code: j_str_field(drv, "code")
+            full_name
+            constructor_id
+            constructor_name
+            points: j_f64_field(row, "points") ?? 0.0
+            wins: j_u64_field(row, "wins") ?? 0
+        })
+    }
+    out
+}
+
+/// Parses Jolpica constructor standings (`MRData.StandingsTable.StandingsLists[0].ConstructorStandings`).
+pub fn parse_jolpica_constructor_standings(json: str) -> Vec<F1ConstructorStanding> {
+    let out: Vec<F1ConstructorStanding> = []
+    let root = std.json.Cursor.new(json)
+    let .Some(mr) = j_field(root, "MRData") else { return out }
+    let .Some(st) = j_field(mr, "StandingsTable") else { return out }
+    let .Some(lists_c) = j_field(st, "StandingsLists") else { return out }
+    if !j_is_array(lists_c) { return out }
+    let lists = lists_c
+    let .Some(first) = j_next_elem(mut lists) else { return out }
+    let .Some(cs_c) = j_field(first, "ConstructorStandings") else { return out }
+    if !j_is_array(cs_c) { return out }
+    let cs = cs_c
+
+    while j_next_elem(mut cs) is .Some(row) {
+        if !j_is_object(row) { continue }
+        let .Some(con) = j_field(row, "Constructor") else { continue }
+        let constructor_id = j_str_field(con, "constructorId")
+        let name = j_str_field(con, "name")
+        if constructor_id.is_empty() || name.is_empty() { continue }
+        out.push(F1ConstructorStanding {
+            position: j_u64_field(row, "position") ?? (out.len() + 1)
+            constructor_id
+            name
+            nationality: j_str_field(con, "nationality")
+            points: j_f64_field(row, "points") ?? 0.0
+            wins: j_u64_field(row, "wins") ?? 0
+        })
+    }
+    out
+}
+
+/// Parses Jolpica race or sprint results (`MRData.RaceTable.Races[0].Results` or `SprintResults`).
+pub fn parse_jolpica_race_results(json: str) -> Vec<F1RaceResultRow> {
+    let out: Vec<F1RaceResultRow> = []
+    let root = std.json.Cursor.new(json)
+    let .Some(mr) = j_field(root, "MRData") else { return out }
+    let .Some(rt) = j_field(mr, "RaceTable") else { return out }
+    let .Some(races_c) = j_field(rt, "Races") else { return out }
+    if !j_is_array(races_c) { return out }
+    let races = races_c
+    let .Some(race) = j_next_elem(mut races) else { return out }
+    let res_opt: Option<std.json.Cursor> = if j_field(race, "Results") is .Some(rc) {
+        .Some(rc)
+    } else {
+        j_field(race, "SprintResults")
+    }
+    let .Some(res_c) = res_opt else { return out }
+    if !j_is_array(res_c) { return out }
+    let rows = res_c
+
+    while j_next_elem(mut rows) is .Some(r) {
+        if !j_is_object(r) { continue }
+        let .Some(drv) = j_field(r, "Driver") else { continue }
+        let driver_id = j_str_field(drv, "driverId")
+        let given = j_str_field(drv, "givenName")
+        let family = j_str_field(drv, "familyName")
+        let driver_name = if !given.is_empty() && !family.is_empty() {
+            "$given $family"
+        } else if !family.is_empty() {
+            family
+        } else {
+            given
+        }
+        if driver_name.is_empty() { continue }
+
+        let constructor_id = ""
+        let constructor_name = ""
+        if j_field(r, "Constructor") is .Some(con) && j_is_object(con) {
+            constructor_id = j_str_field(con, "constructorId")
+            constructor_name = j_str_field(con, "name")
+        }
+
+        let time_text = ""
+        if j_field(r, "Time") is .Some(tc) && j_is_object(tc) {
+            time_text = j_str_field(tc, "time")
+        }
+
+        out.push(F1RaceResultRow {
+            position: j_u64_field(r, "position") ?? 0
+            position_text: j_str_field(r, "positionText")
+            driver_id
+            driver_name
+            constructor_id
+            constructor_name
+            grid: j_u64_field(r, "grid") ?? 0
+            laps: j_u64_field(r, "laps") ?? 0
+            status: j_str_field(r, "status")
+            time_text
+            points: j_f64_field(r, "points") ?? 0.0
+        })
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// OpenF1 JSON parsers & clean pace filter
+// ---------------------------------------------------------------------------
+
+/// Parses OpenF1 `/laps` array JSON.
+pub fn parse_openf1_laps(json: str) -> Vec<F1LapPoint> {
+    let out: Vec<F1LapPoint> = []
+    let root = std.json.Cursor.new(json)
+    if !j_is_array(root) { return out }
+    let arr = root
+    while j_next_elem(mut arr) is .Some(row) {
+        if !j_is_object(row) { continue }
+        let .Some(drv_num) = j_u64_field(row, "driver_number") else { continue }
+        let lap_num = j_u64_field(row, "lap_number") ?? 0
+        let dur = j_f64_field(row, "lap_duration") ?? 0.0
+        out.push(F1LapPoint {
+            driver_number: drv_num
+            lap_number: lap_num
+            duration_s: dur
+            sector1_s: j_f64_field(row, "duration_sector_1") ?? 0.0
+            sector2_s: j_f64_field(row, "duration_sector_2") ?? 0.0
+            sector3_s: j_f64_field(row, "duration_sector_3") ?? 0.0
+            is_pit_out: j_bool_field(row, "is_pit_out_lap")
+            is_pit_in: j_bool_field(row, "is_pit_in_lap")
+        })
+    }
+    out
+}
+
+/// Parses OpenF1 `/stints` array JSON.
+pub fn parse_openf1_stints(json: str) -> Vec<F1Stint> {
+    let out: Vec<F1Stint> = []
+    let root = std.json.Cursor.new(json)
+    if !j_is_array(root) { return out }
+    let arr = root
+    while j_next_elem(mut arr) is .Some(row) {
+        if !j_is_object(row) { continue }
+        let .Some(drv_num) = j_u64_field(row, "driver_number") else { continue }
+        out.push(F1Stint {
+            driver_number: drv_num
+            stint_number: j_u64_field(row, "stint_number") ?? 0
+            lap_start: j_u64_field(row, "lap_start") ?? 0
+            lap_end: j_u64_field(row, "lap_end") ?? 0
+            compound: j_str_field(row, "compound")
+            tyre_age_at_start: j_u64_field(row, "tyre_age_at_start") ?? 0
+        })
+    }
+    out.sort_by { a, b =>
+        if a.stint_number < b.stint_number {
+            .Less
+        } else if a.stint_number > b.stint_number {
+            .Greater
+        } else {
+            .Equal
+        }
+    }
+    out
+}
+
+/// Parses OpenF1 `/pit` array JSON.
+pub fn parse_openf1_pits(json: str) -> Vec<F1PitStop> {
+    let out: Vec<F1PitStop> = []
+    let root = std.json.Cursor.new(json)
+    if !j_is_array(root) { return out }
+    let arr = root
+    while j_next_elem(mut arr) is .Some(row) {
+        if !j_is_object(row) { continue }
+        let .Some(drv_num) = j_u64_field(row, "driver_number") else { continue }
+        let dur = j_f64_field(row, "lane_duration") ?? j_f64_field(row, "pit_duration") ?? 0.0
+        out.push(F1PitStop {
+            driver_number: drv_num
+            lap_number: j_u64_field(row, "lap_number") ?? 0
+            pit_duration_s: dur
+        })
+    }
+    out.sort_by { a, b =>
+        if a.lap_number < b.lap_number {
+            .Less
+        } else if a.lap_number > b.lap_number {
+            .Greater
+        } else {
+            .Equal
+        }
+    }
+    out
+}
+
+/// Filters OpenF1 laps for clean race pace:
+/// - Drops invalid (`<= 0` / NaN) durations and pit in/out laps.
+/// - Drops Safety Car / VSC slow outliers exceeding `107%` of the median clean lap time.
+pub fn filter_clean_pace_laps(laps: [F1LapPoint]) -> Vec<F1LapPoint> {
+    let candidates: Vec<F1LapPoint> = []
+    let durs: Vec<f64> = []
+    for l in laps {
+        if l.is_pit_in || l.is_pit_out { continue }
+        if !std.f64.is_finite(l.duration_s) || l.duration_s <= 0.0 { continue }
+        candidates.push(l)
+        durs.push(l.duration_s)
+    }
+    if candidates.is_empty() { return [] }
+
+    durs.sort_by { a, b =>
+        if a < b {
+            .Less
+        } else if a > b {
+            .Greater
+        } else {
+            .Equal
+        }
+    }
+    let mid = durs.len() / 2
+    let median = if durs.len() % 2 == 1 {
+        durs[mid]
+    } else {
+        (durs[mid - 1] + durs[mid]) / 2.0
+    }
+    let threshold = median * 1.07
+
+    let clean: Vec<F1LapPoint> = []
+    for l in candidates {
+        if l.duration_s <= threshold {
+            clean.push(l)
+        }
+    }
+    clean
+}
+
+// ---------------------------------------------------------------------------
+// Live F1 finish detector (3 classified podium finishers + LIVE_GAP_MS = 20m)
+// ---------------------------------------------------------------------------
+
+priv fn is_classified_at(row: F1RaceResultRow, pos: u64) -> bool {
+    row.position == pos && row.position_text.trim() == "$pos"
+}
+
+/// Detects an F1 race or sprint finish with 3 classified podium finishers.
+/// `is_live` is true iff the session was observed unpublished within `F1_LIVE_GAP_MS` (20 minutes).
+pub fn detect_f1_live_finish(
+    season: str,
+    round: u64,
+    session_id: str,
+    race_name: str,
+    results: [F1RaceResultRow],
+    last_unpublished_ms: Option<i64>,
+    now_ms: i64,
+) -> Option<F1FinishEvent> {
+    let sid = ascii_lower(session_id.trim())
+    let label = if sid == "race" {
+        "Гонка"
+    } else if sid == "sprint" {
+        "Спринт"
+    } else {
+        return .None
+    }
+
+    let podium: Vec<F1PodiumEntry> = []
+    for pos in 1u64..=3u64 {
+        let found: Option<F1PodiumEntry> = .None
+        for row in results {
+            if is_classified_at(row, pos) && !row.driver_name.trim().is_empty() {
+                found = .Some(F1PodiumEntry {
+                    position: pos
+                    driver: row.driver_name.clone()
+                    team: row.constructor_name.clone()
+                    constructor_id: row.constructor_id.clone()
+                })
+                break
+            }
+        }
+        let .Some(entry) = found else { return .None }
+        podium.push(move entry)
+    }
+
+    let is_live = if last_unpublished_ms is .Some(prev) {
+        now_ms >= prev && (now_ms - prev) <= F1_LIVE_GAP_MS
+    } else {
+        false
+    }
+
+    .Some(F1FinishEvent {
+        id: "f1|result|$season|$round|$sid"
+        season: season.clone()
+        round
+        session: sid
+        label
+        title_ru: translate_gp_name(race_name)
+        race_name: race_name.clone()
+        podium
+        is_live
+    })
+}

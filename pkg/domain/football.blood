@@ -1,0 +1,1651 @@
+namespace sportsdesk.domain
+
+/// Reference to a football club or national team.
+@derive(std.Json, Eq, Show)
+pub struct TeamRef {
+    pub id: str
+    pub name: str
+    pub logo_url: str = ""
+}
+
+/// Timeline event inside a football match (goal, card, substitution).
+@derive(std.Json, Eq, Show)
+pub struct MatchEvent {
+    pub event_type: str
+    pub minute: u64
+    pub minute_added: u64 = 0
+    pub team_id: str = ""
+    pub player_id: str = ""
+    pub player_name: str = ""
+    pub assist_name: str = ""
+    pub score_home: Option<u64> = .None
+    pub score_away: Option<u64> = .None
+    pub is_penalty: bool = false
+    pub is_own_goal: bool = false
+}
+
+/// Unified football fixture model across PitchAPI, LiveScore, and ESPN.
+@derive(std.Json, Eq, Show)
+pub struct Match {
+    pub id: str
+    pub competition_id: str = ""
+    pub competition_name: str = ""
+    pub season: str = ""
+    pub round_name: str = ""
+    pub date: str = ""
+    pub time_utc: str = ""
+    pub kickoff_ms: i64 = 0
+    pub status: str = ""
+    pub status_text: str = ""
+    pub minute: str = ""
+    pub phase: MatchPhase = .Unknown
+    pub home: TeamRef
+    pub away: TeamRef
+    pub score_home: Option<u64> = .None
+    pub score_away: Option<u64> = .None
+    pub referee: str = ""
+    pub stadium: str = ""
+    pub events: Vec<MatchEvent> = []
+}
+
+/// Lineup slot for starting XI or substitute bench.
+@derive(std.Json, Eq, Show)
+pub struct LineupPlayer {
+    pub player_id: str
+    pub name: str
+    pub shirt_number: str = ""
+    pub position_id: u64 = 0
+    pub is_captain: bool = false
+    pub is_starter: bool = true
+    pub pitch_x: f64 = 0.0
+    pub pitch_y: f64 = 0.0
+}
+
+/// Confirmed or projected match lineups for both teams.
+@derive(std.Json, Eq, Show)
+pub struct MatchLineups {
+    pub match_id: str
+    pub home_formation: str = ""
+    pub away_formation: str = ""
+    pub home_confirmed: bool = false
+    pub away_confirmed: bool = false
+    pub home_coach: str = ""
+    pub away_coach: str = ""
+    pub home_starters: Vec<LineupPlayer> = []
+    pub home_subs: Vec<LineupPlayer> = []
+    pub away_starters: Vec<LineupPlayer> = []
+    pub away_subs: Vec<LineupPlayer> = []
+}
+
+/// Single team comparison statistic row (possession, shots, xG, passes).
+@derive(std.Json, Eq, Show)
+pub struct MatchStat {
+    pub group: str = ""
+    pub key: str
+    pub title: str
+    pub home: str
+    pub away: str
+    pub home_val: f64 = 0.0
+    pub away_val: f64 = 0.0
+}
+
+/// Shot location and expected goals (xG) point on normalized `[0..1]` pitch coordinates.
+@derive(std.Json, Eq, Show)
+pub struct ShotPoint {
+    pub minute: u64
+    pub team_id: str
+    pub player_name: str
+    pub x: f64
+    pub y: f64
+    pub xg: f64
+    pub is_goal: bool = false
+    pub outcome: str = ""
+}
+
+/// Per-minute match pressure value (`> 0` home dominance, `< 0` away dominance).
+@derive(std.Json, Copy, Eq, Show)
+pub struct MomentumPoint {
+    pub minute: u64
+    pub value: f64
+}
+
+/// Full match detail payload combining fixture header, timeline, lineups, stats, shots, and momentum.
+@derive(std.Json, Eq, Show)
+pub struct MatchDetailBundle {
+    pub fixture: Match
+    pub events: Vec<MatchEvent> = []
+    pub lineups: Option<MatchLineups> = .None
+    pub stats: Vec<MatchStat> = []
+    pub shots: Vec<ShotPoint> = []
+    pub momentum: Vec<MomentumPoint> = []
+}
+
+/// League table standing row with form and European/relegation zone label.
+@derive(std.Json, Eq, Show)
+pub struct StandingRow {
+    pub position: u64
+    pub team_id: str
+    pub team_name: str
+    pub logo_url: str = ""
+    pub played: u64
+    pub won: u64
+    pub drawn: u64
+    pub lost: u64
+    pub goals_for: u64
+    pub goals_against: u64
+    pub goal_diff: i64
+    pub points: u64
+    pub form: Vec<str> = []
+    pub zone: str = ""
+    pub is_live: bool = false
+}
+
+/// Single match leg inside a knockout bracket tie.
+@derive(std.Json, Eq, Show)
+pub struct BracketLeg {
+    pub match_id: str
+    pub date: str = ""
+    pub home_id: str
+    pub away_id: str
+    pub home_score: Option<u64> = .None
+    pub away_score: Option<u64> = .None
+    pub status: str = ""
+}
+
+/// Two-leg or single-leg knockout tie with aggregate score and winner progression.
+@derive(std.Json, Eq, Show)
+pub struct BracketTie {
+    pub id: str
+    pub round: str
+    pub home: TeamRef
+    pub away: TeamRef
+    pub legs: Vec<BracketLeg> = []
+    pub aggregate_home: Option<u64> = .None
+    pub aggregate_away: Option<u64> = .None
+    pub winner_id: str = ""
+    pub decided_by: str = ""
+    pub complete: bool = false
+}
+
+/// Aggregated player statistics across a season.
+@derive(std.Json, Eq, Show)
+pub struct PlayerSeasonStat {
+    pub player_id: str
+    pub name: str
+    pub team_id: str
+    pub team_name: str
+    pub appearances: u64
+    pub minutes: u64
+    pub goals: u64
+    pub assists: u64
+    pub yellow_cards: u64 = 0
+    pub red_cards: u64 = 0
+    pub rating_avg: f64 = 0.0
+}
+
+/// Single-match player performance sample for 5/10-match form charts.
+@derive(std.Json, Eq, Show)
+pub struct PlayerFormPoint {
+    pub match_id: str
+    pub date: str
+    pub opponent: str
+    pub minutes: u64
+    pub goals: u64
+    pub assists: u64
+    pub rating: f64
+}
+
+/// Explanation badge contributing to a match's interest rating.
+@derive(std.Json, Eq, Show)
+pub struct InterestReason {
+    pub kind: str
+    pub text: str
+    pub points: u64
+    pub is_spoiler: bool
+}
+
+/// 1-5 match interest rating with spoiler-safe projection support.
+@derive(std.Json, Eq, Show)
+pub struct InterestRating {
+    pub level: u64
+    pub points: u64
+    pub reasons: Vec<InterestReason> = []
+}
+
+// ---------------------------------------------------------------------------
+// Derbies
+// ---------------------------------------------------------------------------
+
+priv fn canonical_pair(a: str, b: str) -> (str, str) {
+    let ka = normalize_club_key(a)
+    let kb = normalize_club_key(b)
+    if cmp_str(ka, kb) is .Greater { (kb, ka) } else { (ka, kb) }
+}
+
+/// Returns true when the two clubs form one of the 18 major league derbies.
+pub fn is_derby(home_name: str, away_name: str) -> bool {
+    if home_name.is_empty() || away_name.is_empty() { return false }
+    let (p1, p2) = canonical_pair(home_name, away_name)
+    let pair = "$p1|$p2"
+    match pair {
+        "manchester city|manchester united"
+        | "everton|liverpool"
+        | "arsenal|tottenham hotspur"
+        | "barcelona|real madrid"
+        | "atletico madrid|real madrid"
+        | "real betis|sevilla"
+        | "inter|milan"
+        | "lazio|roma"
+        | "inter|juventus"
+        | "bayern munchen|borussia dortmund"
+        | "borussia dortmund|schalke"
+        | "hamburger|werder bremen"
+        | "marseille|paris saint germain"
+        | "lyon|saint etienne"
+        | "lens|lille"
+        | "la galaxy|los angeles"
+        | "cincinnati|columbus crew"
+        | "portland timbers|seattle sounders" => true
+        _ => false
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Standings calculation
+// ---------------------------------------------------------------------------
+
+priv struct TeamAcc {
+    team_id: str
+    team_name: str
+    logo_url: str
+    played: u64
+    won: u64
+    drawn: u64
+    lost: u64
+    goals_for: u64
+    goals_against: u64
+    points: u64
+    form: Vec<str>
+}
+
+priv fn find_or_add_acc(mut accs: Vec<TeamAcc>, team: TeamRef) -> u64 {
+    for i in 0..accs.len() {
+        if accs[i].team_id == team.id { return i }
+    }
+    let idx = accs.len()
+    accs.push(TeamAcc {
+        team_id: team.id.clone()
+        team_name: team.name.clone()
+        logo_url: team.logo_url.clone()
+        played: 0
+        won: 0
+        drawn: 0
+        lost: 0
+        goals_for: 0
+        goals_against: 0
+        points: 0
+        form: []
+    })
+    idx
+}
+
+priv fn push_form(mut form: Vec<str>, code: str) {
+    form.push(code.clone())
+    if form.len() > 5 {
+        let kept: Vec<str> = []
+        for i in (form.len() - 5)..form.len() {
+            kept.push(form[i].clone())
+        }
+        form = kept
+    }
+}
+
+priv fn zone_for_position(comp_id: str, pos: u64, total: u64) -> str {
+    if comp_id == "l_0bfbkO" || comp_id == "l_38d9HA" || comp_id == "l_2WZ2tt" {
+        if pos <= 8 { return "ko_direct" }
+        if pos <= 24 { return "ko_playoff" }
+        return ""
+    }
+    if comp_id == "l_0eg6C9" {
+        if pos <= 7 { return "playoff" }
+        if pos <= 9 { return "wildcard" }
+        return ""
+    }
+    if comp_id == "l_3FJFUl" {
+        if pos <= 3 { return "ucl" }
+        if pos == 4 { return "ucl_qual" }
+        if pos == 5 { return "uel" }
+        if pos == 6 { return "uecl" }
+        if total >= 10 && pos > total - 2 { return "relegation" }
+        return ""
+    }
+    // Top 4 leagues (EPL, La Liga, Serie A, Bundesliga) and default league table
+    if pos <= 4 { return "ucl" }
+    if pos == 5 { return "uel" }
+    if pos == 6 { return "uecl" }
+    if total >= 10 && pos > total - 3 { return "relegation" }
+    ""
+}
+
+/// Computes sorted league standings from finished matches.
+/// `filter` accepts `"all"`, `"home"`, or `"away"`.
+pub fn compute_standings(matches: [Match], comp_id: str, filter: str) -> Vec<StandingRow> {
+    let mode = ascii_lower(filter.trim())
+    let ordered: Vec<Match> = []
+    for m in matches {
+        if !comp_id.is_empty() && !m.competition_id.is_empty() && m.competition_id != comp_id {
+            continue
+        }
+        let ph = if m.phase is .Unknown { classify_status(m.status, m.status_text) } else { m.phase }
+        if !(ph is .Finished) { continue }
+        if m.score_home.is_none() || m.score_away.is_none() { continue }
+        ordered.push(m.clone())
+    }
+
+    // Chronological order so `form` reflects the last 5 matches accurately.
+    ordered.sort_by { a, b =>
+        if a.kickoff_ms < b.kickoff_ms {
+            .Less
+        } else if a.kickoff_ms > b.kickoff_ms {
+            .Greater
+        } else {
+            let dc = cmp_str(a.date, b.date)
+            if dc is .Equal { cmp_str(a.id, b.id) } else { dc }
+        }
+    }
+
+    let accs: Vec<TeamAcc> = []
+    for m in ordered {
+        let .Some(hg) = m.score_home else { continue }
+        let .Some(ag) = m.score_away else { continue }
+
+        if mode != "away" {
+            let hi = find_or_add_acc(mut accs, m.home)
+            accs[hi].played += 1
+            accs[hi].goals_for += hg
+            accs[hi].goals_against += ag
+            if hg > ag {
+                accs[hi].won += 1
+                accs[hi].points += 3
+                push_form(mut accs[hi].form, "W")
+            } else if hg < ag {
+                accs[hi].lost += 1
+                push_form(mut accs[hi].form, "L")
+            } else {
+                accs[hi].drawn += 1
+                accs[hi].points += 1
+                push_form(mut accs[hi].form, "D")
+            }
+        }
+
+        if mode != "home" {
+            let ai = find_or_add_acc(mut accs, m.away)
+            accs[ai].played += 1
+            accs[ai].goals_for += ag
+            accs[ai].goals_against += hg
+            if ag > hg {
+                accs[ai].won += 1
+                accs[ai].points += 3
+                push_form(mut accs[ai].form, "W")
+            } else if ag < hg {
+                accs[ai].lost += 1
+                push_form(mut accs[ai].form, "L")
+            } else {
+                accs[ai].drawn += 1
+                accs[ai].points += 1
+                push_form(mut accs[ai].form, "D")
+            }
+        }
+    }
+
+    accs.sort_by { a, b =>
+        if a.points > b.points { return .Less }
+        if a.points < b.points { return .Greater }
+        let gda = a.goals_for.to_i64() - a.goals_against.to_i64()
+        let gdb = b.goals_for.to_i64() - b.goals_against.to_i64()
+        if gda > gdb { return .Less }
+        if gda < gdb { return .Greater }
+        if a.goals_for > b.goals_for { return .Less }
+        if a.goals_for < b.goals_for { return .Greater }
+        let nc = cmp_str(a.team_name, b.team_name)
+        if nc is .Equal { cmp_str(a.team_id, b.team_id) } else { nc }
+    }
+
+    let total = accs.len()
+    let rows: Vec<StandingRow> = []
+    for i in 0..total {
+        let pos = i + 1
+        let t = accs[i].clone()
+        let gd = t.goals_for.to_i64() - t.goals_against.to_i64()
+        rows.push(StandingRow {
+            position: pos
+            team_id: t.team_id
+            team_name: t.team_name
+            logo_url: t.logo_url
+            played: t.played
+            won: t.won
+            drawn: t.drawn
+            lost: t.lost
+            goals_for: t.goals_for
+            goals_against: t.goals_against
+            goal_diff: gd
+            points: t.points
+            form: t.form
+            zone: zone_for_position(comp_id, pos, total)
+            is_live: false
+        })
+    }
+    rows
+}
+
+// ---------------------------------------------------------------------------
+// Knockout bracket engine
+// ---------------------------------------------------------------------------
+
+/// Normalizes a round name into a canonical knockout stage (`"playoff"`, `"r16"`, `"quarter"`,
+/// `"semi"`, `"third"`, `"final"`), or `""` for league-phase/numeric rounds.
+pub fn normalize_knockout_round(raw: str) -> str {
+    let t = ascii_lower(raw.trim())
+    if t.is_empty() { return "" }
+    match t {
+        "third" | "third place" | "third-place" | "3rd place" | "bronze"
+        | "third place play-off" | "third place playoff" => "third"
+        "1/16" | "1-16" | "round of 32" | "r32" | "playoff" | "play-off" | "playoffs"
+        | "knockout round play-offs" => "playoff"
+        "1/8" | "1-8" | "round of 16" | "r16" | "last 16" => "r16"
+        "1/4" | "1-4" | "quarter" | "quarterfinal" | "quarterfinals"
+        | "quarter-final" | "quarter-finals" => "quarter"
+        "1/2" | "1-2" | "semi" | "semifinal" | "semifinals" | "semi-final" | "semi-finals" => "semi"
+        "final" | "f" => "final"
+        _ => ""
+    }
+}
+
+priv fn round_rank(round: str) -> u64 {
+    match round {
+        "playoff" => 0
+        "r16" => 1
+        "quarter" => 2
+        "semi" => 3
+        "third" => 4
+        "final" => 5
+        _ => 9
+    }
+}
+
+priv fn expected_legs_for_round(round: str) -> u64 {
+    if round == "final" || round == "third" { 1 } else { 2 }
+}
+
+priv fn decided_by_label(status: str, status_text: str) -> str {
+    let k1 = status_key(status)
+    let k2 = status_key(status_text)
+    if k1 == "pen" || k1 == "afterpen" || k1 == "afterpenalties" || k1 == "penalties"
+        || k2 == "pen" || k2 == "afterpen" || k2 == "afterpenalties" || k2 == "penalties"
+    {
+        return "pens"
+    }
+    if k1 == "aet" || k1 == "afterextratime" || k1 == "extratime"
+        || k2 == "aet" || k2 == "afterextratime" || k2 == "extratime"
+    {
+        return "et"
+    }
+    ""
+}
+
+priv struct TieGroup {
+    round: str
+    home: TeamRef
+    away: TeamRef
+    matches: Vec<Match>
+}
+
+/// Groups knockout matches into single- or two-leg `BracketTie` entries with aggregate scores and winners.
+pub fn build_knockout_bracket(matches: [Match]) -> Vec<BracketTie> {
+    let groups: Vec<TieGroup> = []
+    for m in matches {
+        let round = normalize_knockout_round(m.round_name)
+        if round.is_empty() { continue }
+        if m.home.id.is_empty() || m.away.id.is_empty() || m.home.id == m.away.id { continue }
+        let (first, second) = if cmp_str(m.home.id, m.away.id) is .Greater {
+            (m.away.clone(), m.home.clone())
+        } else {
+            (m.home.clone(), m.away.clone())
+        }
+
+        let found: Option<u64> = .None
+        for i in 0..groups.len() {
+            if groups[i].round == round
+                && groups[i].home.id == first.id
+                && groups[i].away.id == second.id
+            {
+                found = .Some(i)
+                break
+            }
+        }
+        if found is .Some(idx) {
+            groups[idx].matches.push(m.clone())
+        } else {
+            groups.push(TieGroup {
+                round
+                home: first
+                away: second
+                matches: [m.clone()]
+            })
+        }
+    }
+
+    let ties: Vec<BracketTie> = []
+    for gi in 0..groups.len() {
+        groups[gi].matches.sort_by { a, b =>
+            if a.kickoff_ms < b.kickoff_ms {
+                .Less
+            } else if a.kickoff_ms > b.kickoff_ms {
+                .Greater
+            } else {
+                let dc = cmp_str(a.date, b.date)
+                if dc is .Equal { cmp_str(a.id, b.id) } else { dc }
+            }
+        }
+
+        let round_name = groups[gi].round.clone()
+        let home_team = groups[gi].home.clone()
+        let away_team = groups[gi].away.clone()
+        let mcount = groups[gi].matches.len()
+
+        let legs: Vec<BracketLeg> = []
+        let agg_h: u64 = 0
+        let agg_a: u64 = 0
+        let finished_count: u64 = 0
+        let all_finished = mcount > 0
+        let decided = ""
+
+        for mi in 0..mcount {
+            let m = groups[gi].matches[mi].clone()
+            let ph = if m.phase is .Unknown { classify_status(m.status, m.status_text) } else { m.phase }
+            let is_fin = ph is .Finished
+            let d = decided_by_label(m.status, m.status_text)
+            if !d.is_empty() { decided = d }
+
+            let first_is_home = m.home.id == home_team.id
+            let oriented_h = if first_is_home { m.score_home } else { m.score_away }
+            let oriented_a = if first_is_home { m.score_away } else { m.score_home }
+
+            if is_fin && oriented_h is .Some(sh) && oriented_a is .Some(sa) {
+                agg_h += sh
+                agg_a += sa
+                finished_count += 1
+            } else {
+                all_finished = false
+            }
+
+            legs.push(BracketLeg {
+                match_id: m.id.clone()
+                date: if !m.time_utc.is_empty() { m.time_utc.clone() } else { m.date.clone() }
+                home_id: home_team.id.clone()
+                away_id: away_team.id.clone()
+                home_score: if is_fin { oriented_h } else { .None }
+                away_score: if is_fin { oriented_a } else { .None }
+                status: m.status.clone()
+            })
+        }
+
+        let expected = expected_legs_for_round(round_name)
+        let complete = all_finished && finished_count == expected && legs.len() == expected
+        let agg_home_opt: Option<u64> = if all_finished { .Some(agg_h) } else { .None }
+        let agg_away_opt: Option<u64> = if all_finished { .Some(agg_a) } else { .None }
+        let winner_id = if complete {
+            if agg_h > agg_a {
+                home_team.id.clone()
+            } else if agg_a > agg_h {
+                away_team.id.clone()
+            } else {
+                ""
+            }
+        } else {
+            ""
+        }
+
+        ties.push(BracketTie {
+            id: "$round_name:${home_team.id}:${away_team.id}"
+            round: round_name
+            home: home_team
+            away: away_team
+            legs
+            aggregate_home: agg_home_opt
+            aggregate_away: agg_away_opt
+            winner_id
+            decided_by: decided
+            complete
+        })
+    }
+
+    ties.sort_by { a, b =>
+        let ra = round_rank(a.round)
+        let rb = round_rank(b.round)
+        if ra < rb { return .Less }
+        if ra > rb { return .Greater }
+        let da = if !a.legs.is_empty() { a.legs[0].date } else { "" }
+        let db = if !b.legs.is_empty() { b.legs[0].date } else { "" }
+        let dc = cmp_str(da, db)
+        if dc is .Equal { cmp_str(a.id, b.id) } else { dc }
+    }
+    ties
+}
+
+// ---------------------------------------------------------------------------
+// Interest rating (1-5 scale + spoiler-safe masking)
+// ---------------------------------------------------------------------------
+
+@derive(Copy)
+priv struct GoalStep {
+    minute: u64
+    added: u64
+    home: u64
+    away: u64
+}
+
+priv fn is_red_card_event(ev_type: str) -> bool {
+    let k = ascii_lower(ev_type.trim())
+    k == "redcard" || k == "red_card" || k == "second_yellow" || k == "yellowred"
+}
+
+priv fn interest_level_for_points(points: u64) -> u64 {
+    if points >= 7 { return 5 }
+    if points >= 5 { return 4 }
+    if points >= 3 { return 3 }
+    if points >= 2 { return 2 }
+    1
+}
+
+/// Rates a match on the 1-5 SportsDesk interest scale.
+/// When `spoiler_hidden` is true, score-revealing reasons are stripped while preserving the level.
+pub fn rate_match_interest(
+    m: Match,
+    home_pos: u64,
+    away_pos: u64,
+    is_knockout: bool,
+    is_final: bool,
+    spoiler_hidden: bool,
+) -> InterestRating {
+    let reasons: Vec<InterestReason> = []
+
+    if m.score_home is .Some(sh) && m.score_away is .Some(sa) {
+        let total_goals = sh + sa
+        if total_goals >= 6 {
+            reasons.push(InterestReason {
+                kind: "goals"
+                text: count_ru(total_goals, "гол", "гола", "голов")
+                points: 2
+                is_spoiler: true
+            })
+        } else if total_goals >= 4 {
+            reasons.push(InterestReason {
+                kind: "goals"
+                text: count_ru(total_goals, "гол", "гола", "голов")
+                points: 1
+                is_spoiler: true
+            })
+        }
+
+        let draw_with_goals = sh == sa && sh > 0
+        let diff = if sh >= sa { sh - sa } else { sa - sh }
+        if draw_with_goals || diff == 1 {
+            reasons.push(InterestReason {
+                kind: "close"
+                text: "интрига до конца"
+                points: 1
+                is_spoiler: true
+            })
+        }
+
+        // Goal-event derived reasons (comeback & late decisive goal)
+        let steps: Vec<GoalStep> = []
+        let complete_steps = true
+        for ev in m.events {
+            if ascii_lower(ev.event_type) != "goal" { continue }
+            if ev.score_home is .Some(eh) && ev.score_away is .Some(ea) {
+                steps.push(GoalStep {
+                    minute: ev.minute
+                    added: ev.minute_added
+                    home: eh
+                    away: ea
+                })
+            } else {
+                complete_steps = false
+            }
+        }
+
+        steps.sort_by { a, b =>
+            if a.minute < b.minute {
+                .Less
+            } else if a.minute > b.minute {
+                .Greater
+            } else if a.added < b.added {
+                .Less
+            } else if a.added > b.added {
+                .Greater
+            } else {
+                .Equal
+            }
+        }
+
+        let matches_final = if steps.is_empty() {
+            sh == 0 && sa == 0
+        } else {
+            let last = steps[steps.len() - 1]
+            last.home == sh && last.away == sa
+        }
+
+        if complete_steps && matches_final && !steps.is_empty() {
+            // Comeback from >= 2 goals down
+            let home_depth: i64 = 0
+            let away_depth: i64 = 0
+            let home_at_h: u64 = 0
+            let home_at_a: u64 = 0
+            let away_at_h: u64 = 0
+            let away_at_a: u64 = 0
+            for st in steps {
+                let hd = st.home.to_i64() - st.away.to_i64()
+                if hd < home_depth {
+                    home_depth = hd
+                    home_at_h = st.home
+                    home_at_a = st.away
+                }
+                let ad = st.away.to_i64() - st.home.to_i64()
+                if ad < away_depth {
+                    away_depth = ad
+                    away_at_h = st.away
+                    away_at_a = st.home
+                }
+            }
+            if home_depth <= -2 && sh >= sa {
+                reasons.push(InterestReason {
+                    kind: "comeback"
+                    text: "камбэк с $home_at_h:$home_at_a"
+                    points: 2
+                    is_spoiler: true
+                })
+            }
+            if away_depth <= -2 && sa >= sh {
+                reasons.push(InterestReason {
+                    kind: "comeback"
+                    text: "камбэк с $away_at_h:$away_at_a"
+                    points: 2
+                    is_spoiler: true
+                })
+            }
+
+            // Late decisive goal or equaliser from 85th minute onward
+            let decisive: Option<GoalStep> = .None
+            if sh == sa {
+                let prev_h: u64 = if steps.len() > 1 { steps[steps.len() - 2].home } else { 0 }
+                let prev_a: u64 = if steps.len() > 1 { steps[steps.len() - 2].away } else { 0 }
+                if prev_h != prev_a {
+                    decisive = .Some(steps[steps.len() - 1])
+                }
+            } else {
+                let home_won = sh > sa
+                let prev_h: u64 = 0
+                let prev_a: u64 = 0
+                for st in steps {
+                    let was_winner_leading = if home_won { prev_h > prev_a } else { prev_a > prev_h }
+                    let now_winner_leading = if home_won { st.home > st.away } else { st.away > st.home }
+                    if now_winner_leading && !was_winner_leading {
+                        decisive = .Some(st)
+                    }
+                    prev_h = st.home
+                    prev_a = st.away
+                }
+            }
+
+            if decisive is .Some(ds) && ds.minute + ds.added >= 85 {
+                let mlabel = if ds.added > 0 {
+                    "${ds.minute}+${ds.added}′"
+                } else {
+                    "${ds.minute}-й"
+                }
+                let ltext = if sh == sa {
+                    "ничья на $mlabel"
+                } else {
+                    "победный гол на $mlabel"
+                }
+                reasons.push(InterestReason {
+                    kind: "late"
+                    text: ltext
+                    points: 2
+                    is_spoiler: true
+                })
+            }
+        }
+
+        // Upset (winner at least 8 places below loser)
+        if home_pos > 0 && away_pos > 0 && sh != sa {
+            let winner_pos = if sh > sa { home_pos } else { away_pos }
+            let loser_pos = if sh > sa { away_pos } else { home_pos }
+            if winner_pos >= loser_pos + 8 {
+                reasons.push(InterestReason {
+                    kind: "upset"
+                    text: "$winner_pos-е место обыграло $loser_pos-е"
+                    points: 2
+                    is_spoiler: true
+                })
+            }
+        }
+    }
+
+    // Red cards
+    let red_cards: u64 = 0
+    let seen_red: Vec<str> = []
+    for ev in m.events {
+        if !is_red_card_event(ev.event_type) { continue }
+        let key = if !ev.player_id.is_empty() {
+            ev.player_id.clone()
+        } else if !ev.player_name.is_empty() {
+            fold_text(ev.player_name)
+        } else {
+            "${ev.team_id}:${ev.minute}:${ev.minute_added}"
+        }
+        if !seen_red.contains(key) {
+            seen_red.push(key)
+            red_cards += 1
+        }
+    }
+    if red_cards > 0 {
+        let rtext = if red_cards == 1 {
+            "удаление"
+        } else {
+            count_ru(red_cards, "удаление", "удаления", "удалений")
+        }
+        reasons.push(InterestReason {
+            kind: "red-card"
+            text: rtext
+            points: 1
+            is_spoiler: true
+        })
+    }
+
+    // Non-spoiler context reasons
+    if home_pos > 0 && away_pos > 0 && home_pos <= 4 && away_pos <= 4 {
+        reasons.push(InterestReason {
+            kind: "top-clash"
+            text: "встреча лидеров"
+            points: 1
+            is_spoiler: false
+        })
+    }
+
+    if is_final {
+        reasons.push(InterestReason {
+            kind: "knockout"
+            text: "финал"
+            points: 2
+            is_spoiler: false
+        })
+    } else if is_knockout {
+        reasons.push(InterestReason {
+            kind: "knockout"
+            text: "матч на вылет"
+            points: 1
+            is_spoiler: false
+        })
+    }
+
+    if is_derby(m.home.name, m.away.name) {
+        reasons.push(InterestReason {
+            kind: "derby"
+            text: "дерби"
+            points: 1
+            is_spoiler: false
+        })
+    }
+
+    let total_points: u64 = 0
+    for r in reasons {
+        total_points += r.points
+    }
+    let level = interest_level_for_points(total_points)
+
+    let visible: Vec<InterestReason> = []
+    for r in reasons {
+        if !spoiler_hidden || !r.is_spoiler {
+            visible.push(r.clone())
+        }
+    }
+
+    InterestRating {
+        level
+        points: total_points
+        reasons: visible
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Player aggregation & form
+// ---------------------------------------------------------------------------
+
+/// Aggregates match-level player form samples into a season summary.
+pub fn aggregate_player_season(
+    points: [PlayerFormPoint],
+    player_id: str,
+    name: str,
+    team_id: str,
+    team_name: str,
+) -> PlayerSeasonStat {
+    let apps: u64 = 0
+    let mins: u64 = 0
+    let goals: u64 = 0
+    let assists: u64 = 0
+    let rating_sum: f64 = 0.0
+    let rated_n: u64 = 0
+    for p in points {
+        apps += 1
+        mins += p.minutes
+        goals += p.goals
+        assists += p.assists
+        if p.rating > 0.0 && std.f64.is_finite(p.rating) {
+            rating_sum += p.rating
+            rated_n += 1
+        }
+    }
+    let avg = if rated_n > 0 { rating_sum / rated_n.to_f64() } else { 0.0 }
+    PlayerSeasonStat {
+        player_id: player_id.clone()
+        name: name.clone()
+        team_id: team_id.clone()
+        team_name: team_name.clone()
+        appearances: apps
+        minutes: mins
+        goals
+        assists
+        yellow_cards: 0
+        red_cards: 0
+        rating_avg: avg
+    }
+}
+
+/// Returns the most recent `window` (e.g. 5 or 10) player form entries sorted chronologically.
+pub fn player_recent_form(points: [PlayerFormPoint], window: u64) -> Vec<PlayerFormPoint> {
+    if window == 0 || points.is_empty() { return [] }
+    let sorted: Vec<PlayerFormPoint> = []
+    for p in points { sorted.push(p.clone()) }
+    sorted.sort_by { a, b =>
+        let dc = cmp_str(a.date, b.date)
+        if dc is .Equal { cmp_str(a.match_id, b.match_id) } else { dc }
+    }
+    let start = if sorted.len() > window { sorted.len() - window } else { 0 }
+    let out: Vec<PlayerFormPoint> = []
+    for i in start..sorted.len() {
+        out.push(sorted[i].clone())
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// JSON parsers (PitchAPI, LiveScore, ESPN, SportScore)
+// ---------------------------------------------------------------------------
+
+priv fn parse_team_ref(c: std.json.Cursor) -> Option<TeamRef> {
+    if !j_is_object(c) { return .None }
+    let id = j_str_field(c, "id")
+    let name = j_str_field(c, "name")
+    let clean_name = if !name.is_empty() { name } else { j_str_field(c, "title") }
+    if id.is_empty() && clean_name.is_empty() { return .None }
+    let logo = j_str_field(c, "image_url")
+    let logo_url = if !logo.is_empty() { logo } else { j_str_field(c, "logo") }
+    .Some(TeamRef {
+        id: if !id.is_empty() { id.clone() } else { clean_name.clone() }
+        name: if !clean_name.is_empty() { clean_name } else { id }
+        logo_url
+    })
+}
+
+priv fn parse_pitch_event(c: std.json.Cursor) -> Option<MatchEvent> {
+    if !j_is_object(c) { return .None }
+    let ev_type = j_str_field(c, "event_type")
+    if ev_type.is_empty() { return .None }
+    let minute = j_u64_field(c, "minute") ?? 0
+    let minute_added = j_u64_field(c, "minute_added") ?? 0
+    let team_id = j_str_field(c, "team_id")
+    let player_id = ""
+    let player_name = ""
+    if j_field(c, "player") is .Some(pc) {
+        player_id = j_str_field(pc, "id")
+        player_name = j_str_field(pc, "name")
+    }
+    let assist_name = ""
+    if j_field(c, "assist_player") is .Some(ac) {
+        assist_name = j_str_field(ac, "name")
+    }
+    .Some(MatchEvent {
+        event_type: ev_type
+        minute
+        minute_added
+        team_id
+        player_id
+        player_name
+        assist_name
+        score_home: j_u64_field(c, "score_home")
+        score_away: j_u64_field(c, "score_away")
+        is_penalty: j_bool_field(c, "is_penalty")
+        is_own_goal: j_bool_field(c, "is_own_goal")
+    })
+}
+
+priv fn parse_pitch_match_obj(c: std.json.Cursor, default_comp_id: str, default_comp_name: str, default_season: str) -> Option<Match> {
+    if !j_is_object(c) { return .None }
+    let id = j_str_field(c, "id")
+    if id.is_empty() { return .None }
+    let .Some(hc) = j_field(c, "home_team") else { return .None }
+    let .Some(ac) = j_field(c, "away_team") else { return .None }
+    let .Some(home) = parse_team_ref(hc) else { return .None }
+    let .Some(away) = parse_team_ref(ac) else { return .None }
+
+    let comp_id = default_comp_id.clone()
+    let comp_name = default_comp_name.clone()
+    let season = j_str_field(c, "season")
+    if season.is_empty() { season = default_season.clone() }
+    if j_field(c, "league") is .Some(lc) {
+        let lid = j_str_field(lc, "id")
+        let lname = j_str_field(lc, "name")
+        let lseason = j_str_field(lc, "season")
+        if !lid.is_empty() { comp_id = lid }
+        if !lname.is_empty() { comp_name = lname }
+        if season.is_empty() && !lseason.is_empty() { season = lseason }
+    }
+
+    let date = j_str_field(c, "date")
+    let time_utc = j_str_field(c, "time_utc")
+    let kickoff_ms = parse_utc_ms(time_utc) ?? parse_utc_ms(date) ?? parse_date_midnight_ms(date) ?? 0
+    let status = j_str_field(c, "status")
+    let status_text = j_str_field(c, "status_text")
+    let phase = classify_status(status, status_text)
+    let sh = j_u64_field(c, "score_home")
+    let sa = j_u64_field(c, "score_away")
+    let round_name = j_str_field(c, "round_name")
+    let referee = j_str_field(c, "referee")
+    let stadium = j_str_field(c, "stadium")
+
+    let events: Vec<MatchEvent> = []
+    if j_field(c, "events") is .Some(ev_cur) && j_is_array(ev_cur) {
+        let arr = ev_cur
+        while j_next_elem(mut arr) is .Some(item) {
+            if parse_pitch_event(item) is .Some(ev) {
+                events.push(move ev)
+            }
+        }
+    }
+
+    .Some(Match {
+        id
+        competition_id: comp_id
+        competition_name: comp_name
+        season
+        round_name
+        date
+        time_utc
+        kickoff_ms
+        status
+        status_text
+        minute: if phase is .Live { status_text.clone() } else { "" }
+        phase
+        home
+        away
+        score_home: sh
+        score_away: sa
+        referee
+        stadium
+        events
+    })
+}
+
+/// Parses PitchAPI match lists (`{ data: { league, matches: [...] } }` or `{ matches: [...] }`).
+pub fn parse_pitch_matches(json: str) -> Vec<Match> {
+    let root = std.json.Cursor.new(json)
+    let data = j_field(root, "data") ?? root
+    if !j_is_object(data) { return [] }
+
+    let comp_id = ""
+    let comp_name = ""
+    let season = ""
+    if j_field(data, "league") is .Some(lc) {
+        comp_id = j_str_field(lc, "id")
+        comp_name = j_str_field(lc, "name")
+        season = j_str_field(lc, "season")
+    }
+
+    let out: Vec<Match> = []
+    let .Some(mc) = j_field(data, "matches") else { return out }
+    if !j_is_array(mc) { return out }
+    let arr = mc
+    while j_next_elem(mut arr) is .Some(item) {
+        if parse_pitch_match_obj(item, comp_id, comp_name, season) is .Some(m) {
+            out.push(move m)
+        }
+    }
+    out
+}
+
+priv fn parse_lineup_players(c: std.json.Cursor, is_starter: bool) -> Vec<LineupPlayer> {
+    let out: Vec<LineupPlayer> = []
+    if !j_is_array(c) { return out }
+    let arr = c
+    while j_next_elem(mut arr) is .Some(item) {
+        if !j_is_object(item) { continue }
+        let pid = j_str_field(item, "player_id")
+        let name = j_str_field(item, "name")
+        if pid.is_empty() && name.is_empty() { continue }
+        out.push(LineupPlayer {
+            player_id: if !pid.is_empty() { pid.clone() } else { name.clone() }
+            name: if !name.is_empty() { name } else { pid }
+            shirt_number: j_str_field(item, "shirt_number")
+            position_id: j_u64_field(item, "position_id") ?? 0
+            is_captain: j_bool_field(item, "is_captain")
+            is_starter
+            pitch_x: j_f64_field(item, "pitch_x") ?? 0.0
+            pitch_y: j_f64_field(item, "pitch_y") ?? 0.0
+        })
+    }
+    out
+}
+
+priv fn parse_pitch_lineups(c: std.json.Cursor, match_id: str) -> Option<MatchLineups> {
+    if !j_is_object(c) { return .None }
+    let mid = j_str_field(c, "match_id")
+    let home_formation = ""
+    let away_formation = ""
+    let home_confirmed = false
+    let away_confirmed = false
+    let home_coach = ""
+    let away_coach = ""
+    let home_starters: Vec<LineupPlayer> = []
+    let home_subs: Vec<LineupPlayer> = []
+    let away_starters: Vec<LineupPlayer> = []
+    let away_subs: Vec<LineupPlayer> = []
+
+    if j_field(c, "home") is .Some(hc) && j_is_object(hc) {
+        home_formation = j_str_field(hc, "formation")
+        home_confirmed = j_bool_field(hc, "confirmed")
+        if j_field(hc, "coach") is .Some(cc) { home_coach = j_str_field(cc, "name") }
+        if j_field(hc, "starters") is .Some(sc) { home_starters = parse_lineup_players(sc, true) }
+        if j_field(hc, "subs") is .Some(sc) { home_subs = parse_lineup_players(sc, false) }
+    }
+    if j_field(c, "away") is .Some(ac) && j_is_object(ac) {
+        away_formation = j_str_field(ac, "formation")
+        away_confirmed = j_bool_field(ac, "confirmed")
+        if j_field(ac, "coach") is .Some(cc) { away_coach = j_str_field(cc, "name") }
+        if j_field(ac, "starters") is .Some(sc) { away_starters = parse_lineup_players(sc, true) }
+        if j_field(ac, "subs") is .Some(sc) { away_subs = parse_lineup_players(sc, false) }
+    }
+
+    .Some(MatchLineups {
+        match_id: if !mid.is_empty() { mid } else { match_id.clone() }
+        home_formation
+        away_formation
+        home_confirmed
+        away_confirmed
+        home_coach
+        away_coach
+        home_starters
+        home_subs
+        away_starters
+        away_subs
+    })
+}
+
+/// Parses a PitchAPI match detail payload (with optional events, lineups, stats, shots, momentum).
+pub fn parse_pitch_match_detail(json: str) -> Option<MatchDetailBundle> {
+    let root = std.json.Cursor.new(json)
+    let data = j_field(root, "data") ?? root
+    if !j_is_object(data) { return .None }
+    let match_cur = j_field(data, "match") ?? data
+    let .Some(fixture) = parse_pitch_match_obj(match_cur, "", "", "") else { return .None }
+
+    let events: Vec<MatchEvent> = []
+    if j_field(data, "events") is .Some(ev_cur) && j_is_array(ev_cur) {
+        let arr = ev_cur
+        while j_next_elem(mut arr) is .Some(item) {
+            if parse_pitch_event(item) is .Some(ev) { events.push(move ev) }
+        }
+    } else {
+        for ev in fixture.events { events.push(ev.clone()) }
+    }
+
+    let lineups: Option<MatchLineups> = if j_field(data, "lineups") is .Some(lc) {
+        parse_pitch_lineups(lc, fixture.id)
+    } else {
+        .None
+    }
+
+    let stats: Vec<MatchStat> = []
+    if j_field(data, "stats") is .Some(sc) && j_is_array(sc) {
+        let arr = sc
+        while j_next_elem(mut arr) is .Some(item) {
+            if !j_is_object(item) { continue }
+            let key = j_str_field(item, "key")
+            let title = j_str_field(item, "title")
+            if key.is_empty() && title.is_empty() { continue }
+            let home_s = j_str_field(item, "home")
+            let away_s = j_str_field(item, "away")
+            stats.push(MatchStat {
+                group: j_str_field(item, "group")
+                key: if !key.is_empty() { key.clone() } else { title.clone() }
+                title: if !title.is_empty() { title } else { key }
+                home: home_s.clone()
+                away: away_s.clone()
+                home_val: parse_f64_opt(home_s.replace("%", "")) ?? 0.0
+                away_val: parse_f64_opt(away_s.replace("%", "")) ?? 0.0
+            })
+        }
+    }
+
+    let shots: Vec<ShotPoint> = []
+    if j_field(data, "shots") is .Some(shc) && j_is_array(shc) {
+        let arr = shc
+        while j_next_elem(mut arr) is .Some(item) {
+            if !j_is_object(item) { continue }
+            shots.push(ShotPoint {
+                minute: j_u64_field(item, "minute") ?? 0
+                team_id: j_str_field(item, "team_id")
+                player_name: j_str_field(item, "player_name")
+                x: j_f64_field(item, "x") ?? 0.5
+                y: j_f64_field(item, "y") ?? 0.5
+                xg: j_f64_field(item, "xg") ?? 0.0
+                is_goal: j_bool_field(item, "is_goal")
+                outcome: j_str_field(item, "outcome")
+            })
+        }
+    }
+
+    let momentum: Vec<MomentumPoint> = []
+    if j_field(data, "momentum") is .Some(mc) && j_is_array(mc) {
+        let arr = mc
+        while j_next_elem(mut arr) is .Some(item) {
+            if !j_is_object(item) { continue }
+            momentum.push(MomentumPoint {
+                minute: j_u64_field(item, "minute") ?? 0
+                value: j_f64_field(item, "value") ?? 0.0
+            })
+        }
+    }
+
+    .Some(MatchDetailBundle {
+        fixture
+        events
+        lineups
+        stats
+        shots
+        momentum
+    })
+}
+
+priv fn parse_livescore_esd_ms(raw: str, utc_offset_hours: i64) -> Option<i64> {
+    let s = raw.trim()
+    if s.len() != 14 { return .None }
+    let .Some(year) = parse_fixed_digits(s, 0, 4) else { return .None }
+    let .Some(month) = parse_fixed_digits(s, 4, 2) else { return .None }
+    let .Some(day) = parse_fixed_digits(s, 6, 2) else { return .None }
+    let .Some(hour) = parse_fixed_digits(s, 8, 2) else { return .None }
+    let .Some(minute) = parse_fixed_digits(s, 10, 2) else { return .None }
+    let .Some(second) = parse_fixed_digits(s, 12, 2) else { return .None }
+    let max_d = days_in_month(year, month)
+    if max_d == 0 || day < 1 || day > max_d || hour > 23 || minute > 59 || second > 59 {
+        return .None
+    }
+    let local_ms = days_from_civil(year, month, day) * MS_PER_DAY
+        + hour * MS_PER_HOUR
+        + minute * MS_PER_MINUTE
+        + second * MS_PER_SECOND
+    .Some(local_ms - utc_offset_hours * MS_PER_HOUR)
+}
+
+priv fn is_running_minute_label(label: str) -> bool {
+    let s = label.trim()
+    if s.len() < 2 || s.byte(s.len() - 1) != '\'' { return false }
+    let b0 = s.byte(0)
+    b0 >= '0' && b0 <= '9'
+}
+
+priv fn livescore_phase(eps: str) -> MatchPhase {
+    let s = eps.trim()
+    if s == "NS" { return .Scheduled }
+    if s == "FT" || s == "AET" || s == "AP" { return .Finished }
+    if s == "HT" || is_running_minute_label(s) { return .Live }
+    let u = ascii_lower(s)
+    if u == "postp." { return .Postponed }
+    if u == "canc." || u == "aband." || u == "aw" { return .Cancelled }
+    classify_status(s, "")
+}
+
+priv fn parse_livescore_team(c: std.json.Cursor) -> Option<TeamRef> {
+    if !j_is_array(c) { return .None }
+    let arr = c
+    while j_next_elem(mut arr) is .Some(entry) {
+        if !j_is_object(entry) { continue }
+        let name = j_str_field(entry, "Nm")
+        if name.is_empty() { continue }
+        let img = j_str_field(entry, "Img")
+        let logo_url = if img.starts_with("https://") || img.starts_with("http://") {
+            img
+        } else if !img.is_empty() && !img.contains("..") {
+            "https://lsm-static-prod.livescore.com/medium/$img"
+        } else {
+            ""
+        }
+        return .Some(TeamRef {
+            id: normalize_club_key(name)
+            name
+            logo_url
+        })
+    }
+    .None
+}
+
+/// Parses LiveScore live/date JSON responses (`{ Stages: [{ CompD, CompN, Events: [...] }] }`).
+pub fn parse_livescore_live(json: str, utc_offset_hours: i64) -> Vec<Match> {
+    let out: Vec<Match> = []
+    let root = std.json.Cursor.new(json)
+    let .Some(stages_c) = j_field(root, "Stages") else { return out }
+    if !j_is_array(stages_c) { return out }
+    let stages = stages_c
+
+    while j_next_elem(mut stages) is .Some(stage) {
+        if !j_is_object(stage) { continue }
+        let comp_d = j_str_field(stage, "CompD")
+        let comp_n = j_str_field(stage, "CompN")
+        let comp_label = if !comp_n.is_empty() { comp_n.clone() } else { j_str_field(stage, "Snm") }
+        let comp_id = find_competition_id_by_livescore(comp_d, comp_n) ?? ""
+
+        let .Some(events_c) = j_field(stage, "Events") else { continue }
+        if !j_is_array(events_c) { continue }
+        let events = events_c
+
+        while j_next_elem(mut events) is .Some(ev) {
+            if !j_is_object(ev) { continue }
+            let eid = j_str_field(ev, "Eid")
+            let .Some(t1) = j_field(ev, "T1") else { continue }
+            let .Some(t2) = j_field(ev, "T2") else { continue }
+            let .Some(home) = parse_livescore_team(t1) else { continue }
+            let .Some(away) = parse_livescore_team(t2) else { continue }
+            if eid.is_empty() { continue }
+
+            let eps = j_str_field(ev, "Eps")
+            let phase = livescore_phase(eps)
+            let esd = j_str_field(ev, "Esd")
+            let kickoff_ms = parse_livescore_esd_ms(esd, utc_offset_hours) ?? 0
+            let time_utc = if kickoff_ms > 0 { format_utc_iso(kickoff_ms) } else { "" }
+            let has_score = phase is .Live || phase is .Finished
+            let sh: Option<u64> = if has_score { j_u64_field(ev, "Tr1") } else { .None }
+            let sa: Option<u64> = if has_score { j_u64_field(ev, "Tr2") } else { .None }
+
+            out.push(Match {
+                id: "livescore:$eid"
+                competition_id: comp_id.clone()
+                competition_name: comp_label.clone()
+                time_utc
+                kickoff_ms
+                status: eps.clone()
+                status_text: eps.clone()
+                minute: if phase is .Live { eps } else { "" }
+                phase
+                home
+                away
+                score_home: sh
+                score_away: sa
+            })
+        }
+    }
+    out
+}
+
+priv fn espn_phase(type_name: str) -> MatchPhase {
+    let k = ascii_lower(type_name.trim())
+    match k {
+        "status_scheduled" => .Scheduled
+        "status_first_half" | "status_halftime" | "status_second_half" => .Live
+        "status_full_time" => .Finished
+        "status_postponed" => .Postponed
+        "status_canceled" | "status_cancelled" => .Cancelled
+        _ => classify_status(type_name, "")
+    }
+}
+
+/// Parses ESPN scoreboard JSON (`{ leagues: [...], events: [...] }`).
+pub fn parse_espn_scoreboard(json: str) -> Vec<Match> {
+    let out: Vec<Match> = []
+    let root = std.json.Cursor.new(json)
+    if !j_is_object(root) { return out }
+
+    let comp_id = ""
+    let comp_name = ""
+    if j_field(root, "leagues") is .Some(lc) && j_is_array(lc) {
+        let larr = lc
+        if j_next_elem(mut larr) is .Some(first_league) && j_is_object(first_league) {
+            let slug = j_str_field(first_league, "slug")
+            comp_name = j_str_field(first_league, "name")
+            if find_competition_by_espn(slug) is .Some(c) {
+                comp_id = c.id
+            }
+        }
+    }
+
+    let .Some(ev_cur) = j_field(root, "events") else { return out }
+    if !j_is_array(ev_cur) { return out }
+    let events = ev_cur
+
+    while j_next_elem(mut events) is .Some(ev) {
+        if !j_is_object(ev) { continue }
+        let eid = j_str_field(ev, "id")
+        if eid.is_empty() { continue }
+        let .Some(comps_c) = j_field(ev, "competitions") else { continue }
+        if !j_is_array(comps_c) { continue }
+        let comps = comps_c
+        let .Some(comp) = j_next_elem(mut comps) else { continue }
+        if !j_is_object(comp) { continue }
+
+        let home_opt: Option<TeamRef> = .None
+        let away_opt: Option<TeamRef> = .None
+        let raw_home_score: Option<u64> = .None
+        let raw_away_score: Option<u64> = .None
+
+        if j_field(comp, "competitors") is .Some(cc) && j_is_array(cc) {
+            let carr = cc
+            while j_next_elem(mut carr) is .Some(ent) {
+                if !j_is_object(ent) { continue }
+                let side = j_str_field(ent, "homeAway")
+                let .Some(tc) = j_field(ent, "team") else { continue }
+                let dname = j_str_field(tc, "displayName")
+                let name = if !dname.is_empty() { dname } else { j_str_field(tc, "shortDisplayName") }
+                if name.is_empty() { continue }
+                let logo_url = j_str_field(tc, "logo")
+                let tid = j_str_field(tc, "id")
+                let tref = TeamRef {
+                    id: if !tid.is_empty() { tid } else { normalize_club_key(name) }
+                    name
+                    logo_url
+                }
+                let sc = j_u64_field(ent, "score")
+                if side == "home" {
+                    home_opt = .Some(tref)
+                    raw_home_score = sc
+                } else if side == "away" {
+                    away_opt = .Some(tref)
+                    raw_away_score = sc
+                }
+            }
+        }
+
+        let .Some(home) = home_opt else { continue }
+        let .Some(away) = away_opt else { continue }
+
+        let status_c = j_field(ev, "status") ?? (j_field(comp, "status") ?? ev)
+        let type_name = ""
+        let short_detail = ""
+        let display_clock = j_str_field(status_c, "displayClock")
+        if j_field(status_c, "type") is .Some(tc) && j_is_object(tc) {
+            type_name = j_str_field(tc, "name")
+            short_detail = j_str_field(tc, "shortDetail")
+        }
+        let phase = espn_phase(type_name)
+        let minute = if phase is .Live {
+            if ascii_lower(type_name) == "status_halftime" {
+                "HT"
+            } else if !short_detail.is_empty() {
+                short_detail.clone()
+            } else {
+                display_clock
+            }
+        } else {
+            ""
+        }
+
+        let raw_date = j_str_field(ev, "date")
+        let time_str = if !raw_date.is_empty() { raw_date } else { j_str_field(comp, "date") }
+        let kickoff_ms = parse_utc_ms(time_str) ?? 0
+        let has_score = phase is .Live || phase is .Finished
+
+        out.push(Match {
+            id: "espn:$eid"
+            competition_id: comp_id.clone()
+            competition_name: comp_name.clone()
+            time_utc: if kickoff_ms > 0 { format_utc_iso(kickoff_ms) } else { time_str }
+            kickoff_ms
+            status: type_name
+            status_text: short_detail
+            minute
+            phase
+            home
+            away
+            score_home: if has_score { raw_home_score } else { .None }
+            score_away: if has_score { raw_away_score } else { .None }
+        })
+    }
+    out
+}
+
+/// Parses SportScore standings JSON (`{ tables: [{ group, rows: [...] }] }`).
+pub fn parse_sportscore_standings(json: str) -> Vec<StandingRow> {
+    let out: Vec<StandingRow> = []
+    let root = std.json.Cursor.new(json)
+    let .Some(tables_c) = j_field(root, "tables") else { return out }
+    if !j_is_array(tables_c) { return out }
+    let tables = tables_c
+
+    while j_next_elem(mut tables) is .Some(tbl) {
+        if !j_is_object(tbl) { continue }
+        let .Some(rows_c) = j_field(tbl, "rows") else { continue }
+        if !j_is_array(rows_c) { continue }
+        let rows = rows_c
+
+        while j_next_elem(mut rows) is .Some(row) {
+            if !j_is_object(row) { continue }
+            let team = j_str_field(row, "team")
+            let pos_opt: Option<u64> = if j_u64_field(row, "pos") is .Some(p) {
+                .Some(p)
+            } else {
+                j_u64_field(row, "position")
+            }
+            let .Some(pos) = pos_opt else {
+                continue
+            }
+            if team.is_empty() { continue }
+            let logo = j_str_field(row, "team_logo")
+            let logo_url = if !logo.is_empty() { logo } else { j_str_field(row, "logo") }
+            let slug = j_str_field(row, "team_slug")
+            let gf = j_u64_field(row, "gf") ?? j_u64_field(row, "goalsFor") ?? 0
+            let ga = j_u64_field(row, "ga") ?? j_u64_field(row, "goalsAgainst") ?? 0
+            let gd = j_i64_field(row, "gd")
+                ?? j_i64_field(row, "goalDifference")
+                ?? (gf.to_i64() - ga.to_i64())
+            let promo = j_str_field(row, "promo_name")
+            let zone = if !promo.is_empty() { promo } else { j_str_field(row, "promo") }
+
+            out.push(StandingRow {
+                position: pos
+                team_id: if !slug.is_empty() { slug } else { normalize_club_key(team) }
+                team_name: team
+                logo_url
+                played: j_u64_field(row, "p") ?? j_u64_field(row, "played") ?? 0
+                won: j_u64_field(row, "w") ?? j_u64_field(row, "wins") ?? 0
+                drawn: j_u64_field(row, "d") ?? j_u64_field(row, "draws") ?? 0
+                lost: j_u64_field(row, "l") ?? j_u64_field(row, "losses") ?? 0
+                goals_for: gf
+                goals_against: ga
+                goal_diff: gd
+                points: j_u64_field(row, "pts") ?? j_u64_field(row, "points") ?? 0
+                form: []
+                zone
+                is_live: false
+            })
+        }
+    }
+
+    out.sort_by { a, b =>
+        if a.position < b.position {
+            .Less
+        } else if a.position > b.position {
+            .Greater
+        } else {
+            cmp_str(a.team_name, b.team_name)
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Live score merge (LiveScore / ESPN -> PitchAPI base fixtures)
+// ---------------------------------------------------------------------------
+
+/// Overlays live scores, running minute, and updated match status from `live` onto `base` fixtures
+/// matched by exact ID or `matches_same_fixture` (normalized club keys within ±3h kickoff window).
+pub fn merge_live_matches(base: [Match], live: [Match]) -> Vec<Match> {
+    let merged: Vec<Match> = []
+    for b in base {
+        let next = b.clone()
+        let base_phase = if next.phase is .Unknown {
+            classify_status(next.status, next.status_text)
+        } else {
+            next.phase
+        }
+
+        for l in live {
+            let same = l.id == next.id
+                || matches_same_fixture(
+                    next.home.name,
+                    next.away.name,
+                    next.kickoff_ms,
+                    l.home.name,
+                    l.away.name,
+                    l.kickoff_ms,
+                )
+            if !same { continue }
+
+            let live_phase = if l.phase is .Unknown {
+                classify_status(l.status, l.status_text)
+            } else {
+                l.phase
+            }
+
+            // Never downgrade an already finished base fixture back to scheduled.
+            if base_phase is .Finished && live_phase is .Scheduled { continue }
+
+            if live_phase is .Live || live_phase is .Finished || live_phase is .Postponed || live_phase is .Cancelled {
+                next.phase = live_phase
+                if !l.status.is_empty() { next.status = l.status.clone() }
+                if !l.status_text.is_empty() { next.status_text = l.status_text.clone() }
+                if live_phase is .Live && !l.minute.is_empty() {
+                    next.minute = l.minute.clone()
+                } else if live_phase is .Finished {
+                    next.minute = ""
+                }
+                if l.score_home.is_some() && l.score_away.is_some() {
+                    next.score_home = l.score_home
+                    next.score_away = l.score_away
+                }
+                break
+            }
+        }
+        merged.push(move next)
+    }
+    merged
+}

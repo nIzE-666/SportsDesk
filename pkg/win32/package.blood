@@ -1,0 +1,35 @@
+Package {
+    name: "sportsdesk.win32"
+    version: "3.0.0"
+    caps: []
+    test_caps: [.Env, .Fs]
+    ffi: Ffi {
+        symbols: ["sd_win32_*"]
+        windows: Link {
+            c_sources: ["win32_bridge.c"]
+            c_flags: [
+                "-std=c23"
+                "-Wall"
+                "-Wextra"
+                "-Wshadow"
+                "-Werror"
+                "-DWIN32_LEAN_AND_MEAN"
+                "-DNOMINMAX"
+                "-DUNICODE"
+                "-D_UNICODE"
+                "-DCOBJMACROS"
+            ]
+            libs: [
+                "winhttp"
+                "crypt32"
+                "bcrypt"
+                "shell32"
+                "user32"
+                "winmm"
+                "comdlg32"
+                "ole32"
+                "uuid"
+            ]
+        }
+    }
+}

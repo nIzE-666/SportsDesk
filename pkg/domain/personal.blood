@@ -1,0 +1,1081 @@
+namespace sportsdesk.domain
+
+// ---------------------------------------------------------------------------
+// SpoilerStore (7-day TTL)
+// ---------------------------------------------------------------------------
+
+/// 7-day spoiler protection window (`7 * 24 * 60 * 60 * 1000` ms).
+pub const SPOILER_TTL_MS: i64 = 604_800_000
+
+/// Builds the canonical football spoiler key `"football:<id>"`.
+pub fn football_spoiler_key(match_id: str) -> str {
+    "football:$match_id"
+}
+
+/// Builds the canonical Formula 1 spoiler key `"f1:<season>|<round>"`.
+pub fn f1_spoiler_key(season: str, round: u64) -> str {
+    "f1:$season|$round"
+}
+
+/// Single spoiler mask entry with timestamp.
+@derive(std.Json, Eq, Show)
+pub struct SpoilerEntry {
+    pub key: str
+    pub hidden_at_ms: i64
+}
+
+/// Store tracking hidden football matches and F1 race weekends with 7-day TTL.
+@derive(std.Json, Eq, Show)
+pub struct SpoilerStore {
+    pub entries: Vec<SpoilerEntry> = []
+}
+
+/// Creates an empty `SpoilerStore`.
+pub fn SpoilerStore.new() -> SpoilerStore {
+    SpoilerStore { entries: [] }
+}
+
+/// Returns true iff `key` is currently hidden and has not exceeded the 7-day TTL.
+pub fn SpoilerStore.is_hidden(s: SpoilerStore, key: str, now_ms: i64) -> bool {
+    for e in s.entries {
+        if e.key == key {
+            if now_ms < e.hidden_at_ms { return true }
+            return (now_ms - e.hidden_at_ms) < SPOILER_TTL_MS
+        }
+    }
+    false
+}
+
+/// Toggles spoiler protection for `key`. Returns `true` if now hidden, `false` if unhidden.
+pub fn SpoilerStore.toggle(mut s: SpoilerStore, key: str, now_ms: i64) -> bool {
+    let kept: Vec<SpoilerEntry> = []
+    let was_hidden = false
+    for e in s.entries {
+        if e.key == key {
+            if now_ms < e.hidden_at_ms || (now_ms - e.hidden_at_ms) < SPOILER_TTL_MS {
+                was_hidden = true
+            }
+        } else {
+            kept.push(e.clone())
+        }
+    }
+    if was_hidden {
+        s.entries = kept
+        false
+    } else {
+        kept.push(SpoilerEntry {
+            key: key.clone()
+            hidden_at_ms: now_ms
+        })
+        s.entries = kept
+        true
+    }
+}
+
+/// Removes entries older than `SPOILER_TTL_MS` and returns the number pruned.
+pub fn SpoilerStore.prune_expired(mut s: SpoilerStore, now_ms: i64) -> u64 {
+    let kept: Vec<SpoilerEntry> = []
+    let removed: u64 = 0
+    for e in s.entries {
+        if now_ms >= e.hidden_at_ms && (now_ms - e.hidden_at_ms) >= SPOILER_TTL_MS {
+            removed += 1
+        } else {
+            kept.push(e.clone())
+        }
+    }
+    s.entries = kept
+    removed
+}
+
+/// Formats a match score, replacing digits with `"? : ?"` while `hidden` is true.
+pub fn mask_score(home: Option<u64>, away: Option<u64>, hidden: bool) -> str {
+    if hidden { return "? : ?" }
+    if home is .Some(h) && away is .Some(a) {
+        "$h : $a"
+    } else {
+        "— : —"
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Personal Diary (version=1, forward-version read-only guard, 500 entries, 190 KB)
+// ---------------------------------------------------------------------------
+
+pub const DIARY_VERSION: u64 = 1
+pub const MAX_DIARY_ENTRIES: u64 = 500
+pub const MAX_DIARY_BYTES: u64 = 190_000
+pub const MAX_DIARY_TAGS: u64 = 8
+pub const MAX_DIARY_TAG_LEN: u64 = 30
+pub const MAX_DIARY_NOTE_LEN: u64 = 1_500
+
+/// Personal viewing diary entry for a football match, F1 weekend, or manual event.
+@derive(std.Json, Eq, Show)
+pub struct DiaryEntry {
+    pub id: str
+    pub sport: str
+    pub title: str
+    pub season: str = ""
+    pub event_date: str = ""
+    pub ref_match_id: str = ""
+    pub ref_league_id: str = ""
+    pub ref_f1_round: u64 = 0
+    pub watched_on: str
+    pub note: str = ""
+    pub tags: Vec<str> = []
+    pub rating: Option<u64> = .None
+    pub created_at: str = ""
+    pub updated_at: str = ""
+}
+
+/// Multi-facet filter criteria for querying diary entries.
+@derive(std.Json, Eq, Show)
+pub struct DiaryFilter {
+    pub sport: str = "all"
+    pub from_date: str = ""
+    pub to_date: str = ""
+    pub season: str = "all"
+    pub tag: str = ""
+    pub query: str = ""
+}
+
+/// Aggregate diary metrics (excluding spoiler-masked entries from ratings).
+@derive(std.Json, Copy, Eq, Show)
+pub struct DiarySummary {
+    pub total: u64
+    pub football: u64
+    pub f1: u64
+    pub rated: u64
+    pub average_rating: Option<f64>
+}
+
+/// Diary store with forward-version read-only protection.
+@derive(std.Json, Eq, Show)
+pub struct DiaryStore {
+    pub version: u64 = 1
+    pub entries: Vec<DiaryEntry> = []
+    pub read_only: bool = false
+}
+
+/// Errors raised by `DiaryStore` validation, persistence, or forward-version guards.
+@derive(Copy, Eq, Show)
+pub enum DiaryError {
+    ReadOnlyForwardVersion
+    InvalidEntry
+    CapacityExceeded
+    SizeLimitExceeded
+    InvalidJson
+}
+
+/// Creates a fresh writable `DiaryStore` (version 1).
+pub fn DiaryStore.new() -> DiaryStore {
+    DiaryStore {
+        version: DIARY_VERSION
+        entries: []
+        read_only: false
+    }
+}
+
+priv fn has_line_break(s: str) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == '\r' || b == '\n' { return true }
+    }
+    false
+}
+
+/// Validates a `DiaryEntry` against all 2.3.0 constraints:
+/// sport (`"football"`/`"f1"`), non-empty id & title, valid `watched_on` date,
+/// rating `1..=10`, up to 8 unique tags <= 30 chars (no line breaks), note <= 1500 chars.
+pub fn validate_diary_entry(e: DiaryEntry) -> bool {
+    if e.id.trim().is_empty() || e.id.len() > 400 { return false }
+    if e.sport != "football" && e.sport != "f1" { return false }
+    if e.title.trim().is_empty() || std.text.char_count(e.title) > 200 { return false }
+    if !is_valid_ymd(e.watched_on) { return false }
+    if std.text.char_count(e.note) > MAX_DIARY_NOTE_LEN { return false }
+    if e.rating is .Some(r) && (r < 1 || r > 10) { return false }
+    if e.tags.len() > MAX_DIARY_TAGS { return false }
+
+    let seen_tags: Vec<str> = []
+    for t in e.tags {
+        let trimmed = t.trim()
+        if trimmed.is_empty() || std.text.char_count(trimmed) > MAX_DIARY_TAG_LEN || has_line_break(t) {
+            return false
+        }
+        let folded = fold_text(trimmed)
+        if seen_tags.contains(folded) { return false }
+        seen_tags.push(folded)
+    }
+    true
+}
+
+/// Inserts or updates a diary entry, enforcing read-only forward-version guard, 500 cap, and 190 KB UTF-8 cap.
+pub fn DiaryStore.upsert(mut s: DiaryStore, move entry: DiaryEntry) fails { DiaryError } {
+    if s.read_only || s.version > DIARY_VERSION {
+        fail DiaryError.ReadOnlyForwardVersion
+    }
+    if !validate_diary_entry(entry) {
+        fail DiaryError.InvalidEntry
+    }
+
+    let next_entries: Vec<DiaryEntry> = []
+    let existed = false
+    next_entries.push(entry.clone())
+    for e in s.entries {
+        if e.id == entry.id {
+            existed = true
+        } else {
+            next_entries.push(e.clone())
+        }
+    }
+    if !existed && next_entries.len() > MAX_DIARY_ENTRIES {
+        fail DiaryError.CapacityExceeded
+    }
+
+    let candidate = DiaryStore {
+        version: DIARY_VERSION
+        entries: next_entries
+        read_only: false
+    }
+    let encoded = std.json.encode(candidate)
+    if encoded.len() > MAX_DIARY_BYTES {
+        fail DiaryError.SizeLimitExceeded
+    }
+    s.entries = candidate.entries
+}
+
+/// Deletes a diary entry by ID. Returns `true` if an entry was removed.
+pub fn DiaryStore.remove(mut s: DiaryStore, id: str) -> bool fails { DiaryError } {
+    if s.read_only || s.version > DIARY_VERSION {
+        fail DiaryError.ReadOnlyForwardVersion
+    }
+    let kept: Vec<DiaryEntry> = []
+    let removed = false
+    for e in s.entries {
+        if e.id == id {
+            removed = true
+        } else {
+            kept.push(e.clone())
+        }
+    }
+    s.entries = kept
+    removed
+}
+
+/// Filters diary entries across sport, date range, season, tag, and Cyrillic-folded text query,
+/// sorted newest `watched_on` then `updated_at` first.
+pub fn DiaryStore.filter(s: DiaryStore, f: DiaryFilter) -> Vec<DiaryEntry> {
+    let sp = ascii_lower(f.sport.trim())
+    let want_tag = fold_text(f.tag)
+    let want_query = fold_text(f.query)
+
+    let out: Vec<DiaryEntry> = []
+    for e in s.entries {
+        if !sp.is_empty() && sp != "all" && e.sport != sp { continue }
+        if !f.from_date.is_empty() && cmp_str(e.watched_on, f.from_date) is .Less { continue }
+        if !f.to_date.is_empty() && cmp_str(e.watched_on, f.to_date) is .Greater { continue }
+        if !f.season.is_empty() && ascii_lower(f.season) != "all" {
+            let eff_season = if e.season.is_empty() { "unknown" } else { e.season.clone() }
+            if eff_season != f.season { continue }
+        }
+        if !want_tag.is_empty() {
+            let has_tag = for t in e.tags {
+                if fold_text(t) == want_tag { break true }
+            } else {
+                false
+            }
+            if !has_tag { continue }
+        }
+        if !want_query.is_empty() {
+            let hay = fold_text("${e.title} ${e.note} ${std.text.join(e.tags, " ")}")
+            if !hay.contains(want_query) { continue }
+        }
+        out.push(e.clone())
+    }
+
+    out.sort_by { a, b =>
+        let wc = cmp_str(b.watched_on, a.watched_on)
+        if wc is .Equal { cmp_str(b.updated_at, a.updated_at) } else { wc }
+    }
+    out
+}
+
+priv fn diary_entry_spoiler_key(e: DiaryEntry) -> str {
+    if e.sport == "football" && !e.ref_match_id.is_empty() {
+        return football_spoiler_key(e.ref_match_id)
+    }
+    if e.sport == "f1" && !e.season.is_empty() && e.ref_f1_round > 0 {
+        return f1_spoiler_key(e.season, e.ref_f1_round)
+    }
+    ""
+}
+
+/// Computes diary totals and average rating, excluding spoiler-masked entries from `rated`/`average_rating`.
+pub fn DiaryStore.summarize(s: DiaryStore, spoilers: SpoilerStore, now_ms: i64) -> DiarySummary {
+    let total = s.entries.len()
+    let football: u64 = 0
+    let f1: u64 = 0
+    let rated: u64 = 0
+    let rating_sum: u64 = 0
+
+    for e in s.entries {
+        if e.sport == "football" { football += 1 } else if e.sport == "f1" { f1 += 1 }
+        let skey = diary_entry_spoiler_key(e)
+        let is_masked = !skey.is_empty() && spoilers.is_hidden(skey, now_ms)
+        if !is_masked && e.rating is .Some(r) {
+            rated += 1
+            rating_sum += r
+        }
+    }
+
+    let avg: Option<f64> = if rated > 0 {
+        .Some(rating_sum.to_f64() / rated.to_f64())
+    } else {
+        .None
+    }
+    DiarySummary {
+        total
+        football
+        f1
+        rated
+        average_rating: avg
+    }
+}
+
+/// Exports the `DiaryStore` to JSON.
+pub fn DiaryStore.to_json(s: DiaryStore) -> str {
+    std.json.encode(s)
+}
+
+/// Imports a `DiaryStore` from JSON.
+/// Preserves forward-version payloads (`version > 1`) in `read_only: true` mode so newer data is never overwritten.
+pub fn DiaryStore.from_json(json: str) -> DiaryStore fails { DiaryError } {
+    if json.len() > MAX_DIARY_BYTES {
+        fail DiaryError.SizeLimitExceeded
+    }
+    let root = std.json.Cursor.new(json)
+    if !j_is_object(root) { fail DiaryError.InvalidJson }
+    let .Some(ver) = j_u64_field(root, "version") else { fail DiaryError.InvalidJson }
+    if ver == 0 { fail DiaryError.InvalidJson }
+    if ver > DIARY_VERSION {
+        return DiaryStore {
+            version: ver
+            entries: []
+            read_only: true
+        }
+    }
+
+    let decoded = (try std.json.decode<DiaryStore>(json)).ok()
+    let .Some(store) = decoded else { fail DiaryError.InvalidJson }
+    if store.entries.len() > MAX_DIARY_ENTRIES {
+        fail DiaryError.CapacityExceeded
+    }
+    let seen_ids: Vec<str> = []
+    for e in store.entries {
+        if !validate_diary_entry(e) { fail DiaryError.InvalidEntry }
+        if seen_ids.contains(e.id) { fail DiaryError.InvalidEntry }
+        seen_ids.push(e.id.clone())
+    }
+    DiaryStore {
+        version: DIARY_VERSION
+        entries: store.entries
+        read_only: false
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Interactive Tactical Board (TacticsStore)
+// ---------------------------------------------------------------------------
+
+pub const TACTICS_VERSION: u64 = 1
+pub const MAX_TACTIC_SCHEMES: u64 = 20
+pub const MAX_TACTIC_ARROWS: u64 = 80
+pub const MAX_TACTICS_BYTES: u64 = 190_000
+pub const MIN_ARROW_DIST: f64 = 0.015
+
+/// Normalized pitch coordinate in `[0.0, 1.0] x [0.0, 1.0]`.
+@derive(std.Json, Copy, Eq, Show)
+pub struct PitchPoint {
+    pub x: f64
+    pub y: f64
+}
+
+/// Single player token on a tactical board scheme.
+@derive(std.Json, Eq, Show)
+pub struct TacticPlayer {
+    pub key: str
+    pub player_id: str
+    pub team_id: str
+    pub name: str
+    pub shirt: str = ""
+    pub starter: bool = true
+    pub position: Option<PitchPoint> = .None
+    pub original: Option<PitchPoint> = .None
+}
+
+/// Directional tactical arrow drawn between two normalized pitch points.
+@derive(std.Json, Eq, Show)
+pub struct TacticArrow {
+    pub id: str
+    pub from: PitchPoint
+    pub to: PitchPoint
+}
+
+/// Saved tactical formation scheme with movable players and tactical arrows.
+@derive(std.Json, Eq, Show)
+pub struct TacticScheme {
+    pub id: str
+    pub title: str
+    pub match_id: str = ""
+    pub home_team: str = ""
+    pub away_team: str = ""
+    pub home_formation: str = ""
+    pub away_formation: str = ""
+    pub players: Vec<TacticPlayer> = []
+    pub arrows: Vec<TacticArrow> = []
+    pub updated_at: str = ""
+}
+
+/// Collection of up to 20 saved tactical schemes (190 KB UTF-8 cap).
+@derive(std.Json, Eq, Show)
+pub struct TacticsStore {
+    pub version: u64 = 1
+    pub schemes: Vec<TacticScheme> = []
+}
+
+/// Errors raised by tactical board operations.
+@derive(Copy, Eq, Show)
+pub enum TacticsError {
+    InvalidPoint
+    TooShortArrow
+    ArrowLimitExceeded
+    SchemeLimitExceeded
+    SizeLimitExceeded
+    InvalidScheme
+}
+
+/// Returns true iff `p` has finite coordinates inside `[0.0, 1.0]`.
+pub fn is_valid_pitch_point(p: PitchPoint) -> bool {
+    std.f64.is_finite(p.x)
+        && std.f64.is_finite(p.y)
+        && p.x >= 0.0
+        && p.x <= 1.0
+        && p.y >= 0.0
+        && p.y <= 1.0
+}
+
+priv fn normalized_point_from_lineup(px: f64, py: f64) -> Option<PitchPoint> {
+    if !std.f64.is_finite(px) || !std.f64.is_finite(py) { return .None }
+    let nx = if px > 1.0 { px / 100.0 } else { px }
+    let ny = if py > 1.0 { py / 100.0 } else { py }
+    let pt = PitchPoint { x: nx, y: ny }
+    if is_valid_pitch_point(pt) && (nx > 0.0 || ny > 0.0) {
+        .Some(pt)
+    } else {
+        .None
+    }
+}
+
+/// Creates a fresh `TacticScheme` seeded from confirmed/projected `MatchLineups`.
+pub fn scheme_from_lineup(
+    id: str,
+    title: str,
+    match_id: str,
+    home_team_id: str,
+    home_team: str,
+    away_team_id: str,
+    away_team: str,
+    lineups: MatchLineups,
+) -> TacticScheme {
+    let players: Vec<TacticPlayer> = []
+    for p in lineups.home_starters {
+        let pt = normalized_point_from_lineup(p.pitch_x, p.pitch_y)
+        players.push(TacticPlayer {
+            key: "$home_team_id:${p.player_id}"
+            player_id: p.player_id.clone()
+            team_id: home_team_id.clone()
+            name: p.name.clone()
+            shirt: p.shirt_number.clone()
+            starter: true
+            position: pt
+            original: pt
+        })
+    }
+    for p in lineups.home_subs {
+        players.push(TacticPlayer {
+            key: "$home_team_id:${p.player_id}"
+            player_id: p.player_id.clone()
+            team_id: home_team_id.clone()
+            name: p.name.clone()
+            shirt: p.shirt_number.clone()
+            starter: false
+            position: .None
+            original: .None
+        })
+    }
+    for p in lineups.away_starters {
+        let pt = normalized_point_from_lineup(p.pitch_x, p.pitch_y)
+        players.push(TacticPlayer {
+            key: "$away_team_id:${p.player_id}"
+            player_id: p.player_id.clone()
+            team_id: away_team_id.clone()
+            name: p.name.clone()
+            shirt: p.shirt_number.clone()
+            starter: true
+            position: pt
+            original: pt
+        })
+    }
+    for p in lineups.away_subs {
+        players.push(TacticPlayer {
+            key: "$away_team_id:${p.player_id}"
+            player_id: p.player_id.clone()
+            team_id: away_team_id.clone()
+            name: p.name.clone()
+            shirt: p.shirt_number.clone()
+            starter: false
+            position: .None
+            original: .None
+        })
+    }
+
+    TacticScheme {
+        id: id.clone()
+        title: title.clone()
+        match_id: match_id.clone()
+        home_team: home_team.clone()
+        away_team: away_team.clone()
+        home_formation: lineups.home_formation.clone()
+        away_formation: lineups.away_formation.clone()
+        players
+        arrows: []
+        updated_at: ""
+    }
+}
+
+/// Moves a player token to a new normalized `[0..1]` pitch position (or `.None` to bench).
+/// Returns `true` if the player was found and updated.
+pub fn move_player(mut scheme: TacticScheme, key: str, pos: Option<PitchPoint>) -> bool {
+    if pos is .Some(pt) && !is_valid_pitch_point(pt) { return false }
+    for i in 0..scheme.players.len() {
+        if scheme.players[i].key == key {
+            scheme.players[i].position = pos
+            return true
+        }
+    }
+    false
+}
+
+/// Adds a tactical arrow enforcing valid `[0..1]` coords, `>= 0.015` length, and max 80 arrows.
+pub fn add_arrow(
+    mut scheme: TacticScheme,
+    id: str,
+    from: PitchPoint,
+    to: PitchPoint,
+) fails { TacticsError } {
+    if !is_valid_pitch_point(from) || !is_valid_pitch_point(to) {
+        fail TacticsError.InvalidPoint
+    }
+    let dist = std.f64.hypot(to.x - from.x, to.y - from.y)
+    if dist < MIN_ARROW_DIST {
+        fail TacticsError.TooShortArrow
+    }
+    if scheme.arrows.len() >= MAX_TACTIC_ARROWS {
+        fail TacticsError.ArrowLimitExceeded
+    }
+    scheme.arrows.push(TacticArrow {
+        id: id.clone()
+        from
+        to
+    })
+}
+
+/// Undoes the most recently added tactical arrow. Returns `true` if an arrow was removed.
+pub fn undo_arrow(mut scheme: TacticScheme) -> bool {
+    if scheme.arrows.is_empty() { return false }
+    let last = scheme.arrows.len() - 1
+    scheme.arrows.truncate(last)
+    true
+}
+
+/// Clears all tactical arrows and restores every player to their original lineup position.
+pub fn reset_scheme(mut scheme: TacticScheme) {
+    scheme.arrows = []
+    for i in 0..scheme.players.len() {
+        scheme.players[i].position = scheme.players[i].original
+    }
+}
+
+/// Creates an empty `TacticsStore`.
+pub fn TacticsStore.new() -> TacticsStore {
+    TacticsStore {
+        version: TACTICS_VERSION
+        schemes: []
+    }
+}
+
+/// Saves or updates a scheme, enforcing the 20-scheme limit and 190 KB UTF-8 JSON cap.
+pub fn TacticsStore.upsert(mut store: TacticsStore, move scheme: TacticScheme) fails { TacticsError } {
+    if scheme.id.trim().is_empty() || scheme.title.trim().is_empty() || scheme.arrows.len() > MAX_TACTIC_ARROWS {
+        fail TacticsError.InvalidScheme
+    }
+    let next_schemes: Vec<TacticScheme> = []
+    let existed = false
+    next_schemes.push(scheme.clone())
+    for s in store.schemes {
+        if s.id == scheme.id {
+            existed = true
+        } else {
+            next_schemes.push(s.clone())
+        }
+    }
+    if !existed && next_schemes.len() > MAX_TACTIC_SCHEMES {
+        fail TacticsError.SchemeLimitExceeded
+    }
+    let candidate = TacticsStore {
+        version: TACTICS_VERSION
+        schemes: next_schemes
+    }
+    let encoded = std.json.encode(candidate)
+    if encoded.len() > MAX_TACTICS_BYTES {
+        fail TacticsError.SizeLimitExceeded
+    }
+    store.schemes = candidate.schemes
+}
+
+// ---------------------------------------------------------------------------
+// F1 Start Lights Reaction Game
+// ---------------------------------------------------------------------------
+
+pub const LIGHT_COUNT: u64 = 5
+pub const LIGHT_STEP_MS: i64 = 800
+pub const HOLD_MIN_MS: i64 = 200
+pub const HOLD_MAX_MS: i64 = 3_000
+pub const MIN_REACTION_MS: i64 = 100
+pub const TOO_SLOW_MS: i64 = 2_000
+pub const MAX_START_LIGHTS_HISTORY: u64 = 20
+
+/// State machine phase of the F1 Start Lights reaction mini-game.
+@derive(std.Json, Copy, Eq, Show)
+pub enum StartLightsState {
+    Idle
+    Countdown
+    Hold
+    Go
+    Finished
+    FalseStart
+}
+
+/// Complete state & personal statistics for the F1 Start Lights reaction game.
+@derive(std.Json, Eq, Show)
+pub struct StartLightsGame {
+    pub state: StartLightsState = .Idle
+    pub lit_lights: u64 = 0
+    pub started_at_ms: i64 = 0
+    pub hold_duration_ms: i64 = 1_000
+    pub lights_out_at_ms: i64 = 0
+    pub last_reaction_ms: Option<u64> = .None
+    pub last_timeout: bool = false
+    pub rounds: u64 = 0
+    pub false_starts: u64 = 0
+    pub personal_best_ms: Option<u64> = .None
+    pub history_ms: Vec<u64> = []
+}
+
+/// Creates a fresh idle `StartLightsGame`.
+pub fn StartLightsGame.new() -> StartLightsGame {
+    StartLightsGame {}
+}
+
+/// Maps a unit random value `[0.0, 1.0)` into the `200..=3000` ms hold delay after the 5th light.
+pub fn compute_hold_delay_ms(unit_random: f64) -> i64 {
+    let clamped = if std.f64.is_finite(unit_random) {
+        std.f64.clamp(unit_random, 0.0, 0.999999)
+    } else {
+        0.0
+    }
+    let span = (HOLD_MAX_MS - HOLD_MIN_MS).to_f64()
+    HOLD_MIN_MS + std.f64.round(clamped * span).to_i64()
+}
+
+/// Starts a new 5-red-light sequence at `now_ms`.
+pub fn StartLightsGame.start(mut g: StartLightsGame, now_ms: i64, unit_random: f64) {
+    g.state = .Countdown
+    g.lit_lights = 1
+    g.started_at_ms = now_ms
+    g.hold_duration_ms = compute_hold_delay_ms(unit_random)
+    g.lights_out_at_ms = 0
+    g.last_reaction_ms = .None
+    g.last_timeout = false
+}
+
+/// Advances the light sequence and timeout clock to `now_ms`.
+pub fn StartLightsGame.tick(mut g: StartLightsGame, now_ms: i64) {
+    if g.state is .Countdown || g.state is .Hold {
+        if now_ms < g.started_at_ms { return }
+        let elapsed = now_ms - g.started_at_ms
+        let fifth_at = (LIGHT_COUNT - 1).to_i64() * LIGHT_STEP_MS
+        let go_at = fifth_at + g.hold_duration_ms
+
+        if elapsed >= go_at {
+            g.lit_lights = 0
+            g.lights_out_at_ms = g.started_at_ms + go_at
+            if now_ms - g.lights_out_at_ms > TOO_SLOW_MS {
+                g.state = .Finished
+                g.last_reaction_ms = .None
+                g.last_timeout = true
+                g.rounds += 1
+            } else {
+                g.state = .Go
+            }
+        } else if elapsed >= fifth_at {
+            g.lit_lights = LIGHT_COUNT
+            g.state = .Hold
+        } else {
+            let lit = 1 + (elapsed / LIGHT_STEP_MS).to_u64()
+            g.lit_lights = if lit > LIGHT_COUNT { LIGHT_COUNT } else { lit }
+            g.state = .Countdown
+        }
+    } else if g.state is .Go {
+        if now_ms - g.lights_out_at_ms > TOO_SLOW_MS {
+            g.state = .Finished
+            g.last_reaction_ms = .None
+            g.last_timeout = true
+            g.rounds += 1
+        }
+    }
+}
+
+/// Handles a player reaction press at `now_ms` and returns the resulting `StartLightsState`.
+pub fn StartLightsGame.press(mut g: StartLightsGame, now_ms: i64) -> StartLightsState {
+    if g.state is .Countdown || g.state is .Hold {
+        g.state = .FalseStart
+        g.lit_lights = 0
+        g.last_reaction_ms = .None
+        g.last_timeout = false
+        g.false_starts += 1
+        g.rounds += 1
+        return .FalseStart
+    }
+    if g.state is .Go {
+        let delta = now_ms - g.lights_out_at_ms
+        if delta < MIN_REACTION_MS {
+            g.state = .FalseStart
+            g.last_reaction_ms = .None
+            g.last_timeout = false
+            g.false_starts += 1
+            g.rounds += 1
+            return .FalseStart
+        }
+        if delta > TOO_SLOW_MS {
+            g.state = .Finished
+            g.last_reaction_ms = .None
+            g.last_timeout = true
+            g.rounds += 1
+            return .Finished
+        }
+
+        let ms = delta.to_u64()
+        g.state = .Finished
+        g.last_reaction_ms = .Some(ms)
+        g.last_timeout = false
+        g.rounds += 1
+
+        let is_best = if g.personal_best_ms is .Some(prev) { ms < prev } else { true }
+        if is_best { g.personal_best_ms = .Some(ms) }
+
+        g.history_ms.push(ms)
+        if g.history_ms.len() > MAX_START_LIGHTS_HISTORY {
+            let kept: Vec<u64> = []
+            for i in (g.history_ms.len() - MAX_START_LIGHTS_HISTORY)..g.history_ms.len() {
+                kept.push(g.history_ms[i])
+            }
+            g.history_ms = kept
+        }
+        return .Finished
+    }
+    g.state
+}
+
+/// Returns the rounded average of the last 5 valid reaction attempts (or fewer if < 5 recorded).
+pub fn StartLightsGame.last5_avg_ms(g: StartLightsGame) -> Option<u64> {
+    if g.history_ms.is_empty() { return .None }
+    let count: u64 = if g.history_ms.len() > 5 { 5 } else { g.history_ms.len() }
+    let start = g.history_ms.len() - count
+    let sum: u64 = 0
+    for i in start..g.history_ms.len() {
+        sum += g.history_ms[i]
+    }
+    .Some(std.f64.round(sum.to_f64() / count.to_f64()).to_u64())
+}
+
+// ---------------------------------------------------------------------------
+// Score Predictions Game (5 eligible European leagues, 3/1/0 scoring, 300 cap)
+// ---------------------------------------------------------------------------
+
+pub const MAX_PREDICTIONS: u64 = 300
+pub const MAX_PREDICTION_GOALS: u64 = 20
+
+/// Settlement outcome of a user's score prediction.
+@derive(std.Json, Copy, Eq, Show)
+pub enum PredictionStatus {
+    Pending
+    Exact
+    Outcome
+    Miss
+    VoidCancelled
+    VoidExtraTime
+    VoidLate
+}
+
+/// Single saved user score prediction.
+@derive(std.Json, Eq, Show)
+pub struct PredictionEntry {
+    pub match_id: str
+    pub league_id: str
+    pub home_team: str
+    pub away_team: str
+    pub guess_home: u64
+    pub guess_away: u64
+    pub kickoff_ms: i64
+    pub updated_at_ms: i64
+    pub actual_home: Option<u64> = .None
+    pub actual_away: Option<u64> = .None
+    pub void_reason: str = ""
+}
+
+/// Aggregated prediction game stats (excluding spoiler-masked settled matches).
+@derive(std.Json, Copy, Eq, Show)
+pub struct PredictionStats {
+    pub scored: u64
+    pub points: u64
+    pub exact: u64
+    pub outcome: u64
+    pub miss: u64
+    pub pending: u64
+    pub voided: u64
+    pub hidden: u64
+}
+
+/// Store of up to 300 user football score predictions.
+@derive(std.Json, Eq, Show)
+pub struct PredictionsStore {
+    pub entries: Vec<PredictionEntry> = []
+}
+
+/// Errors raised when placing an ineligible or locked prediction.
+@derive(Copy, Eq, Show)
+pub enum PredictionError {
+    IneligibleLeague
+    MatchAlreadyStarted
+    InvalidScore
+    UnknownKickoff
+}
+
+/// Creates an empty `PredictionsStore`.
+pub fn PredictionsStore.new() -> PredictionsStore {
+    PredictionsStore { entries: [] }
+}
+
+priv fn score_outcome_code(h: u64, a: u64) -> i64 {
+    if h > a { 1 } else if h < a { -1 } else { 0 }
+}
+
+/// Evaluates a `PredictionEntry` into `(PredictionStatus, points)`:
+/// exact score = `3`, correct outcome = `1`, miss/pending/void = `0`.
+pub fn settle_prediction(e: PredictionEntry) -> (PredictionStatus, u64) {
+    if e.void_reason == "cancelled" { return (.VoidCancelled, 0) }
+    if e.void_reason == "extra_time" { return (.VoidExtraTime, 0) }
+    let .Some(ah) = e.actual_home else { return (.Pending, 0) }
+    let .Some(aa) = e.actual_away else { return (.Pending, 0) }
+    if e.kickoff_ms > 0 && e.updated_at_ms >= e.kickoff_ms {
+        return (.VoidLate, 0)
+    }
+    if e.guess_home == ah && e.guess_away == aa {
+        return (.Exact, 3)
+    }
+    if score_outcome_code(e.guess_home, e.guess_away) == score_outcome_code(ah, aa) {
+        return (.Outcome, 1)
+    }
+    (.Miss, 0)
+}
+
+priv fn prune_predictions(mut entries: Vec<PredictionEntry>) {
+    if entries.len() <= MAX_PREDICTIONS { return }
+    let excess = entries.len() - MAX_PREDICTIONS
+
+    // Collect indices of settled/voided entries oldest kickoff first.
+    let done_ids: Vec<str> = []
+    let done_entries: Vec<PredictionEntry> = []
+    for e in entries {
+        let (st, _) = settle_prediction(e)
+        if !(st is .Pending) {
+            done_entries.push(e.clone())
+        }
+    }
+    done_entries.sort_by { a, b =>
+        if a.kickoff_ms < b.kickoff_ms {
+            .Less
+        } else if a.kickoff_ms > b.kickoff_ms {
+            .Greater
+        } else {
+            cmp_str(a.match_id, b.match_id)
+        }
+    }
+    for i in 0..done_entries.len() {
+        if done_ids.len() >= excess { break }
+        done_ids.push(done_entries[i].match_id.clone())
+    }
+
+    let kept: Vec<PredictionEntry> = []
+    for e in entries {
+        if !done_ids.contains(e.match_id) {
+            kept.push(e.clone())
+        }
+    }
+    if kept.len() > MAX_PREDICTIONS {
+        let start = kept.len() - MAX_PREDICTIONS
+        let trimmed: Vec<PredictionEntry> = []
+        for i in start..kept.len() {
+            trimmed.push(kept[i].clone())
+        }
+        entries = trimmed
+    } else {
+        entries = kept
+    }
+}
+
+/// Places or edits a score prediction before kickoff in one of the 5 eligible European leagues.
+/// Rejects MLS, cups, invalid scores (`> 20`), unknown kickoffs, and started matches.
+pub fn PredictionsStore.place(
+    mut s: PredictionsStore,
+    match_id: str,
+    league_id: str,
+    home_team: str,
+    away_team: str,
+    guess_home: u64,
+    guess_away: u64,
+    kickoff_ms: i64,
+    now_ms: i64,
+) fails { PredictionError } {
+    if !is_prediction_eligible_league(league_id) {
+        fail PredictionError.IneligibleLeague
+    }
+    if guess_home > MAX_PREDICTION_GOALS || guess_away > MAX_PREDICTION_GOALS {
+        fail PredictionError.InvalidScore
+    }
+    if kickoff_ms <= 0 {
+        fail PredictionError.UnknownKickoff
+    }
+    if now_ms >= kickoff_ms {
+        fail PredictionError.MatchAlreadyStarted
+    }
+
+    let entry = PredictionEntry {
+        match_id: match_id.clone()
+        league_id: league_id.clone()
+        home_team: home_team.clone()
+        away_team: away_team.clone()
+        guess_home
+        guess_away
+        kickoff_ms
+        updated_at_ms: now_ms
+        actual_home: .None
+        actual_away: .None
+        void_reason: ""
+    }
+
+    let next: Vec<PredictionEntry> = []
+    for e in s.entries {
+        if e.match_id != match_id {
+            next.push(e.clone())
+        }
+    }
+    next.push(move entry)
+    prune_predictions(mut next)
+    s.entries = next
+}
+
+priv fn is_extra_time_or_pens(status: str, status_text: str) -> bool {
+    let k1 = status_key(status)
+    let k2 = status_key(status_text)
+    match k1 {
+        "aet" | "afterextratime" | "extratime" | "afterpenalties" | "afterpen" | "pen" | "penalties" => return true
+        _ => ()
+    }
+    match k2 {
+        "aet" | "afterextratime" | "extratime" | "afterpenalties" | "afterpen" | "pen" | "penalties" => true
+        _ => false
+    }
+}
+
+/// Applies an observed match update to any stored prediction for `m.id` (auto-settling or voiding).
+pub fn PredictionsStore.apply_match_result(mut s: PredictionsStore, m: Match) {
+    let ph = if m.phase is .Unknown { classify_status(m.status, m.status_text) } else { m.phase }
+    for i in 0..s.entries.len() {
+        if s.entries[i].match_id != m.id { continue }
+        if ph is .Cancelled {
+            s.entries[i].void_reason = "cancelled"
+            s.entries[i].actual_home = .None
+            s.entries[i].actual_away = .None
+        } else if ph is .Finished {
+            if is_extra_time_or_pens(m.status, m.status_text) {
+                s.entries[i].void_reason = "extra_time"
+                s.entries[i].actual_home = .None
+                s.entries[i].actual_away = .None
+            } else if m.score_home is .Some(sh) && m.score_away is .Some(sa) {
+                s.entries[i].void_reason = ""
+                s.entries[i].actual_home = .Some(sh)
+                s.entries[i].actual_away = .Some(sa)
+            }
+        } else if (ph is .Scheduled || ph is .Postponed) && m.kickoff_ms > 0 {
+            s.entries[i].kickoff_ms = m.kickoff_ms
+            s.entries[i].void_reason = ""
+        }
+    }
+}
+
+/// Summarizes prediction scores while hiding settled matches currently protected by `spoilers`.
+pub fn PredictionsStore.stats(s: PredictionsStore, spoilers: SpoilerStore, now_ms: i64) -> PredictionStats {
+    let scored: u64 = 0
+    let points: u64 = 0
+    let exact: u64 = 0
+    let outcome: u64 = 0
+    let miss: u64 = 0
+    let pending: u64 = 0
+    let voided: u64 = 0
+    let hidden: u64 = 0
+
+    for e in s.entries {
+        let (st, pts) = settle_prediction(e)
+        match st {
+            .Pending => { pending += 1 }
+            .VoidCancelled | .VoidExtraTime | .VoidLate => { voided += 1 }
+            .Exact | .Outcome | .Miss => {
+                if spoilers.is_hidden(football_spoiler_key(e.match_id), now_ms) {
+                    hidden += 1
+                } else {
+                    scored += 1
+                    points += pts
+                    if st is .Exact {
+                        exact += 1
+                    } else if st is .Outcome {
+                        outcome += 1
+                    } else {
+                        miss += 1
+                    }
+                }
+            }
+        }
+    }
+
+    PredictionStats {
+        scored
+        points
+        exact
+        outcome
+        miss
+        pending
+        voided
+        hidden
+    }
+}

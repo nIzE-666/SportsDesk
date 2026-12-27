@@ -1,0 +1,221 @@
+namespace sportsdesk.domain
+
+/// Metadata for one of the 10 followed football competitions (6 leagues + 4 cups).
+@derive(std.Json, Eq, Show)
+pub struct Competition {
+    pub id: str
+    pub name_ru: str
+    pub short_ru: str
+    pub is_cup: bool
+    pub theme_id: str
+    pub espn_slug: str
+    pub livescore_country: str
+    pub livescore_stage: str
+    pub sportscore_slug: str
+    pub prediction_eligible: bool
+}
+
+/// Returns all 10 followed football competitions in display order.
+pub fn all_competitions() -> Vec<Competition> {
+    [
+        Competition {
+            id: "l_4WFCIZ"
+            name_ru: "Premier League"
+            short_ru: "АПЛ"
+            is_cup: false
+            theme_id: "epl"
+            espn_slug: "eng.1"
+            livescore_country: "england"
+            livescore_stage: "premier-league"
+            sportscore_slug: "english-premier-league"
+            prediction_eligible: true
+        }
+        Competition {
+            id: "l_0ErfuF"
+            name_ru: "Ла Лига"
+            short_ru: "Ла Лига"
+            is_cup: false
+            theme_id: "laliga"
+            espn_slug: "esp.1"
+            livescore_country: "spain"
+            livescore_stage: "laliga"
+            sportscore_slug: "spanish-la-liga"
+            prediction_eligible: true
+        }
+        Competition {
+            id: "l_0ALvwF"
+            name_ru: "Серия A"
+            short_ru: "Серия A"
+            is_cup: false
+            theme_id: "seriea"
+            espn_slug: "ita.1"
+            livescore_country: "italy"
+            livescore_stage: "serie-a"
+            sportscore_slug: "italian-serie-a"
+            prediction_eligible: true
+        }
+        Competition {
+            id: "l_1Isor4"
+            name_ru: "Бундеслига"
+            short_ru: "БЛ"
+            is_cup: false
+            theme_id: "bundesliga"
+            espn_slug: "ger.1"
+            livescore_country: "germany"
+            livescore_stage: "bundesliga"
+            sportscore_slug: "bundesliga"
+            prediction_eligible: true
+        }
+        Competition {
+            id: "l_3FJFUl"
+            name_ru: "Лига 1"
+            short_ru: "Лига 1"
+            is_cup: false
+            theme_id: "ligue1"
+            espn_slug: "fra.1"
+            livescore_country: "france"
+            livescore_stage: "ligue-1"
+            sportscore_slug: "french-ligue-1"
+            prediction_eligible: true
+        }
+        Competition {
+            id: "l_0eg6C9"
+            name_ru: "MLS"
+            short_ru: "MLS"
+            is_cup: false
+            theme_id: "mls"
+            espn_slug: "usa.1"
+            livescore_country: "usa"
+            livescore_stage: "mls"
+            sportscore_slug: "united-states-major-league-soccer"
+            prediction_eligible: false
+        }
+        Competition {
+            id: "l_0bfbkO"
+            name_ru: "Лига чемпионов"
+            short_ru: "ЛЧ"
+            is_cup: true
+            theme_id: "ucl"
+            espn_slug: "uefa.champions"
+            livescore_country: "champions-league"
+            livescore_stage: "league-stage"
+            sportscore_slug: "uefa-champions-league"
+            prediction_eligible: false
+        }
+        Competition {
+            id: "l_38d9HA"
+            name_ru: "Лига Европы"
+            short_ru: "ЛЕ"
+            is_cup: true
+            theme_id: "ucl"
+            espn_slug: "uefa.europa"
+            livescore_country: "europa-league"
+            livescore_stage: "league-stage"
+            sportscore_slug: "uefa-europa-league"
+            prediction_eligible: false
+        }
+        Competition {
+            id: "l_2WZ2tt"
+            name_ru: "Лига конференций"
+            short_ru: "ЛК"
+            is_cup: true
+            theme_id: "ucl"
+            espn_slug: "uefa.europa.conf"
+            livescore_country: "conference-league"
+            livescore_stage: "league-stage"
+            sportscore_slug: "uefa-europa-conference-league"
+            prediction_eligible: false
+        }
+        Competition {
+            id: "l_1XLtP0"
+            name_ru: "Чемпионат мира"
+            short_ru: "ЧМ"
+            is_cup: true
+            theme_id: "ucl"
+            espn_slug: "fifa.world"
+            livescore_country: ""
+            livescore_stage: ""
+            sportscore_slug: ""
+            prediction_eligible: false
+        }
+    ]
+}
+
+/// Finds a competition by its PitchAPI league ID (e.g. `"l_4WFCIZ"`).
+pub fn find_competition(id: str) -> Option<Competition> {
+    for c in all_competitions() {
+        if c.id == id { return .Some(c.clone()) }
+    }
+    .None
+}
+
+/// Finds a competition by ESPN league slug (e.g. `"eng.1"`).
+pub fn find_competition_by_espn(slug: str) -> Option<Competition> {
+    let key = ascii_lower(slug.trim())
+    for c in all_competitions() {
+        if c.espn_slug == key { return .Some(c.clone()) }
+    }
+    .None
+}
+
+/// Maps LiveScore `(CompD, CompN)` pair to a SportsDesk competition ID.
+pub fn find_competition_id_by_livescore(comp_d: str, comp_n: str) -> Option<str> {
+    let group = ascii_lower(comp_d.trim())
+    let name = ascii_lower(comp_n.trim())
+    if name == "world cup" { return .Some("l_1XLtP0") }
+    if group == "england" && name == "premier league" { return .Some("l_4WFCIZ") }
+    if group == "spain" && (name == "laliga" || name == "la liga") { return .Some("l_0ErfuF") }
+    if group == "italy" && name == "serie a" { return .Some("l_0ALvwF") }
+    if group == "germany" && name == "bundesliga" { return .Some("l_1Isor4") }
+    if group == "france" && name == "ligue 1" { return .Some("l_3FJFUl") }
+    if group == "usa" && name == "mls" { return .Some("l_0eg6C9") }
+    if group == "uefa" && name == "champions league" { return .Some("l_0bfbkO") }
+    if group == "uefa" && name == "europa league" { return .Some("l_38d9HA") }
+    if group == "uefa" && name == "conference league" { return .Some("l_2WZ2tt") }
+    .None
+}
+
+/// Returns true iff `comp_id` is one of the 5 European leagues eligible for score predictions.
+pub fn is_prediction_eligible_league(comp_id: str) -> bool {
+    if find_competition(comp_id) is .Some(c) {
+        c.prediction_eligible
+    } else {
+        false
+    }
+}
+
+/// Returns true iff a provider competition name belongs to one of the 10 followed competitions.
+pub fn is_followed_competition_name(name: str) -> bool {
+    let key = ascii_lower(name.trim())
+    match key {
+        "premier league"
+        | "english premier league"
+        | "england premier league"
+        | "la liga"
+        | "laliga"
+        | "spanish la liga"
+        | "spain la liga"
+        | "serie a"
+        | "italian serie a"
+        | "italy serie a"
+        | "bundesliga"
+        | "german bundesliga"
+        | "germany bundesliga"
+        | "ligue 1"
+        | "french ligue 1"
+        | "france ligue 1"
+        | "mls"
+        | "major league soccer"
+        | "united states major league soccer"
+        | "uefa champions league"
+        | "champions league"
+        | "uefa europa league"
+        | "europa league"
+        | "uefa conference league"
+        | "uefa europa conference league"
+        | "europa conference league"
+        | "fifa world cup"
+        | "world cup" => true
+        _ => false
+    }
+}

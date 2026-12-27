@@ -1,0 +1,1021 @@
+namespace sportsdesk.win32
+
+// =========================================================================
+// Low-level C23 Windows SDK Extern Service (Zero std.Unsafe!)
+// =========================================================================
+
+@derive(Copy)
+@repr(C)
+pub struct OutU32 {
+    pub val: u32
+}
+
+@derive(Copy)
+@repr(C)
+pub struct OutU64 {
+    pub val: u64
+}
+
+pub shareable extern service Win32Sys {
+    fn abi_version() -> u32 = "sd_win32_abi_version"
+
+    fn buf_len(tok: u64) -> u64 = "sd_win32_buf_len"
+    fn buf_copy(tok: u64, mut dst: [u8]) -> u64 = "sd_win32_buf_copy"
+    fn buf_free(tok: u64) = "sd_win32_buf_free"
+
+    fn http_request(
+        method: [u8],
+        url: [u8],
+        headers: [u8],
+        body: [u8],
+        timeout_ms: u32,
+        max_bytes: u32,
+        allow_http: u32,
+        mut out_status: OutU32,
+        mut out_tok: OutU64,
+    ) -> i32 = "sd_win32_http_request"
+
+    fn dpapi_protect(plain: [u8], mut out_tok: OutU64) -> i32 = "sd_win32_dpapi_protect"
+    fn dpapi_unprotect(hex_in: [u8], mut out_tok: OutU64) -> i32 = "sd_win32_dpapi_unprotect"
+
+    fn sha256(data: [u8], mut out_hex: [u8]) -> i32 = "sd_win32_sha256"
+
+    fn app_data_dir(mut out_tok: OutU64) -> i32 = "sd_win32_app_data_dir"
+    fn secrets_dir(mut out_tok: OutU64) -> i32 = "sd_win32_secrets_dir"
+
+    fn open_url(url: [u8]) -> i32 = "sd_win32_open_url"
+    fn file_dialog(
+        is_save: u32,
+        title: [u8],
+        default_name: [u8],
+        ext: [u8],
+        mut out_tok: OutU64,
+    ) -> i32 = "sd_win32_file_dialog"
+    fn pick_folder(title: [u8], mut out_tok: OutU64) -> i32 = "sd_win32_pick_folder"
+
+    fn tray_init(show_icon: u32) -> i32 = "sd_win32_tray_init"
+    fn tray_notify(title: [u8], body: [u8]) -> i32 = "sd_win32_tray_notify"
+    fn tray_poll_action() -> i32 = "sd_win32_tray_poll_action"
+    fn tray_shutdown() = "sd_win32_tray_shutdown"
+
+    fn play_pcm(pcm: [u8], sample_rate: u32, channels: u32) -> i32 = "sd_win32_play_pcm"
+    fn audio_shutdown() = "sd_win32_audio_shutdown"
+
+    fn video_has_ffmpeg() -> u32 = "sd_win32_video_has_ffmpeg"
+    fn video_start(url: [u8], width: u32, height: u32, preset: u32) -> i32 = "sd_win32_video_start"
+    fn video_poll(
+        last_seq: u64,
+        mut dst: [u8],
+        mut out_w: OutU32,
+        mut out_h: OutU32,
+        mut out_state: OutU32,
+    ) -> u64 = "sd_win32_video_poll"
+    fn video_stop() = "sd_win32_video_stop"
+}
+
+// =========================================================================
+// Internal Token & Validation Helpers
+// =========================================================================
+
+priv fn take_token_bytes(tok: u64) -> Vec<u8> needs { Win32Sys } {
+    defer Win32Sys.buf_free(tok)
+    if tok == 0 {
+        return []
+    }
+    let n: u64 = Win32Sys.buf_len(tok)
+    if n == 0 {
+        return []
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.zeroed(n)
+    let copied: u64 = Win32Sys.buf_copy(tok, mut out.slice_mut(0, n))
+    out.truncate(copied)
+    out.into_vec()
+}
+
+priv fn take_token_str(tok: u64) -> Option<str> needs { Win32Sys } {
+    defer Win32Sys.buf_free(tok)
+    if tok == 0 {
+        return .None
+    }
+    let n: u64 = Win32Sys.buf_len(tok)
+    if n == 0 {
+        return .Some("")
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.zeroed(n)
+    let copied: u64 = Win32Sys.buf_copy(tok, mut out.slice_mut(0, n))
+    out.truncate(copied)
+    (try out.into_str()).ok()
+}
+
+priv fn take_sensitive_token_str(tok: u64) -> Option<str> needs { Win32Sys } {
+    defer Win32Sys.buf_free(tok)
+    if tok == 0 {
+        return .None
+    }
+    let n: u64 = Win32Sys.buf_len(tok)
+    if n == 0 {
+        return .None
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.zeroed(n)
+    let copied: u64 = Win32Sys.buf_copy(tok, mut out.slice_mut(0, n))
+    out.truncate(copied)
+    let decoded: Option<str> = (try out.to_str()).ok()
+    out.zeroize()
+    decoded
+}
+
+priv fn is_valid_secret_name(name: str) -> bool {
+    let n: u64 = name.len()
+    if n == 0 || n > 64 {
+        return false
+    }
+    for i in 0..n {
+        let b: u8 = name.byte(i)
+        let ok: bool =
+            (b >= 'a' && b <= 'z') ||
+            (b >= 'A' && b <= 'Z') ||
+            (b >= '0' && b <= '9') ||
+            b == '_' ||
+            b == '-'
+        if !ok {
+            return false
+        }
+    }
+    true
+}
+
+priv fn has_http_scheme(url: str) -> bool {
+    if url.len() < 8 {
+        return false
+    }
+    for i in 0..url.len() {
+        let b: u8 = url.byte(i)
+        if b < 32 || b == 127 {
+            return false
+        }
+    }
+    let prefix: str = url.trim_start()
+    prefix.starts_with("https://") ||
+    prefix.starts_with("http://") ||
+    prefix.starts_with("HTTPS://") ||
+    prefix.starts_with("HTTP://")
+}
+
+priv fn format_headers_block(headers: Vec<NetHeader>) -> Vec<u8> fails { NetError } {
+    if headers.is_empty() {
+        return []
+    }
+    let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    for i in 0..headers.len() {
+        let h = headers[i]
+        if h.name.is_empty() {
+            fail .InvalidHeader
+        }
+        for j in 0..h.name.len() {
+            let b: u8 = h.name.byte(j)
+            if b <= 32 || b == 127 || b == ':' {
+                fail .InvalidHeader
+            }
+        }
+        for j in 0..h.value.len() {
+            let b: u8 = h.value.byte(j)
+            if (b < 32 && b != '\t') || b == 127 {
+                fail .InvalidHeader
+            }
+        }
+        if i > 0 {
+            buf.push_byte('\n')
+        }
+        buf.push_str(h.name)
+        buf.push_str(": ")
+        buf.push_str(h.value)
+    }
+    buf.into_vec()
+}
+
+// =========================================================================
+// 1. NetClient (WinHTTP + Configurable Stub)
+// =========================================================================
+
+@derive(Copy, Eq, Show)
+pub enum NetError {
+    InvalidUrl
+    Timeout
+    Network
+    BodyTooLarge
+    TlsError
+    InvalidHeader
+}
+
+@derive(Eq, Show)
+pub struct NetHeader {
+    pub name: str
+    pub value: str
+}
+
+@derive(Eq, Show)
+pub struct NetRequest {
+    pub method: str = "GET"
+    pub url: str
+    pub headers: Vec<NetHeader> = []
+    pub body: Vec<u8> = []
+    pub timeout_ms: u32 = 20000
+    pub max_bytes: u32 = 12582912
+    pub allow_http: bool = false
+}
+
+@derive(Eq, Show)
+pub struct NetResponse {
+    pub status: u32
+    pub body: Vec<u8>
+}
+
+pub shareable service NetClient {
+    fn request(req: NetRequest) -> NetResponse fails { NetError }
+}
+
+pub layer NetClient.WinHttp: NetClient needs { Win32Sys } {
+    fn request(req: NetRequest) -> NetResponse fails { NetError } {
+        let method_bs: Vec<u8> = std.bytes.of_str(req.method)
+        let url_bs: Vec<u8> = std.bytes.of_str(req.url)
+        let hdr_bs: Vec<u8> = format_headers_block(req.headers)?
+        let allow: u32 = if req.allow_http { 1 } else { 0 }
+        let out_status = OutU32 { val: 0 }
+        let out_tok = OutU64 { val: 0 }
+
+        let rc: i32 = Win32Sys.http_request(
+            method_bs.view_of(),
+            url_bs.view_of(),
+            hdr_bs.view_of(),
+            req.body.view_of(),
+            req.timeout_ms,
+            req.max_bytes,
+            allow,
+            mut out_status,
+            mut out_tok,
+        )
+
+        match rc {
+            0 => NetResponse {
+                status: out_status.val
+                body: take_token_bytes(out_tok.val)
+            }
+            1 => fail .InvalidUrl
+            2 => fail .Timeout
+            4 => fail .BodyTooLarge
+            5 => fail .TlsError
+            6 => fail .InvalidHeader
+            _ => fail .Network
+        }
+    }
+}
+
+priv enum StubOutcome {
+    Reply { status: u32, body: Vec<u8> }
+    Fail(NetError)
+}
+
+priv struct StubRoute {
+    pattern: str
+    is_prefix: bool
+    outcome: StubOutcome
+}
+
+priv struct StubNetState {
+    routes: Vec<StubRoute>
+    calls: Vec<NetRequest>
+}
+
+pub shareable service NetStubControl {
+    fn stub_response(url: str, status: u32, body: Vec<u8>)
+    fn stub_text(url: str, status: u32, text: str)
+    fn stub_prefix(prefix: str, status: u32, body: Vec<u8>)
+    fn stub_error(url: str, err: NetError)
+    fn stub_calls() -> Vec<NetRequest>
+    fn stub_clear()
+}
+
+priv fn stub_upsert_route(
+    mut st: StubNetState,
+    pattern: str,
+    is_prefix: bool,
+    move outcome: StubOutcome,
+) {
+    for i in 0..st.routes.len() {
+        if st.routes[i].is_prefix == is_prefix && st.routes[i].pattern == pattern {
+            st.routes[i].outcome = move outcome
+            return
+        }
+    }
+    st.routes.push(StubRoute {
+        pattern: pattern.clone()
+        is_prefix
+        outcome: move outcome
+    })
+}
+
+priv fn stub_dispatch(
+    state: view std.sync.Shared<std.sync.Mutex<StubNetState>>,
+    req: NetRequest,
+) -> NetResponse fails { NetError } {
+    std.sync.Shared.with_mutex(state) { mut st =>
+        st.calls.push(req.clone())
+        // Exact URL match takes priority over prefix routes.
+        for i in 0..st.routes.len() {
+            if !st.routes[i].is_prefix && st.routes[i].pattern == req.url {
+                return match st.routes[i].outcome {
+                    .Reply { status, body } => NetResponse { status, body: body.clone() }
+                    .Fail(err) => fail err
+                }
+            }
+        }
+        for i in 0..st.routes.len() {
+            if st.routes[i].is_prefix && req.url.starts_with(st.routes[i].pattern) {
+                return match st.routes[i].outcome {
+                    .Reply { status, body } => NetResponse { status, body: body.clone() }
+                    .Fail(err) => fail err
+                }
+            }
+        }
+        fail .Network
+    }
+}
+
+pub layer NetClient.Stub: NetClient, NetStubControl {
+    let state: std.sync.Shared<std.sync.Mutex<StubNetState>> =
+        std.sync.Shared.new_mutex<StubNetState>(StubNetState { routes: [], calls: [] })
+
+    fn request(req: NetRequest) -> NetResponse fails { NetError } {
+        stub_dispatch(state, req)?
+    }
+
+    fn stub_response(url: str, status: u32, body: Vec<u8>) {
+        std.sync.Shared.with_mutex(state) { mut st =>
+            stub_upsert_route(mut st, url, false, .Reply { status, body: body.clone() })
+        }
+    }
+
+    fn stub_text(url: str, status: u32, text: str) {
+        std.sync.Shared.with_mutex(state) { mut st =>
+            stub_upsert_route(mut st, url, false, .Reply { status, body: std.bytes.of_str(text) })
+        }
+    }
+
+    fn stub_prefix(prefix: str, status: u32, body: Vec<u8>) {
+        std.sync.Shared.with_mutex(state) { mut st =>
+            stub_upsert_route(mut st, prefix, true, .Reply { status, body: body.clone() })
+        }
+    }
+
+    fn stub_error(url: str, err: NetError) {
+        std.sync.Shared.with_mutex(state) { mut st =>
+            stub_upsert_route(mut st, url, false, .Fail(err))
+        }
+    }
+
+    fn stub_calls() -> Vec<NetRequest> {
+        std.sync.Shared.with_mutex(state) { mut st =>
+            st.calls.clone()
+        }
+    }
+
+    fn stub_clear() {
+        std.sync.Shared.with_mutex(state) { mut st =>
+            st.routes.clear()
+            st.calls.clear()
+        }
+    }
+}
+
+// =========================================================================
+// 2. SecretStore (Windows DPAPI + In-Memory)
+// =========================================================================
+
+@derive(Copy, Eq, Show)
+pub enum SecretError {
+    InvalidName
+    Unreadable
+    WriteFailed
+}
+
+pub shareable service SecretStore {
+    fn read_secret(name: str) -> Option<str> fails { SecretError }
+    fn write_secret(name: str, value: str) fails { SecretError }
+    fn delete_secret(name: str) fails { SecretError }
+    fn has_secret(name: str) -> bool
+}
+
+priv fn dpapi_secret_dir() -> str needs { Win32Sys } fails { SecretError } {
+    let out_tok = OutU64 { val: 0 }
+    if Win32Sys.secrets_dir(mut out_tok) != 0 {
+        fail .Unreadable
+    }
+    let .Some(dir) = take_token_str(out_tok.val) else {
+        fail .Unreadable
+    }
+    dir
+}
+
+priv fn dpapi_secret_path_opt(name: str) -> Option<str> needs { Win32Sys } {
+    if !is_valid_secret_name(name) {
+        return .None
+    }
+    let out_tok = OutU64 { val: 0 }
+    if Win32Sys.secrets_dir(mut out_tok) != 0 {
+        return .None
+    }
+    let .Some(dir) = take_token_str(out_tok.val) else {
+        return .None
+    }
+    .Some(std.path.join(dir, "$name.dpapi"))
+}
+
+priv fn dpapi_secret_file_path(name: str) -> str needs { Win32Sys } fails { SecretError } {
+    if !is_valid_secret_name(name) {
+        fail .InvalidName
+    }
+    let dir: str = dpapi_secret_dir()?
+    std.path.join(dir, "$name.dpapi")
+}
+
+pub layer SecretStore.Dpapi: SecretStore needs { Win32Sys, std.sys.Fs } {
+    fn read_secret(name: str) -> Option<str> fails { SecretError } {
+        let path: str = dpapi_secret_file_path(name)?
+        let raw: Vec<u8> = try {
+            std.sys.Fs.read(path)?
+        } catch {
+            std.sys.IoError { kind: .NotFound, .. } => return .None
+            std.sys.IoError { .. } => fail .Unreadable
+        }
+        let out_tok = OutU64 { val: 0 }
+        let rc: i32 = Win32Sys.dpapi_unprotect(raw.view_of(), mut out_tok)
+        if rc != 0 {
+            fail .Unreadable
+        }
+        let .Some(plain) = take_sensitive_token_str(out_tok.val) else {
+            fail .Unreadable
+        }
+        .Some(plain)
+    }
+
+    fn write_secret(name: str, value: str) fails { SecretError } {
+        if !is_valid_secret_name(name) {
+            fail .InvalidName
+        }
+        if value.is_empty() {
+            fail .WriteFailed
+        }
+        let dir: str = dpapi_secret_dir()?
+        let path: str = std.path.join(dir, "$name.dpapi")
+        let plain: std.bytes.Bytes = std.bytes.Bytes.new()
+        plain.push_str(value)
+        let out_tok = OutU64 { val: 0 }
+        let rc: i32 = Win32Sys.dpapi_protect(plain.view_of(), mut out_tok)
+        plain.zeroize()
+        if rc != 0 {
+            fail .WriteFailed
+        }
+        let hex_bytes: Vec<u8> = take_token_bytes(out_tok.val)
+        if hex_bytes.is_empty() || hex_bytes.len() > 65536 {
+            fail .WriteFailed
+        }
+        try {
+            std.sys.Fs.make_dir_all(dir)?
+            std.sys.Fs.write_atomic(path, hex_bytes.view_of())?
+        } catch {
+            std.sys.IoError { .. } => fail .WriteFailed
+        }
+    }
+
+    fn delete_secret(name: str) fails { SecretError } {
+        let path: str = dpapi_secret_file_path(name)?
+        let removed: bool = try {
+            std.sys.Fs.remove(path)?
+            true
+        } catch {
+            std.sys.IoError { kind: .NotFound, .. } => false
+            std.sys.IoError { .. } => fail .WriteFailed
+        }
+        let _ = removed
+    }
+
+    fn has_secret(name: str) -> bool {
+        let .Some(path) = dpapi_secret_path_opt(name) else {
+            return false
+        }
+        std.sys.Fs.exists(path) ?? false
+    }
+}
+
+priv struct MemSecretState {
+    entries: Map<str, str>
+}
+
+pub layer SecretStore.Memory: SecretStore {
+    let state: std.sync.Shared<std.sync.Mutex<MemSecretState>> =
+        std.sync.Shared.new_mutex<MemSecretState>(MemSecretState { entries: Map.new() })
+
+    fn read_secret(name: str) -> Option<str> fails { SecretError } {
+        if !is_valid_secret_name(name) {
+            fail .InvalidName
+        }
+        std.sync.Shared.with_mutex(state) { mut st =>
+            st.entries.lookup(name)
+        }
+    }
+
+    fn write_secret(name: str, value: str) fails { SecretError } {
+        if !is_valid_secret_name(name) {
+            fail .InvalidName
+        }
+        if value.is_empty() {
+            fail .WriteFailed
+        }
+        std.sync.Shared.with_mutex(state) { mut st =>
+            st.entries.insert(name.clone(), value.clone())
+        }
+    }
+
+    fn delete_secret(name: str) fails { SecretError } {
+        if !is_valid_secret_name(name) {
+            fail .InvalidName
+        }
+        std.sync.Shared.with_mutex(state) { mut st =>
+            let _ = st.entries.remove(name)
+        }
+    }
+
+    fn has_secret(name: str) -> bool {
+        if !is_valid_secret_name(name) {
+            return false
+        }
+        std.sync.Shared.with_mutex(state) { mut st =>
+            st.entries.contains(name)
+        }
+    }
+}
+
+// =========================================================================
+// 3. CryptoHost (Windows CNG SHA-256)
+// =========================================================================
+
+@derive(Copy, Eq, Show)
+pub enum CryptoError {
+    Failed
+}
+
+pub shareable service CryptoHost {
+    fn sha256_hex(data: [u8]) -> str fails { CryptoError }
+}
+
+pub layer CryptoHost.Cng: CryptoHost needs { Win32Sys } {
+    fn sha256_hex(data: [u8]) -> str fails { CryptoError } {
+        let out: std.bytes.Bytes = std.bytes.Bytes.zeroed(64)
+        let rc: i32 = Win32Sys.sha256(data, mut out.slice_mut(0, 64))
+        if rc != 0 {
+            fail .Failed
+        }
+        try {
+            out.into_str()?
+        } catch {
+            std.Malformed { .. } => fail .Failed
+        }
+    }
+}
+
+// =========================================================================
+// 4. DesktopHost (Paths, Shell Open, Dialogs, Tray & Notifications)
+// =========================================================================
+
+pub const TRAY_ACTION_NONE: u32 = 0
+pub const TRAY_ACTION_SHOW: u32 = 1
+pub const TRAY_ACTION_QUIT: u32 = 2
+
+pub shareable service DesktopHost {
+    fn app_data_dir() -> str
+    fn secrets_dir() -> str
+    fn open_url(url: str) -> bool
+    fn notify(title: str, body: str) -> bool
+    fn save_file_dialog(title: str, default_name: str, ext: str) -> Option<str>
+    fn open_file_dialog(title: str, ext: str) -> Option<str>
+    fn pick_folder(title: str) -> Option<str>
+    fn tray_init(show: bool) -> bool
+    fn tray_poll() -> u32
+    fn tray_shutdown()
+}
+
+pub layer DesktopHost.Win32: DesktopHost needs { Win32Sys } {
+    fn app_data_dir() -> str {
+        let out_tok = OutU64 { val: 0 }
+        if Win32Sys.app_data_dir(mut out_tok) != 0 {
+            return ""
+        }
+        take_token_str(out_tok.val) ?? ""
+    }
+
+    fn secrets_dir() -> str {
+        let out_tok = OutU64 { val: 0 }
+        if Win32Sys.secrets_dir(mut out_tok) != 0 {
+            return ""
+        }
+        take_token_str(out_tok.val) ?? ""
+    }
+
+    fn open_url(url: str) -> bool {
+        let bs: Vec<u8> = std.bytes.of_str(url)
+        Win32Sys.open_url(bs.view_of()) == 0
+    }
+
+    fn notify(title: str, body: str) -> bool {
+        let t_bs: Vec<u8> = std.bytes.of_str(title)
+        let b_bs: Vec<u8> = std.bytes.of_str(body)
+        Win32Sys.tray_notify(t_bs.view_of(), b_bs.view_of()) == 0
+    }
+
+    fn save_file_dialog(title: str, default_name: str, ext: str) -> Option<str> {
+        let t_bs: Vec<u8> = std.bytes.of_str(title)
+        let d_bs: Vec<u8> = std.bytes.of_str(default_name)
+        let e_bs: Vec<u8> = std.bytes.of_str(ext)
+        let out_tok = OutU64 { val: 0 }
+        if Win32Sys.file_dialog(1, t_bs.view_of(), d_bs.view_of(), e_bs.view_of(), mut out_tok) != 0 {
+            return .None
+        }
+        take_token_str(out_tok.val)
+    }
+
+    fn open_file_dialog(title: str, ext: str) -> Option<str> {
+        let t_bs: Vec<u8> = std.bytes.of_str(title)
+        let e_bs: Vec<u8> = std.bytes.of_str(ext)
+        let empty: Vec<u8> = []
+        let out_tok = OutU64 { val: 0 }
+        if Win32Sys.file_dialog(0, t_bs.view_of(), empty.view_of(), e_bs.view_of(), mut out_tok) != 0 {
+            return .None
+        }
+        take_token_str(out_tok.val)
+    }
+
+    fn pick_folder(title: str) -> Option<str> {
+        let t_bs: Vec<u8> = std.bytes.of_str(title)
+        let out_tok = OutU64 { val: 0 }
+        if Win32Sys.pick_folder(t_bs.view_of(), mut out_tok) != 0 {
+            return .None
+        }
+        take_token_str(out_tok.val)
+    }
+
+    fn tray_init(show: bool) -> bool {
+        let flag: u32 = if show { 1 } else { 0 }
+        Win32Sys.tray_init(flag) == 0
+    }
+
+    fn tray_poll() -> u32 {
+        let act: i32 = Win32Sys.tray_poll_action()
+        if act < 0 { 0 } else { act.to_u32() }
+    }
+
+    fn tray_shutdown() {
+        Win32Sys.tray_shutdown()
+    }
+}
+
+@derive(Eq, Show)
+pub struct DesktopNotification {
+    pub title: str
+    pub body: str
+}
+
+priv struct MemDesktopState {
+    app_data: str
+    secrets: str
+    opened_urls: Vec<str>
+    notifications: Vec<DesktopNotification>
+    save_reply: Option<str>
+    open_reply: Option<str>
+    folder_reply: Option<str>
+    tray_visible: bool
+    tray_queue: Vec<u32>
+}
+
+pub shareable service DesktopMemoryControl {
+    fn set_dirs(app_data: str, secrets: str)
+    fn set_save_reply(path: Option<str>)
+    fn set_open_reply(path: Option<str>)
+    fn set_folder_reply(path: Option<str>)
+    fn push_tray_action(action: u32)
+    fn opened_urls() -> Vec<str>
+    fn notifications() -> Vec<DesktopNotification>
+}
+
+pub layer DesktopHost.Memory: DesktopHost, DesktopMemoryControl {
+    let state: std.sync.Shared<std.sync.Mutex<MemDesktopState>> =
+        std.sync.Shared.new_mutex<MemDesktopState>(MemDesktopState {
+            app_data: "mem://com.world.sportsdesk"
+            secrets: "mem://SportsDesk/secrets"
+            opened_urls: []
+            notifications: []
+            save_reply: .None
+            open_reply: .None
+            folder_reply: .None
+            tray_visible: false
+            tray_queue: []
+        })
+
+    fn app_data_dir() -> str {
+        std.sync.Shared.with_mutex(state) { mut st => st.app_data.clone() }
+    }
+
+    fn secrets_dir() -> str {
+        std.sync.Shared.with_mutex(state) { mut st => st.secrets.clone() }
+    }
+
+    fn open_url(url: str) -> bool {
+        if !has_http_scheme(url) {
+            return false
+        }
+        std.sync.Shared.with_mutex(state) { mut st =>
+            st.opened_urls.push(url.clone())
+        }
+        true
+    }
+
+    fn notify(title: str, body: str) -> bool {
+        std.sync.Shared.with_mutex(state) { mut st =>
+            st.notifications.push(DesktopNotification {
+                title: title.clone()
+                body: body.clone()
+            })
+        }
+        true
+    }
+
+    fn save_file_dialog(_title: str, _default_name: str, _ext: str) -> Option<str> {
+        std.sync.Shared.with_mutex(state) { mut st => st.save_reply.clone() }
+    }
+
+    fn open_file_dialog(_title: str, _ext: str) -> Option<str> {
+        std.sync.Shared.with_mutex(state) { mut st => st.open_reply.clone() }
+    }
+
+    fn pick_folder(_title: str) -> Option<str> {
+        std.sync.Shared.with_mutex(state) { mut st => st.folder_reply.clone() }
+    }
+
+    fn tray_init(show: bool) -> bool {
+        std.sync.Shared.with_mutex(state) { mut st =>
+            st.tray_visible = show
+        }
+        true
+    }
+
+    fn tray_poll() -> u32 {
+        std.sync.Shared.with_mutex(state) { mut st =>
+            if st.tray_queue.is_empty() {
+                0
+            } else {
+                let act: u32 = st.tray_queue[0]
+                let rest: Vec<u32> = []
+                for i in 1..st.tray_queue.len() {
+                    rest.push(st.tray_queue[i])
+                }
+                st.tray_queue = move rest
+                act
+            }
+        }
+    }
+
+    fn tray_shutdown() {
+        std.sync.Shared.with_mutex(state) { mut st =>
+            st.tray_visible = false
+            st.tray_queue.clear()
+        }
+    }
+
+    fn set_dirs(app_data: str, secrets: str) {
+        std.sync.Shared.with_mutex(state) { mut st =>
+            st.app_data = app_data.clone()
+            st.secrets = secrets.clone()
+        }
+    }
+
+    fn set_save_reply(path: Option<str>) {
+        std.sync.Shared.with_mutex(state) { mut st => st.save_reply = path.clone() }
+    }
+
+    fn set_open_reply(path: Option<str>) {
+        std.sync.Shared.with_mutex(state) { mut st => st.open_reply = path.clone() }
+    }
+
+    fn set_folder_reply(path: Option<str>) {
+        std.sync.Shared.with_mutex(state) { mut st => st.folder_reply = path.clone() }
+    }
+
+    fn push_tray_action(action: u32) {
+        std.sync.Shared.with_mutex(state) { mut st => st.tray_queue.push(action) }
+    }
+
+    fn opened_urls() -> Vec<str> {
+        std.sync.Shared.with_mutex(state) { mut st => st.opened_urls.clone() }
+    }
+
+    fn notifications() -> Vec<DesktopNotification> {
+        std.sync.Shared.with_mutex(state) { mut st => st.notifications.clone() }
+    }
+}
+
+// =========================================================================
+// 5. AudioOut (waveOut + Silent)
+// =========================================================================
+
+pub shareable service AudioOut {
+    fn play_pcm(pcm: [u8], sample_rate: u32, channels: u32) -> bool
+    fn shutdown()
+}
+
+pub layer AudioOut.WaveOut: AudioOut needs { Win32Sys } {
+    fn play_pcm(pcm: [u8], sample_rate: u32, channels: u32) -> bool {
+        Win32Sys.play_pcm(pcm, sample_rate, channels) == 0
+    }
+
+    fn shutdown() {
+        Win32Sys.audio_shutdown()
+    }
+}
+
+pub layer AudioOut.Silent: AudioOut {
+    fn play_pcm(pcm: [u8], sample_rate: u32, channels: u32) -> bool {
+        if pcm.len() == 0 || sample_rate < 8000 || sample_rate > 192000 {
+            return false
+        }
+        if channels != 1 && channels != 2 {
+            return false
+        }
+        (pcm.len() % (channels.to_u64() * 2)) == 0
+    }
+
+    fn shutdown() {
+        ()
+    }
+}
+
+// =========================================================================
+// 6. VideoHost (Job-Object ffmpeg.exe BGRA8 Reader + Stub)
+// =========================================================================
+
+pub const VIDEO_STATE_STOPPED: u32 = 0
+pub const VIDEO_STATE_BUFFERING: u32 = 1
+pub const VIDEO_STATE_PLAYING: u32 = 2
+pub const VIDEO_STATE_ERROR: u32 = 3
+
+pub const VIDEO_PRESET_FAST: u32 = 0
+pub const VIDEO_PRESET_SMOOTH: u32 = 1
+pub const VIDEO_PRESET_MAX: u32 = 2
+
+@derive(Copy, Eq, Show)
+pub struct VideoPoll {
+    pub seq: u64
+    pub width: u32
+    pub height: u32
+    pub state: u32
+    pub updated: bool
+}
+
+pub shareable service VideoHost {
+    fn has_ffmpeg() -> bool
+    fn start(url: str, w: u32, h: u32, preset: u32) -> bool
+    fn poll(last_seq: u64, mut dst: [u8]) -> VideoPoll
+    fn stop()
+}
+
+pub layer VideoHost.Ffmpeg: VideoHost needs { Win32Sys } {
+    fn has_ffmpeg() -> bool {
+        Win32Sys.video_has_ffmpeg() != 0
+    }
+
+    fn start(url: str, w: u32, h: u32, preset: u32) -> bool {
+        let url_bs: Vec<u8> = std.bytes.of_str(url)
+        Win32Sys.video_start(url_bs.view_of(), w, h, preset) == 0
+    }
+
+    fn poll(last_seq: u64, mut dst: [u8]) -> VideoPoll {
+        let out_w = OutU32 { val: 0 }
+        let out_h = OutU32 { val: 0 }
+        let out_state = OutU32 { val: 0 }
+        let new_seq: u64 = Win32Sys.video_poll(
+            last_seq,
+            mut dst,
+            mut out_w,
+            mut out_h,
+            mut out_state,
+        )
+        VideoPoll {
+            seq: new_seq
+            width: out_w.val
+            height: out_h.val
+            state: out_state.val
+            updated: new_seq > last_seq
+        }
+    }
+
+    fn stop() {
+        Win32Sys.video_stop()
+    }
+}
+
+priv struct StubVideoState {
+    available: bool
+    url: str
+    width: u32
+    height: u32
+    preset: u32
+    state: u32
+    seq: u64
+    frame: Vec<u8>
+}
+
+pub shareable service VideoStubControl {
+    fn set_ffmpeg_available(avail: bool)
+    fn push_frame(frame: Vec<u8>)
+    fn current_url() -> str
+}
+
+pub layer VideoHost.Stub: VideoHost, VideoStubControl {
+    let state: std.sync.Shared<std.sync.Mutex<StubVideoState>> =
+        std.sync.Shared.new_mutex<StubVideoState>(StubVideoState {
+            available: true
+            url: ""
+            width: 0
+            height: 0
+            preset: 0
+            state: VIDEO_STATE_STOPPED
+            seq: 0
+            frame: []
+        })
+
+    fn has_ffmpeg() -> bool {
+        std.sync.Shared.with_mutex(state) { mut st => st.available }
+    }
+
+    fn start(url: str, w: u32, h: u32, preset: u32) -> bool {
+        if !has_http_scheme(url) || w < 16 || h < 16 {
+            return false
+        }
+        std.sync.Shared.with_mutex(state) { mut st =>
+            if !st.available {
+                return false
+            }
+            st.url = url.clone()
+            st.width = w
+            st.height = h
+            st.preset = preset
+            st.state = VIDEO_STATE_BUFFERING
+            true
+        }
+    }
+
+    fn poll(last_seq: u64, mut dst: [u8]) -> VideoPoll {
+        std.sync.Shared.with_mutex(state) { mut st =>
+            let updated: bool =
+                st.seq > last_seq &&
+                !st.frame.is_empty() &&
+                dst.len() >= st.frame.len()
+            if updated {
+                for i in 0..st.frame.len() {
+                    dst[i] = st.frame[i]
+                }
+            }
+            VideoPoll {
+                seq: if updated { st.seq } else { last_seq }
+                width: st.width
+                height: st.height
+                state: st.state
+                updated
+            }
+        }
+    }
+
+    fn stop() {
+        std.sync.Shared.with_mutex(state) { mut st =>
+            st.url = ""
+            st.width = 0
+            st.height = 0
+            st.state = VIDEO_STATE_STOPPED
+            st.frame.clear()
+        }
+    }
+
+    fn set_ffmpeg_available(avail: bool) {
+        std.sync.Shared.with_mutex(state) { mut st => st.available = avail }
+    }
+
+    fn push_frame(frame: Vec<u8>) {
+        std.sync.Shared.with_mutex(state) { mut st =>
+            st.frame = frame.clone()
+            st.seq += 1
+            st.state = VIDEO_STATE_PLAYING
+        }
+    }
+
+    fn current_url() -> str {
+        std.sync.Shared.with_mutex(state) { mut st => st.url.clone() }
+    }
+}

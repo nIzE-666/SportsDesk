@@ -1,0 +1,5 @@
+Package {
+    name: "sportsdesk.domain"
+    version: "3.0.0"
+    caps: []
+}

@@ -1,0 +1,316 @@
+namespace sportsdesk.win32
+
+test "win32 abi version and token edge cases" {
+    provide { Win32Sys } {
+        assert Win32Sys.abi_version() == 1
+        assert Win32Sys.buf_len(0) == 0
+        let scratch: std.bytes.Bytes = std.bytes.Bytes.zeroed(16)
+        assert Win32Sys.buf_copy(0, mut scratch.slice_mut(0, 16)) == 0
+        Win32Sys.buf_free(0)
+        // Non-existent token returns 0 safely and double-free is a no-op.
+        assert Win32Sys.buf_len(999999) == 0
+        Win32Sys.buf_free(999999)
+    }
+}
+
+test "cng sha256 matches nist vectors" {
+    provide { Win32Sys, CryptoHost.Cng } {
+        let empty: Vec<u8> = []
+        let h_empty: str = CryptoHost.sha256_hex(empty.view_of())?
+        assert h_empty == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+        let abc: Vec<u8> = std.bytes.of_str("abc")
+        let h_abc: str = CryptoHost.sha256_hex(abc.view_of())?
+        assert h_abc == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+
+        let multi: Vec<u8> = std.bytes.of_str("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq")
+        let h_multi: str = CryptoHost.sha256_hex(multi.view_of())?
+        assert h_multi == "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+    }
+}
+
+priv fn ascii_upper_bytes(src: [u8]) -> Vec<u8> {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(src.len())
+    for i in 0..src.len() {
+        let b: u8 = src[i]
+        if b >= 'a' && b <= 'f' {
+            out.push_byte(b - 32)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.into_vec()
+}
+
+test "dpapi roundtrip utf8 cyrillic no-nul bom and multiline powershell compat" {
+    provide { Win32Sys } {
+        // 1. Exact no-NUL UTF-16LE verification for ASCII and Cyrillic + emoji.
+        let sample_ascii: Vec<u8> = std.bytes.of_str("A")
+        let tok_hex1 = OutU64 { val: 0 }
+        assert Win32Sys.dpapi_protect(sample_ascii.view_of(), mut tok_hex1) == 0
+        assert tok_hex1.val != 0
+        let hex1: Vec<u8> = take_token_bytes(tok_hex1.val)
+        assert hex1.len() > 0 && (hex1.len() % 2) == 0
+
+        let tok_plain1 = OutU64 { val: 0 }
+        assert Win32Sys.dpapi_unprotect(hex1.view_of(), mut tok_plain1) == 0
+        let plain1: str = take_sensitive_token_str(tok_plain1.val) ?? ""
+        assert plain1 == "A"
+        assert plain1.len() == 1
+
+        // 2. Cyrillic + emoji UTF-8 round-trip.
+        let secret_utf8: str = "unit-test-ключ-⚽-🏎"
+        let sample_utf8: Vec<u8> = std.bytes.of_str(secret_utf8)
+        let tok_hex2 = OutU64 { val: 0 }
+        assert Win32Sys.dpapi_protect(sample_utf8.view_of(), mut tok_hex2) == 0
+        let hex2: Vec<u8> = take_token_bytes(tok_hex2.val)
+
+        // Wrap in UTF-8 BOM + noise first line + blank line + UPPERCASE hex + spaces + CRLF.
+        let wrapped: std.bytes.Bytes = std.bytes.Bytes.new()
+        wrapped.push_byte(0xEF)
+        wrapped.push_byte(0xBB)
+        wrapped.push_byte(0xBF)
+        wrapped.push_str("powershell-warning-line\r\n   \r\n  ")
+        let hex2_upper: Vec<u8> = ascii_upper_bytes(hex2.view_of())
+        wrapped.push_bytes(hex2_upper.view_of())
+        wrapped.push_str("  \r\n\n")
+
+        let tok_plain2 = OutU64 { val: 0 }
+        assert Win32Sys.dpapi_unprotect(wrapped.view_of(), mut tok_plain2) == 0
+        let plain2: str = take_sensitive_token_str(tok_plain2.val) ?? ""
+        assert plain2 == secret_utf8
+        assert plain2.len() == secret_utf8.len()
+
+        // 3. Trailing CR/LF in plaintext is trimmed on unprotect (matching 2.3.0 secrets.rs).
+        let with_nl: Vec<u8> = std.bytes.of_str("secret-token-42\r\n")
+        let tok_hex3 = OutU64 { val: 0 }
+        assert Win32Sys.dpapi_protect(with_nl.view_of(), mut tok_hex3) == 0
+        let hex3: Vec<u8> = take_token_bytes(tok_hex3.val)
+        let tok_plain3 = OutU64 { val: 0 }
+        assert Win32Sys.dpapi_unprotect(hex3.view_of(), mut tok_plain3) == 0
+        let plain3: str = take_sensitive_token_str(tok_plain3.val) ?? ""
+        assert plain3 == "secret-token-42"
+
+        // 4. Rejects empty, odd-length, non-hex, and tampered DPAPI payloads.
+        let empty: Vec<u8> = []
+        let tok_bad = OutU64 { val: 0 }
+        assert Win32Sys.dpapi_protect(empty.view_of(), mut tok_bad) != 0
+        assert Win32Sys.dpapi_unprotect(empty.view_of(), mut tok_bad) != 0
+        let odd_hex: Vec<u8> = std.bytes.of_str("abc")
+        assert Win32Sys.dpapi_unprotect(odd_hex.view_of(), mut tok_bad) != 0
+        let non_hex: Vec<u8> = std.bytes.of_str("not-a-dpapi-hex-blob")
+        assert Win32Sys.dpapi_unprotect(non_hex.view_of(), mut tok_bad) != 0
+
+        let tampered: Vec<u8> = hex2.clone()
+        let last_idx: u64 = tampered.len() - 1
+        tampered[last_idx] = if tampered[last_idx] == '0' { '1' } else { '0' }
+        assert Win32Sys.dpapi_unprotect(tampered.view_of(), mut tok_bad) != 0
+    }
+}
+
+test "secret store dpapi over memfs" {
+    provide { Win32Sys, std.sys.MemFs, SecretStore.Dpapi } {
+        assert !SecretStore.has_secret("pitchapi")
+        assert SecretStore.read_secret("pitchapi")? == .None
+
+        SecretStore.write_secret("pitchapi", "live-dpapi-ключ-123")?
+        assert SecretStore.has_secret("pitchapi")
+        assert SecretStore.read_secret("pitchapi")? == .Some("live-dpapi-ключ-123")
+
+        SecretStore.delete_secret("pitchapi")?
+        assert !SecretStore.has_secret("pitchapi")
+        assert SecretStore.read_secret("pitchapi")? == .None
+
+        // Path traversal names rejected.
+        let bad_name: Result<Option<str>, SecretError> = try SecretStore.read_secret("../evil")
+        assert bad_name == .Err(.InvalidName)
+    }
+}
+
+test "url scheme allowlist rejects dangerous schemes" {
+    provide { Win32Sys, DesktopHost.Win32 } {
+        assert !DesktopHost.open_url("file:///C:/Windows/calc.exe")
+        assert !DesktopHost.open_url("javascript:alert(1)")
+        assert !DesktopHost.open_url("ftp://example.com/file")
+        assert !DesktopHost.open_url("cmd.exe /c calc")
+        assert !DesktopHost.open_url("https://example.com/\r\nX-Inject: 1")
+        assert !DesktopHost.open_url("")
+
+        let app_dir: str = DesktopHost.app_data_dir()
+        let sec_dir: str = DesktopHost.secrets_dir()
+        assert app_dir.ends_with("com.world.sportsdesk")
+        assert sec_dir.ends_with("SportsDesk\\secrets")
+    }
+}
+
+test "winhttp rejects invalid urls and crlf header injection offline" {
+    provide { Win32Sys, NetClient.WinHttp } {
+        // Non-HTTPS rejected when allow_http is false.
+        let r_http = try NetClient.request(NetRequest {
+            url: "http://example.com/api"
+            allow_http: false
+        })
+        assert r_http == .Err(.InvalidUrl)
+
+        // Dangerous schemes rejected even with allow_http = true.
+        let r_file = try NetClient.request(NetRequest {
+            url: "file:///C:/Windows/calc.exe"
+            allow_http: true
+        })
+        assert r_file == .Err(.InvalidUrl)
+
+        let r_js = try NetClient.request(NetRequest {
+            url: "javascript:alert(1)"
+            allow_http: true
+        })
+        assert r_js == .Err(.InvalidUrl)
+
+        let r_space = try NetClient.request(NetRequest {
+            url: "https://example.com/a b"
+        })
+        assert r_space == .Err(.InvalidUrl)
+
+        // CRLF header injection rejected before any network call.
+        let r_crlf = try NetClient.request(NetRequest {
+            url: "https://example.com/api"
+            headers: [NetHeader { name: "X-Test", value: "ok\r\nX-Evil: 1" }]
+        })
+        assert r_crlf == .Err(.InvalidHeader)
+
+        let r_empty_hdr = try NetClient.request(NetRequest {
+            url: "https://example.com/api"
+            headers: [NetHeader { name: "", value: "1" }]
+        })
+        assert r_empty_hdr == .Err(.InvalidHeader)
+
+        // Verify raw C header validator also catches CR, missing colon, and empty lines.
+        let m_bs: Vec<u8> = std.bytes.of_str("GET")
+        let u_bs: Vec<u8> = std.bytes.of_str("https://example.com/test")
+        let empty: Vec<u8> = []
+        let st = OutU32 { val: 0 }
+        let tok = OutU64 { val: 0 }
+
+        let bad_cr: Vec<u8> = std.bytes.of_str("X-A: 1\r\nX-B: 2")
+        assert Win32Sys.http_request(
+            m_bs.view_of(), u_bs.view_of(), bad_cr.view_of(), empty.view_of(),
+            1000, 1024, 0, mut st, mut tok
+        ) == 6
+
+        let bad_colon: Vec<u8> = std.bytes.of_str("MissingColonHeader")
+        assert Win32Sys.http_request(
+            m_bs.view_of(), u_bs.view_of(), bad_colon.view_of(), empty.view_of(),
+            1000, 1024, 0, mut st, mut tok
+        ) == 6
+
+        let bad_blank: Vec<u8> = std.bytes.of_str("X-A: 1\n\nX-B: 2")
+        assert Win32Sys.http_request(
+            m_bs.view_of(), u_bs.view_of(), bad_blank.view_of(), empty.view_of(),
+            1000, 1024, 0, mut st, mut tok
+        ) == 6
+    }
+}
+
+test "net client stub routing and call capture" {
+    provide { NetClient.Stub } {
+        NetStubControl.stub_text("https://api.example.com/v1/matches", 200, "{\"ok\":true}")
+        NetStubControl.stub_prefix("https://api.example.com/v1/", 202, std.bytes.of_str("prefix"))
+        NetStubControl.stub_error("https://api.example.com/v1/timeout", .Timeout)
+
+        let exact = NetClient.request(NetRequest { url: "https://api.example.com/v1/matches" })?
+        assert exact.status == 200
+        assert std.text.from_utf8(exact.body)? == "{\"ok\":true}"
+
+        let pref = NetClient.request(NetRequest { url: "https://api.example.com/v1/other" })?
+        assert pref.status == 202
+        assert std.text.from_utf8(pref.body)? == "prefix"
+
+        let timed = try NetClient.request(NetRequest { url: "https://api.example.com/v1/timeout" })
+        assert timed == .Err(.Timeout)
+
+        let unmapped = try NetClient.request(NetRequest { url: "https://unknown.example.com/" })
+        assert unmapped == .Err(.Network)
+
+        let calls = NetStubControl.stub_calls()
+        assert calls.len() == 4
+
+        NetStubControl.stub_clear()
+        assert NetStubControl.stub_calls().is_empty()
+    }
+}
+
+test "memory secret store desktop host audio silent and video stub" {
+    provide { SecretStore.Memory, DesktopHost.Memory, AudioOut.Silent, VideoHost.Stub } {
+        // SecretStore.Memory
+        assert !SecretStore.has_secret("kino")
+        SecretStore.write_secret("kino", "tok-abc")?
+        assert SecretStore.has_secret("kino")
+        assert SecretStore.read_secret("kino")? == .Some("tok-abc")
+        SecretStore.delete_secret("kino")?
+        assert SecretStore.read_secret("kino")? == .None
+        assert (try SecretStore.write_secret("bad/name", "x")) == .Err(.InvalidName)
+        assert (try SecretStore.write_secret("kino", "")) == .Err(.WriteFailed)
+
+        // DesktopHost.Memory
+        DesktopMemoryControl.set_dirs("C:\\app", "C:\\secrets")
+        assert DesktopHost.app_data_dir() == "C:\\app"
+        assert DesktopHost.secrets_dir() == "C:\\secrets"
+        assert DesktopHost.open_url("https://sportsdesk.local")
+        assert !DesktopHost.open_url("file:///C:/Windows/calc.exe")
+        assert DesktopMemoryControl.opened_urls().len() == 1
+        assert DesktopHost.notify("Гол!", "Реал 1:0")
+        assert DesktopMemoryControl.notifications().len() == 1
+        DesktopMemoryControl.set_save_reply(.Some("C:\\out.sdbackup.json"))
+        assert DesktopHost.save_file_dialog("Save", "backup", "json") == .Some("C:\\out.sdbackup.json")
+        DesktopMemoryControl.set_open_reply(.Some("C:\\in.sdbackup.json"))
+        assert DesktopHost.open_file_dialog("Open", "json") == .Some("C:\\in.sdbackup.json")
+        DesktopMemoryControl.set_folder_reply(.Some("C:\\folder"))
+        assert DesktopHost.pick_folder("Pick") == .Some("C:\\folder")
+        assert DesktopHost.tray_init(true)
+        assert DesktopHost.tray_poll() == TRAY_ACTION_NONE
+        DesktopMemoryControl.push_tray_action(TRAY_ACTION_SHOW)
+        DesktopMemoryControl.push_tray_action(TRAY_ACTION_QUIT)
+        assert DesktopHost.tray_poll() == TRAY_ACTION_SHOW
+        assert DesktopHost.tray_poll() == TRAY_ACTION_QUIT
+        assert DesktopHost.tray_poll() == TRAY_ACTION_NONE
+        DesktopHost.tray_shutdown()
+
+        // AudioOut.Silent
+        let pcm: Vec<u8> = [0, 1, 2, 3]
+        assert AudioOut.play_pcm(pcm.view_of(), 44100, 1)
+        let bad_pcm: Vec<u8> = [0, 1, 2]
+        assert !AudioOut.play_pcm(bad_pcm.view_of(), 44100, 1)
+        AudioOut.shutdown()
+
+        // VideoHost.Stub
+        assert VideoHost.has_ffmpeg()
+        assert !VideoHost.start("file:///C:/movie.mp4", 64, 36, VIDEO_PRESET_FAST)
+        assert VideoHost.start("https://stream.example.com/live.m3u8", 16, 16, VIDEO_PRESET_SMOOTH)
+        assert VideoStubControl.current_url() == "https://stream.example.com/live.m3u8"
+        let dst: std.bytes.Bytes = std.bytes.Bytes.zeroed(16)
+        let p0 = VideoHost.poll(0, mut dst.slice_mut(0, 16))
+        assert !p0.updated && p0.state == VIDEO_STATE_BUFFERING
+        let frame: Vec<u8> = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+        VideoStubControl.push_frame(frame)
+        let p1 = VideoHost.poll(0, mut dst.slice_mut(0, 16))
+        assert p1.updated && p1.seq == 1 && p1.state == VIDEO_STATE_PLAYING
+        assert dst.byte(0) == 1 && dst.byte(15) == 16
+        VideoHost.stop()
+    }
+}
+
+test "video ffmpeg probe and url validation" {
+    provide { Win32Sys, VideoHost.Ffmpeg } {
+        let has_ff: u32 = Win32Sys.video_has_ffmpeg()
+        assert has_ff == 0 || has_ff == 1
+        assert VideoHost.has_ffmpeg() == (has_ff != 0)
+        // Dangerous URL schemes and invalid dimensions always rejected immediately.
+        assert !VideoHost.start("file:///C:/Windows/calc.exe", 640, 360, VIDEO_PRESET_FAST)
+        assert !VideoHost.start("javascript:alert(1)", 640, 360, VIDEO_PRESET_FAST)
+        assert !VideoHost.start("https://example.com/a b.m3u8", 640, 360, VIDEO_PRESET_FAST)
+        assert !VideoHost.start("https://example.com/live.m3u8", 4, 4, VIDEO_PRESET_FAST)
+        let dst: std.bytes.Bytes = std.bytes.Bytes.zeroed(64)
+        let p = VideoHost.poll(0, mut dst.slice_mut(0, 64))
+        assert !p.updated && p.state == VIDEO_STATE_STOPPED
+        VideoHost.stop()
+    }
+}

@@ -1,0 +1,10 @@
+Package {
+    name: "sportsdesk.core"
+    version: "3.0.0"
+    caps: [.Clock, .Env, .Fs, .Stdio, .Scheduler]
+    deps: [
+        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "sportsdesk.domain" }
+        Dep { name: "sportsdesk.win32", allow_ffi: true }
+    ]
+}

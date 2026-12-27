@@ -1,0 +1,1223 @@
+namespace sportsdesk.domain
+
+// ---------------------------------------------------------------------------
+// Notification Policy (Global + Per-Team + Quiet Hours across midnight)
+// ---------------------------------------------------------------------------
+
+/// Per-club notification override inside `NotificationPolicy`.
+@derive(std.Json, Eq, Show)
+pub struct TeamNotificationOverride {
+    pub team_id: str
+    pub enabled: bool = true
+    pub goals: bool = true
+    pub start: bool = true
+    pub end: bool = true
+    pub reminder: bool = true
+}
+
+/// Global and per-team notification preferences including quiet hours.
+@derive(std.Json, Eq, Show)
+pub struct NotificationPolicy {
+    pub goals: bool = true
+    pub start: bool = true
+    pub end: bool = true
+    pub reminder: bool = true
+    pub reminder_minutes: u64 = 15
+    pub quiet_enabled: bool = false
+    pub quiet_start: str = "23:00"
+    pub quiet_end: str = "08:00"
+    pub team_overrides: Vec<TeamNotificationOverride> = []
+}
+
+/// Clamps `reminder_minutes` into the valid `1..=120` minute range.
+pub fn effective_reminder_minutes(policy: NotificationPolicy) -> u64 {
+    if policy.reminder_minutes < 1 {
+        1
+    } else if policy.reminder_minutes > 120 {
+        120
+    } else {
+        policy.reminder_minutes
+    }
+}
+
+priv fn parse_hhmm_minutes(s: str) -> Option<u64> {
+    let t = s.trim()
+    if t.len() != 5 || t.byte(2) != ':' { return .None }
+    let .Some(h) = parse_fixed_digits(t, 0, 2) else { return .None }
+    let .Some(m) = parse_fixed_digits(t, 3, 2) else { return .None }
+    if h < 0 || h > 23 || m < 0 || m > 59 { return .None }
+    .Some((h * 60 + m).to_u64())
+}
+
+/// Returns true iff `local_hhmm` (`"HH:MM"`) falls inside quiet hours,
+/// supporting overnight wrap (e.g. `23:00`..`08:00`).
+pub fn is_quiet_time(policy: NotificationPolicy, local_hhmm: str) -> bool {
+    if !policy.quiet_enabled { return false }
+    let .Some(start) = parse_hhmm_minutes(policy.quiet_start) else { return false }
+    let .Some(end) = parse_hhmm_minutes(policy.quiet_end) else { return false }
+    let .Some(now) = parse_hhmm_minutes(local_hhmm) else { return false }
+    if start == end { return true }
+    if start < end {
+        now >= start && now < end
+    } else {
+        now >= start || now < end
+    }
+}
+
+priv fn allows_event_kind(goals: bool, start: bool, end: bool, reminder: bool, kind: str) -> bool {
+    let k = ascii_lower(kind.trim())
+    match k {
+        "goal" | "goals" => goals
+        "start" => start
+        "end" => end
+        "reminder" => reminder
+        _ => false
+    }
+}
+
+/// Evaluates whether a notification for `(team_ids, kind)` should fire at `local_hhmm`.
+/// For a derby involving two teams, notifies if at least one team is enabled for `kind`.
+pub fn should_notify(
+    policy: NotificationPolicy,
+    team_ids: [str],
+    kind: str,
+    local_hhmm: str,
+) -> bool {
+    if is_quiet_time(policy, local_hhmm) { return false }
+    if !allows_event_kind(policy.goals, policy.start, policy.end, policy.reminder, kind) {
+        return false
+    }
+    if team_ids.is_empty() { return true }
+
+    for tid in team_ids {
+        let allowed_for_team = true
+        for ov in policy.team_overrides {
+            if ov.team_id == tid {
+                allowed_for_team = ov.enabled
+                    && allows_event_kind(ov.goals, ov.start, ov.end, ov.reminder, kind)
+                break
+            }
+        }
+        if allowed_for_team { return true }
+    }
+    false
+}
+
+// ---------------------------------------------------------------------------
+// Event Center, Catch-Up, KinoPub TV, Diagnostics, Settings
+// ---------------------------------------------------------------------------
+
+/// Item recorded in the Event Center slide-over drawer.
+@derive(std.Json, Eq, Show)
+pub struct EventCenterItem {
+    pub id: str
+    pub sport: str
+    pub kind: str
+    pub title: str
+    pub body: str
+    pub occurred_at_ms: i64
+    pub match_id: str = ""
+    pub league_id: str = ""
+    pub read: bool = false
+}
+
+/// Summary shown in the Silent Catch-Up banner after returning to the app.
+@derive(std.Json, Eq, Show)
+pub struct CatchUpSummary {
+    pub total_events: u64 = 0
+    pub goals: u64 = 0
+    pub results: u64 = 0
+    pub f1_results: u64 = 0
+    pub since_ms: i64 = 0
+    pub headlines: Vec<str> = []
+}
+
+/// Live TV channel metadata returned by KinoPub `/v1/tv`.
+@derive(std.Json, Eq, Show)
+pub struct KinoChannel {
+    pub id: u64
+    pub title: str
+    pub slug: str = ""
+    pub logo_url: str = ""
+    pub stream_url: str = ""
+    pub is_sport: bool = false
+}
+
+/// Health snapshot for a single upstream API data source.
+@derive(std.Json, Eq, Show)
+pub struct SourceHealth {
+    pub source: str
+    pub ok: bool = true
+    pub last_ok_ms: i64 = 0
+    pub last_error: str = ""
+    pub cache_entries: u64 = 0
+}
+
+/// Sanitized diagnostics snapshot displayed in Settings -> Sources/Data (zero secrets).
+@derive(std.Json, Eq, Show)
+pub struct DiagnosticsSnapshot {
+    pub version: str = "3.0.0"
+    pub cache_db_bytes: u64 = 0
+    pub history_db_bytes: u64 = 0
+    pub history_matches: u64 = 0
+    pub offline_seasons: u64 = 0
+    pub sources: Vec<SourceHealth> = []
+}
+
+/// Feature module visibility switches.
+@derive(std.Json, Copy, Eq, Show)
+pub struct ModulesConfig {
+    pub home: bool = true
+    pub football: bool = true
+    pub ucl: bool = true
+    pub f1: bool = true
+    pub watch: bool = true
+    pub diary: bool = true
+    pub games: bool = true
+    pub predictions: bool = true
+    pub tactics: bool = true
+    pub atmosphere: bool = true
+}
+
+/// Short audio cues and synthesized ambient backdrop configuration.
+@derive(std.Json, Eq, Show)
+pub struct AtmosphereConfig {
+    pub sounds_enabled: bool = false
+    pub ambient_enabled: bool = false
+    pub ambient_kind: str = "stadium"
+    pub volume: f64 = 0.5
+}
+
+/// 8-step first-run onboarding wizard progress.
+@derive(std.Json, Copy, Eq, Show)
+pub struct OnboardingState {
+    pub version: u64 = 1
+    pub completed: bool = false
+    pub current_step: u64 = 0
+}
+
+/// Top-level persisted user settings (non-secret; secrets stay DPAPI-encrypted).
+@derive(std.Json, Eq, Show)
+pub struct AppSettings {
+    pub theme_scheme: str = "dark"
+    pub density: str = "comfortable"
+    pub timezone: str = "Asia/Yakutsk"
+    pub start_section: str = "home"
+    pub close_to_tray: bool = true
+    pub global_hotkey: str = "Ctrl+Shift+L"
+    pub live_source: str = "auto"
+    pub video_preset: str = "smooth"
+    pub favorite_team_ids: Vec<str> = []
+    pub favorite_team_names: Vec<str> = []
+    pub favorite_f1_drivers: Vec<str> = []
+    pub modules: ModulesConfig = ModulesConfig {}
+    pub atmosphere: AtmosphereConfig = AtmosphereConfig {}
+    pub notifications: NotificationPolicy = NotificationPolicy {}
+    pub onboarding: OnboardingState = OnboardingState {}
+}
+
+// ---------------------------------------------------------------------------
+// Profile Allowlist (Exact SportsDesk 2.3.0 parity from src-tauri/src/profile.rs)
+// ---------------------------------------------------------------------------
+
+priv fn contains_secret_segment(lower: str) -> bool {
+    lower.contains("token")
+        || lower.contains("secret")
+        || lower.contains("apikey")
+        || lower.contains("api_key")
+        || lower.contains("password")
+        || lower.contains("credential")
+}
+
+priv fn is_exact_profile_key(name: str) -> bool {
+    match name {
+        "scheme"
+        | "design"
+        | "sport"
+        | "league"
+        | "density"
+        | "timezone"
+        | "start.section"
+        | "sidebar.collapsed"
+        | "sidebar.competitionsOpen"
+        | "sidebar.teamsOpen"
+        | "tray.mode"
+        | "whatsnew.seen"
+        | "onboarding"
+        | "planner.priorities"
+        | "hero.compact"
+        | "notifications"
+        | "modules" => true
+        _ => false
+    }
+}
+
+priv fn has_allowed_profile_prefix(name: str) -> bool {
+    name.starts_with("football.")
+        || name.starts_with("f1.")
+        || name.starts_with("view.")
+        || name.starts_with("cup.")
+        || name.starts_with("ucl.")
+        || name.starts_with("notifications.")
+        || name.starts_with("watch.favorites")
+        || name.starts_with("watch.recent")
+        || name.starts_with("watch.view")
+        || name.starts_with("watch.preferred")
+}
+
+/// Strictly enforces the SportsDesk 2.3.0 profile backup key allowlist (`src-tauri/src/profile.rs`).
+/// Rejects any key outside `sportsdesk.*` and any key containing secret/credential segments.
+pub fn is_allowed_profile_key(key: str) -> bool {
+    if !key.starts_with("sportsdesk.") { return false }
+    let name: view str = key[11..]
+    let name_owned = name.to_owned()
+    let lower = ascii_lower(name_owned)
+    if contains_secret_segment(lower) { return false }
+    is_exact_profile_key(name_owned) || has_allowed_profile_prefix(name_owned)
+}
+
+// ---------------------------------------------------------------------------
+// Global Search Index (Cyrillic ё->е + diacritic folding + scored matching)
+// ---------------------------------------------------------------------------
+
+/// Entry stored inside the `Ctrl+K` Global Search index.
+@derive(std.Json, Eq, Show)
+pub struct SearchItem {
+    pub key: str
+    pub kind: str
+    pub title: str
+    pub subtitle: str = ""
+    pub aliases: str = ""
+    pub target_id: str = ""
+    pub secondary_id: str = ""
+}
+
+/// In-memory Global Search index covering sections, competitions, settings, clubs, matches,
+/// players, F1 drivers, and TV channels.
+@derive(std.Json, Eq, Show)
+pub struct SearchIndex {
+    pub items: Vec<SearchItem> = []
+}
+
+priv fn make_section_item(id: str, title: str, subtitle: str, aliases: str) -> SearchItem {
+    SearchItem {
+        key: "section:$id"
+        kind: "section"
+        title: title.clone()
+        subtitle: subtitle.clone()
+        aliases: aliases.clone()
+        target_id: id.clone()
+        secondary_id: ""
+    }
+}
+
+priv fn make_settings_item(id: str, title: str, aliases: str) -> SearchItem {
+    SearchItem {
+        key: "settings:$id"
+        kind: "settings"
+        title: title.clone()
+        subtitle: "Настройки"
+        aliases: aliases.clone()
+        target_id: id.clone()
+        secondary_id: ""
+    }
+}
+
+priv fn competition_search_aliases(comp_id: str) -> str {
+    match comp_id {
+        "l_4WFCIZ" => "Англия АПЛ Премьер-лига Premier League"
+        "l_0ErfuF" => "Испания ЛаЛига La Liga"
+        "l_0ALvwF" => "Италия Serie A"
+        "l_1Isor4" => "Германия Bundesliga"
+        "l_3FJFUl" => "Франция Ligue 1"
+        "l_0eg6C9" => "США Major League Soccer"
+        "l_0bfbkO" => "ЛЧ Лига чемпионов Champions League УЕФА"
+        "l_38d9HA" => "ЛЕ Лига Европы Europa League"
+        "l_2WZ2tt" => "ЛК Лига конференций Conference League"
+        "l_1XLtP0" => "ЧМ Чемпионат мира World Cup"
+        _ => ""
+    }
+}
+
+/// Builds a `SearchIndex` pre-populated with all built-in sections, 10 competitions, and 9 settings categories.
+pub fn SearchIndex.with_builtins() -> SearchIndex {
+    let items: Vec<SearchItem> = [
+        // Sections
+        make_section_item("home", "Главное", "Обзор недели", "витрина неделя")
+        make_section_item("today", "Сегодня", "Расписание и события дня", "главная матчи дня сейчас")
+        make_section_item("football", "Футбол", "Матчи, таблицы и клубы", "турниры лиги")
+        make_section_item("f1", "Формула 1", "Гонки и зачёты", "f1 паддок")
+        make_section_item("watch", "Смотреть", "Онлайн-просмотр", "каналы трансляции")
+        make_section_item("my", "Моё", "Избранное, дневник и игры", "профиль")
+        make_section_item("football.matches", "Матчи", "Футбол", "календарь")
+        make_section_item("football.live", "Сейчас идут", "Футбол · матчи сегодня", "прямой эфир live счёт")
+        make_section_item("football.players", "Игроки", "Футбол · профили и сравнение", "футболисты")
+        make_section_item("today.plan", "Мой план", "Сегодня", "планировщик мой спортивный вечер")
+        make_section_item("events", "События", "Голы, результаты и напоминания", "центр событий уведомления")
+        make_section_item("my.favorites", "Избранное", "Моё", "клубы команды игроки пилоты")
+        make_section_item("my.diary", "Дневник", "Моё", "просмотрено отметки")
+        make_section_item("my.games", "Игры и прогнозы", "Моё", "стартовые огни угадай счёт")
+        make_section_item("my.schemes", "Схемы", "Моё", "тактическая доска")
+        make_section_item("f1.calendar", "Календарь", "Формула 1", "расписание гонок этапы")
+        make_section_item("f1.standings", "Зачёты", "Формула 1", "пилоты кубок конструкторов таблица")
+        make_section_item("f1.analysis", "Анализ", "Формула 1", "сравнение пилотов темп по кругам сессия")
+        // 9 settings categories
+        make_settings_item("general", "Общие", "часовой пояс трей сочетание клавиш стартовый экран")
+        make_settings_item("favorites", "Избранное", "клубы команды игроки пилоты")
+        make_settings_item("notifications", "Уведомления", "оповещения тихие часы")
+        make_settings_item("appearance", "Оформление", "тема оформление плотность")
+        make_settings_item("modules", "Модули", "выключатели разделы")
+        make_settings_item("watch", "Просмотр", "каналы kino")
+        make_settings_item("data", "Данные", "резервная копия восстановление офлайн-сезоны")
+        make_settings_item("sources", "Источники", "поставщики данных")
+        make_settings_item("about", "О приложении", "версия обновления")
+    ]
+
+    for c in all_competitions() {
+        items.push(SearchItem {
+            key: "competition:${c.id}"
+            kind: "competition"
+            title: c.name_ru.clone()
+            subtitle: "Футбол"
+            aliases: competition_search_aliases(c.id)
+            target_id: c.id.clone()
+            secondary_id: ""
+        })
+    }
+
+    SearchIndex { items }
+}
+
+/// Inserts or replaces a `SearchItem` by `key`.
+pub fn SearchIndex.add_item(mut idx: SearchIndex, move item: SearchItem) {
+    for i in 0..idx.items.len() {
+        if idx.items[i].key == item.key {
+            idx.items[i] = item
+            return
+        }
+    }
+    idx.items.push(move item)
+}
+
+priv struct ScoredSearch {
+    score: u64
+    item: SearchItem
+}
+
+/// Queries the search index with Cyrillic `ё->е` + diacritic folding and relevance scoring.
+pub fn SearchIndex.query(idx: SearchIndex, q: str, limit: u64) -> Vec<SearchItem> {
+    if limit == 0 { return [] }
+    let norm_q = fold_text(q)
+    if norm_q.is_empty() {
+        let out: Vec<SearchItem> = []
+        for it in idx.items {
+            if it.kind == "section" {
+                out.push(it.clone())
+                if out.len() >= limit { break }
+            }
+        }
+        return out
+    }
+
+    let words = norm_q.split(" ")
+    let scored: Vec<ScoredSearch> = []
+    for it in idx.items {
+        let n_title = fold_text(it.title)
+        let n_sub = fold_text(it.subtitle)
+        let n_alias = fold_text(it.aliases)
+        let combined = "$n_title $n_sub $n_alias"
+
+        let all_match = for w in words {
+            if !w.is_empty() && !combined.contains(w) { break false }
+        } else {
+            true
+        }
+        if !all_match { continue }
+
+        let score: u64 = if n_title == norm_q {
+            100
+        } else if n_title.starts_with(norm_q) {
+            70
+        } else if n_title.contains(norm_q) {
+            45
+        } else if n_alias.starts_with(norm_q) {
+            35
+        } else if n_alias.contains(norm_q) {
+            25
+        } else {
+            15
+        }
+        scored.push(ScoredSearch {
+            score
+            item: it.clone()
+        })
+    }
+
+    scored.sort_by { a, b =>
+        if a.score > b.score {
+            .Less
+        } else if a.score < b.score {
+            .Greater
+        } else {
+            cmp_str(a.item.title, b.item.title)
+        }
+    }
+
+    let out: Vec<SearchItem> = []
+    for s in scored {
+        if out.len() >= limit { break }
+        out.push(s.item.clone())
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Pure-Blood 16-bit 44.1 kHz Mono PCM Audio Synthesizers
+// ---------------------------------------------------------------------------
+
+pub const PCM_SAMPLE_RATE: u64 = 44_100
+
+priv fn push_pcm_sample(mut buf: std.bytes.Bytes, value: f64) {
+    let clamped = std.f64.clamp(value, -1.0, 1.0)
+    let s16 = std.f64.round(clamped * 32767.0).to_i16()
+    buf.push_u16_le(s16.to_u16())
+}
+
+@overflow(wrap)
+priv fn xorshift64(x: u64) -> u64 {
+    let s = if x == 0 { 0x9E3779B97F4A7C15u64 } else { x }
+    let a = s ^ (s << 13)
+    let b = a ^ (a >> 7)
+    b ^ (b << 17)
+}
+
+/// Synthesizes a 320ms 16-bit 44.1 kHz mono two-tone radio cue (1200 Hz -> 900 Hz).
+pub fn synth_radio_beep() -> Vec<u8> {
+    let total_samples: u64 = (PCM_SAMPLE_RATE * 320) / 1_000
+    let sr = PCM_SAMPLE_RATE.to_f64()
+    let buf = std.bytes.Bytes.with_capacity(total_samples * 2)
+
+    for i in 0..total_samples {
+        let t = i.to_f64() / sr
+        let sample: f64 = if t < 0.16 {
+            let env = if t < 0.01 {
+                t / 0.01
+            } else if t > 0.12 {
+                (0.16 - t) / 0.04
+            } else {
+                1.0
+            }
+            let wave = std.f64.sin(std.f64.TAU * 1200.0 * t)
+                + 0.25 * std.f64.sin(std.f64.TAU * 3600.0 * t)
+            wave * env * 0.28
+        } else if t >= 0.20 && t < 0.30 {
+            let lt = t - 0.20
+            let env = if lt < 0.01 {
+                lt / 0.01
+            } else {
+                (0.10 - lt) / 0.09
+            }
+            let wave = std.f64.sin(std.f64.TAU * 900.0 * lt)
+                + 0.25 * std.f64.sin(std.f64.TAU * 2700.0 * lt)
+            wave * env * 0.28
+        } else {
+            0.0
+        }
+        push_pcm_sample(mut buf, sample)
+    }
+
+    buf.into_vec()
+}
+
+/// Synthesizes a 1.40s 16-bit 44.1 kHz mono stadium goal horn (two Eb-major brass blasts).
+pub fn synth_goal_horn() -> Vec<u8> {
+    let total_samples: u64 = (PCM_SAMPLE_RATE * 1_400) / 1_000
+    let sr = PCM_SAMPLE_RATE.to_f64()
+    let buf = std.bytes.Bytes.with_capacity(total_samples * 2)
+    let lp: f64 = 0.0
+
+    for i in 0..total_samples {
+        let t = i.to_f64() / sr
+        let active = false
+        let local_t: f64 = 0.0
+        let dur: f64 = 1.0
+
+        if t >= 0.02 && t < 0.30 {
+            active = true
+            local_t = t - 0.02
+            dur = 0.28
+        } else if t >= 0.42 && t < 1.38 {
+            active = true
+            local_t = t - 0.42
+            dur = 0.96
+        }
+
+        let raw: f64 = if active {
+            let env = if local_t < 0.05 {
+                local_t / 0.05
+            } else if local_t > dur - 0.12 {
+                (dur - local_t) / 0.12
+            } else {
+                1.0
+            }
+            let bend = if local_t < 0.08 {
+                0.96 + 0.04 * (local_t / 0.08)
+            } else {
+                1.0
+            }
+            let f1 = 311.13 * bend
+            let f2 = 392.00 * bend
+            let f3 = 466.16 * bend
+            let chord = (std.f64.sin(std.f64.TAU * f1 * local_t)
+                + 0.45 * std.f64.sin(std.f64.TAU * f1 * 2.0 * local_t)
+                + 0.20 * std.f64.sin(std.f64.TAU * f1 * 3.0 * local_t))
+                + (std.f64.sin(std.f64.TAU * f2 * local_t)
+                    + 0.40 * std.f64.sin(std.f64.TAU * f2 * 2.0 * local_t))
+                + (std.f64.sin(std.f64.TAU * f3 * local_t)
+                    + 0.35 * std.f64.sin(std.f64.TAU * f3 * 2.0 * local_t))
+            chord * env * 0.14
+        } else {
+            0.0
+        }
+
+        // Gentle 1-pole low-pass smoothing for warm horn timbre.
+        lp = lp + 0.28 * (raw - lp)
+        push_pcm_sample(mut buf, lp)
+    }
+
+    buf.into_vec()
+}
+
+/// Synthesizes a deterministic 1.0s loopable 16-bit 44.1 kHz mono ambient backdrop slice
+/// (`"stadium"` crowd murmur or `"engine"` F1 power-unit hum).
+pub fn synth_ambient_slice(kind: str, seed: u64) -> Vec<u8> {
+    let total_samples: u64 = PCM_SAMPLE_RATE
+    let sr = PCM_SAMPLE_RATE.to_f64()
+    let buf = std.bytes.Bytes.with_capacity(total_samples * 2)
+    let is_engine = ascii_lower(kind.trim()) == "engine"
+
+    let rng = xorshift64(seed ^ 0xA5A5_5A5A_1234_5678u64)
+    let b0: f64 = 0.0
+    let b1: f64 = 0.0
+    let b2: f64 = 0.0
+    let brown: f64 = 0.0
+    let lp: f64 = 0.0
+    let fade_samples: u64 = 2_205
+
+    for i in 0..total_samples {
+        rng = xorshift64(rng)
+        let unit = ((rng >> 11).to_f64()) / 9007199254740992.0
+        let white = unit * 2.0 - 1.0
+        let t = i.to_f64() / sr
+
+        let edge_fade: f64 = if i < fade_samples {
+            i.to_f64() / fade_samples.to_f64()
+        } else if i + fade_samples > total_samples {
+            (total_samples - i).to_f64() / fade_samples.to_f64()
+        } else {
+            1.0
+        }
+
+        let sample: f64 = if is_engine {
+            let pitch = 152.0 + 4.0 * std.f64.sin(std.f64.TAU * 0.5 * t)
+            let fund = std.f64.sin(std.f64.TAU * pitch * t)
+            let harm2 = std.f64.sin(std.f64.TAU * pitch * 2.006 * t)
+            let sub = std.f64.sin(std.f64.TAU * pitch * 0.5 * t)
+            let grit = 1.0 + 0.06 * std.f64.sin(std.f64.TAU * 23.0 * t)
+            let raw = (fund * 0.34 + harm2 * 0.16 + sub * 0.18) * grit + white * 0.025
+            lp = lp + 0.16 * (raw - lp)
+            lp * 0.55 * edge_fade
+        } else {
+            // Paul Kellet pink-noise approximation + brown stadium bowl rumble.
+            b0 = 0.99765 * b0 + white * 0.0990460
+            b1 = 0.96300 * b1 + white * 0.2965164
+            b2 = 0.57000 * b2 + white * 1.0526913
+            let pink = (b0 + b1 + b2 + white * 0.1848) * 0.09
+            brown = (brown + 0.02 * white) / 1.02
+            let swell = 0.78 + 0.22 * std.f64.sin(std.f64.TAU * 0.25 * t)
+            let mix = pink * swell + brown * 0.32
+            lp = lp + 0.22 * (mix - lp)
+            lp * 0.70 * edge_fade
+        }
+
+        push_pcm_sample(mut buf, sample)
+    }
+
+    buf.into_vec()
+}
+
+// ---------------------------------------------------------------------------
+// Deterministic Offline & Visual-Tour Demo Fixture Bundle
+// ---------------------------------------------------------------------------
+
+/// Complete Russian-labeled demo dataset spanning all 10 competitions, F1, TV, Diary, Tactics,
+/// Planner, and Event Center for offline fallback and `--render-tour`.
+@derive(std.Json, Eq, Show)
+pub struct DemoBundle {
+    pub competitions: Vec<Competition>
+    pub matches: Vec<Match>
+    pub featured_detail: MatchDetailBundle
+    pub standings: Vec<StandingRow>
+    pub ucl_bracket: Vec<BracketTie>
+    pub players: Vec<PlayerSeasonStat>
+    pub player_form: Vec<PlayerFormPoint>
+    pub f1_calendar: Vec<F1RaceWeekend>
+    pub f1_drivers: Vec<F1DriverStanding>
+    pub f1_constructors: Vec<F1ConstructorStanding>
+    pub f1_laps: Vec<F1LapPoint>
+    pub f1_stints: Vec<F1Stint>
+    pub f1_pits: Vec<F1PitStop>
+    pub channels: Vec<KinoChannel>
+    pub diary: DiaryStore
+    pub tactics: TacticsStore
+    pub events: Vec<EventCenterItem>
+    pub planner_events: Vec<PlanEvent>
+}
+
+priv fn demo_team(id: str, name: str) -> TeamRef {
+    TeamRef {
+        id: id.clone()
+        name: name.clone()
+        logo_url: ""
+    }
+}
+
+priv fn demo_match(
+    id: str,
+    comp_id: str,
+    comp_name: str,
+    round_name: str,
+    date: str,
+    time_utc: str,
+    status: str,
+    minute: str,
+    phase: MatchPhase,
+    home: TeamRef,
+    away: TeamRef,
+    sh: Option<u64>,
+    sa: Option<u64>,
+) -> Match {
+    Match {
+        id: id.clone()
+        competition_id: comp_id.clone()
+        competition_name: comp_name.clone()
+        season: "2025/2026"
+        round_name: round_name.clone()
+        date: date.clone()
+        time_utc: time_utc.clone()
+        kickoff_ms: parse_utc_ms(time_utc) ?? parse_date_midnight_ms(date) ?? 0
+        status: status.clone()
+        status_text: minute.clone()
+        minute: minute.clone()
+        phase
+        home: home.clone()
+        away: away.clone()
+        score_home: sh
+        score_away: sa
+    }
+}
+
+/// Builds a rich, deterministic Russian-labeled `DemoBundle` spanning all 10 football competitions,
+/// Formula 1 2026 season, KinoPub channels, Diary, Tactics, Planner, and Event Center.
+pub fn build_demo_fixture() -> DemoBundle {
+    let competitions = all_competitions()
+
+    let ars = demo_team("t_ars", "Arsenal")
+    let liv = demo_team("t_liv", "Liverpool")
+    let mci = demo_team("t_mci", "Manchester City")
+    let che = demo_team("t_che", "Chelsea")
+    let tot = demo_team("t_tot", "Tottenham Hotspur")
+    let bri = demo_team("t_bri", "Brighton")
+    let bar = demo_team("t_bar", "Barcelona")
+    let rma = demo_team("t_rma", "Real Madrid")
+    let atm = demo_team("t_atm", "Atlético Madrid")
+    let int_m = demo_team("t_int", "Inter")
+    let mil = demo_team("t_mil", "AC Milan")
+    let bay = demo_team("t_bay", "Bayern München")
+    let bvb = demo_team("t_bvb", "Borussia Dortmund")
+    let psg = demo_team("t_psg", "Paris Saint-Germain")
+    let mar = demo_team("t_mar", "Marseille")
+    let mia = demo_team("t_mia", "Inter Miami")
+    let lag = demo_team("t_lag", "LA Galaxy")
+    let rom = demo_team("t_rom", "AS Roma")
+    let bet = demo_team("t_bet", "Real Betis")
+    let bra = demo_team("t_bra", "Бразилия")
+    let fra = demo_team("t_fra", "Франция")
+
+    let featured_events: Vec<MatchEvent> = [
+        MatchEvent {
+            event_type: "goal"
+            minute: 18
+            team_id: "t_ars"
+            player_id: "p_saka"
+            player_name: "Букайо Сака"
+            assist_name: "Мартин Эдегор"
+            score_home: .Some(1)
+            score_away: .Some(0)
+        }
+        MatchEvent {
+            event_type: "goal"
+            minute: 39
+            team_id: "t_liv"
+            player_id: "p_salah"
+            player_name: "Мохаммед Салах"
+            assist_name: "Трент Александер-Арнольд"
+            score_home: .Some(1)
+            score_away: .Some(1)
+        }
+        MatchEvent {
+            event_type: "goal"
+            minute: 62
+            team_id: "t_liv"
+            player_id: "p_diaz"
+            player_name: "Луис Диас"
+            assist_name: "Алексис Макаллистер"
+            score_home: .Some(1)
+            score_away: .Some(2)
+        }
+        MatchEvent {
+            event_type: "goal"
+            minute: 87
+            team_id: "t_ars"
+            player_id: "p_havertz"
+            player_name: "Кай Хаверц"
+            assist_name: "Деклан Райс"
+            score_home: .Some(2)
+            score_away: .Some(2)
+        }
+        MatchEvent {
+            event_type: "goal"
+            minute: 90
+            minute_added: 3
+            team_id: "t_ars"
+            player_id: "p_saka"
+            player_name: "Букайо Сака"
+            assist_name: "Леандро Троссар"
+            score_home: .Some(3)
+            score_away: .Some(2)
+        }
+    ]
+
+    let featured_match = Match {
+        id: "m_epl_ars_liv"
+        competition_id: "l_4WFCIZ"
+        competition_name: "Premier League"
+        season: "2025/2026"
+        round_name: "Тур 31"
+        date: "2026-04-12"
+        time_utc: "2026-04-12T15:30:00Z"
+        kickoff_ms: parse_utc_ms("2026-04-12T15:30:00Z") ?? 0
+        status: "finished"
+        status_text: "FT"
+        minute: ""
+        phase: .Finished
+        home: ars.clone()
+        away: liv.clone()
+        score_home: .Some(3)
+        score_away: .Some(2)
+        referee: "Майкл Оливер"
+        stadium: "Эмирейтс, Лондон"
+        events: featured_events.clone()
+    }
+
+    let matches: Vec<Match> = [
+        featured_match.clone()
+        // Live EPL match
+        demo_match("m_epl_mci_che", "l_4WFCIZ", "Premier League", "Тур 31", "2026-04-14", "2026-04-14T18:30:00Z", "live", "67'", .Live, mci, che, .Some(2), .Some(1))
+        // Finished EPL matches for rich standings
+        demo_match("m_epl_tot_bri", "l_4WFCIZ", "Premier League", "Тур 31", "2026-04-11", "2026-04-11T14:00:00Z", "finished", "FT", .Finished, tot, bri, .Some(1), .Some(2))
+        demo_match("m_epl_liv_mci", "l_4WFCIZ", "Premier League", "Тур 30", "2026-04-05", "2026-04-05T16:30:00Z", "finished", "FT", .Finished, liv, mci, .Some(2), .Some(2))
+        demo_match("m_epl_che_ars", "l_4WFCIZ", "Premier League", "Тур 30", "2026-04-04", "2026-04-04T14:00:00Z", "finished", "FT", .Finished, che, ars, .Some(0), .Some(2))
+        demo_match("m_epl_bri_liv", "l_4WFCIZ", "Premier League", "Тур 29", "2026-03-29", "2026-03-29T15:00:00Z", "finished", "FT", .Finished, bri, liv, .Some(1), .Some(3))
+        demo_match("m_epl_mci_tot", "l_4WFCIZ", "Premier League", "Тур 29", "2026-03-28", "2026-03-28T17:30:00Z", "finished", "FT", .Finished, mci, tot, .Some(3), .Some(0))
+        // Upcoming EPL match
+        demo_match("m_epl_ars_tot", "l_4WFCIZ", "Premier League", "Тур 32", "2026-04-18", "2026-04-18T16:30:00Z", "scheduled", "", .Scheduled, ars, tot, .None, .None)
+        // La Liga (El Clasico!)
+        demo_match("m_ll_bar_rma", "l_0ErfuF", "Ла Лига", "Тур 31", "2026-04-14", "2026-04-14T19:00:00Z", "live", "54'", .Live, bar, rma, .Some(2), .Some(2))
+        demo_match("m_ll_atm_bet", "l_0ErfuF", "Ла Лига", "Тур 32", "2026-04-19", "2026-04-19T19:00:00Z", "scheduled", "", .Scheduled, atm, bet, .None, .None)
+        // Serie A (Derby della Madonnina)
+        demo_match("m_sa_int_mil", "l_0ALvwF", "Серия A", "Тур 31", "2026-04-12", "2026-04-12T18:45:00Z", "finished", "FT", .Finished, int_m, mil, .Some(2), .Some(1))
+        // Bundesliga (Der Klassiker)
+        demo_match("m_bl_bay_bvb", "l_1Isor4", "Бундеслига", "Тур 29", "2026-04-11", "2026-04-11T16:30:00Z", "finished", "FT", .Finished, bay, bvb, .Some(3), .Some(1))
+        // Ligue 1 (Le Classique)
+        demo_match("m_l1_psg_mar", "l_3FJFUl", "Лига 1", "Тур 29", "2026-04-12", "2026-04-12T18:45:00Z", "finished", "FT", .Finished, psg, mar, .Some(2), .Some(0))
+        // MLS
+        demo_match("m_mls_mia_lag", "l_0eg6C9", "MLS", "Регулярный сезон", "2026-04-15", "2026-04-15T00:30:00Z", "scheduled", "", .Scheduled, mia, lag, .None, .None)
+        // UCL Quarter-finals (2 legs each) + Semi-final + Final
+        demo_match("m_ucl_qf1_l1", "l_0bfbkO", "Лига чемпионов", "Quarter-finals", "2026-04-07", "2026-04-07T19:00:00Z", "finished", "FT", .Finished, ars, rma, .Some(2), .Some(1))
+        demo_match("m_ucl_qf1_l2", "l_0bfbkO", "Лига чемпионов", "Quarter-finals", "2026-04-15", "2026-04-15T19:00:00Z", "finished", "FT", .Finished, rma, ars, .Some(1), .Some(1))
+        demo_match("m_ucl_qf2_l1", "l_0bfbkO", "Лига чемпионов", "Quarter-finals", "2026-04-08", "2026-04-08T19:00:00Z", "finished", "FT", .Finished, bar, bay, .Some(3), .Some(1))
+        demo_match("m_ucl_qf2_l2", "l_0bfbkO", "Лига чемпионов", "Quarter-finals", "2026-04-16", "2026-04-16T19:00:00Z", "finished", "FT", .Finished, bay, bar, .Some(2), .Some(1))
+        demo_match("m_ucl_sf1_l1", "l_0bfbkO", "Лига чемпионов", "Semi-finals", "2026-04-28", "2026-04-28T19:00:00Z", "scheduled", "", .Scheduled, ars, bar, .None, .None)
+        // UEL
+        demo_match("m_uel_rom_atm", "l_38d9HA", "Лига Европы", "Quarter-finals", "2026-04-16", "2026-04-16T19:00:00Z", "scheduled", "", .Scheduled, rom, atm, .None, .None)
+        // UECL
+        demo_match("m_uecl_che_bet", "l_2WZ2tt", "Лига конференций", "Quarter-finals", "2026-04-16", "2026-04-16T16:45:00Z", "scheduled", "", .Scheduled, che, bet, .None, .None)
+        // World Cup 2026
+        demo_match("m_wc_bra_fra", "l_1XLtP0", "Чемпионат мира", "Final", "2026-07-19", "2026-07-19T19:00:00Z", "scheduled", "", .Scheduled, bra, fra, .None, .None)
+    ]
+
+    let lineups = MatchLineups {
+        match_id: "m_epl_ars_liv"
+        home_formation: "4-3-3"
+        away_formation: "4-2-3-1"
+        home_confirmed: true
+        away_confirmed: true
+        home_coach: "Микель Артета"
+        away_coach: "Арне Слот"
+        home_starters: [
+            LineupPlayer { player_id: "p_raya", name: "Д. Райя", shirt_number: "22", position_id: 1, pitch_x: 0.08, pitch_y: 0.50 }
+            LineupPlayer { player_id: "p_timber", name: "Ю. Тимбер", shirt_number: "12", position_id: 2, pitch_x: 0.22, pitch_y: 0.16 }
+            LineupPlayer { player_id: "p_saliba", name: "У. Салиба", shirt_number: "2", position_id: 2, pitch_x: 0.20, pitch_y: 0.38 }
+            LineupPlayer { player_id: "p_gabriel", name: "Габриэл", shirt_number: "6", position_id: 2, pitch_x: 0.20, pitch_y: 0.62 }
+            LineupPlayer { player_id: "p_calafiori", name: "Р. Калафьори", shirt_number: "33", position_id: 2, pitch_x: 0.22, pitch_y: 0.84 }
+            LineupPlayer { player_id: "p_odegaard", name: "М. Эдегор", shirt_number: "8", position_id: 3, is_captain: true, pitch_x: 0.36, pitch_y: 0.28 }
+            LineupPlayer { player_id: "p_rice", name: "Д. Райс", shirt_number: "41", position_id: 3, pitch_x: 0.33, pitch_y: 0.50 }
+            LineupPlayer { player_id: "p_merino", name: "М. Мерино", shirt_number: "23", position_id: 3, pitch_x: 0.36, pitch_y: 0.72 }
+            LineupPlayer { player_id: "p_saka", name: "Б. Сака", shirt_number: "7", position_id: 4, pitch_x: 0.46, pitch_y: 0.18 }
+            LineupPlayer { player_id: "p_havertz", name: "К. Хаверц", shirt_number: "29", position_id: 4, pitch_x: 0.48, pitch_y: 0.50 }
+            LineupPlayer { player_id: "p_martinelli", name: "Г. Мартинелли", shirt_number: "11", position_id: 4, pitch_x: 0.46, pitch_y: 0.82 }
+        ]
+        home_subs: [
+            LineupPlayer { player_id: "p_trossard", name: "Л. Троссар", shirt_number: "19", position_id: 4, is_starter: false }
+        ]
+        away_starters: [
+            LineupPlayer { player_id: "p_alisson", name: "Алиссон", shirt_number: "1", position_id: 1, pitch_x: 0.92, pitch_y: 0.50 }
+            LineupPlayer { player_id: "p_taa", name: "Александер-Арнольд", shirt_number: "66", position_id: 2, pitch_x: 0.78, pitch_y: 0.84 }
+            LineupPlayer { player_id: "p_konate", name: "И. Конате", shirt_number: "5", position_id: 2, pitch_x: 0.80, pitch_y: 0.62 }
+            LineupPlayer { player_id: "p_vvd", name: "В. ван Дейк", shirt_number: "4", position_id: 2, is_captain: true, pitch_x: 0.80, pitch_y: 0.38 }
+            LineupPlayer { player_id: "p_robertson", name: "Э. Робертсон", shirt_number: "26", position_id: 2, pitch_x: 0.78, pitch_y: 0.16 }
+            LineupPlayer { player_id: "p_gravenberch", name: "Р. Гравенберх", shirt_number: "38", position_id: 3, pitch_x: 0.67, pitch_y: 0.40 }
+            LineupPlayer { player_id: "p_macallister", name: "А. Макаллистер", shirt_number: "10", position_id: 3, pitch_x: 0.67, pitch_y: 0.60 }
+            LineupPlayer { player_id: "p_salah", name: "М. Салах", shirt_number: "11", position_id: 4, pitch_x: 0.58, pitch_y: 0.82 }
+            LineupPlayer { player_id: "p_szoboszlai", name: "Д. Собослаи", shirt_number: "8", position_id: 3, pitch_x: 0.59, pitch_y: 0.50 }
+            LineupPlayer { player_id: "p_diaz", name: "Л. Диас", shirt_number: "7", position_id: 4, pitch_x: 0.58, pitch_y: 0.18 }
+            LineupPlayer { player_id: "p_jota", name: "Д. Жота", shirt_number: "20", position_id: 4, pitch_x: 0.53, pitch_y: 0.50 }
+        ]
+        away_subs: [
+            LineupPlayer { player_id: "p_gakpo", name: "К. Гакпо", shirt_number: "18", position_id: 4, is_starter: false }
+        ]
+    }
+
+    let featured_stats: Vec<MatchStat> = [
+        MatchStat { group: "Основные", key: "possession", title: "Владение мячом", home: "54%", away: "46%", home_val: 54.0, away_val: 46.0 }
+        MatchStat { group: "Основные", key: "xg", title: "Ожидаемые голы (xG)", home: "2.48", away: "1.91", home_val: 2.48, away_val: 1.91 }
+        MatchStat { group: "Атака", key: "shots", title: "Удары всего", home: "16", away: "13", home_val: 16.0, away_val: 13.0 }
+        MatchStat { group: "Атака", key: "shots_on_target", title: "Удары в створ", home: "7", away: "5", home_val: 7.0, away_val: 5.0 }
+        MatchStat { group: "Атака", key: "big_chances", title: "Явные моменты", home: "4", away: "3", home_val: 4.0, away_val: 3.0 }
+        MatchStat { group: "Передачи", key: "passes", title: "Точные передачи", home: "482", away: "419", home_val: 482.0, away_val: 419.0 }
+        MatchStat { group: "Стандарты", key: "corners", title: "Угловые", home: "8", away: "4", home_val: 8.0, away_val: 4.0 }
+        MatchStat { group: "Дисциплина", key: "fouls", title: "Фолы", home: "9", away: "11", home_val: 9.0, away_val: 11.0 }
+    ]
+
+    let featured_shots: Vec<ShotPoint> = [
+        ShotPoint { minute: 12, team_id: "t_ars", player_name: "М. Эдегор", x: 0.84, y: 0.42, xg: 0.14, is_goal: false, outcome: "saved" }
+        ShotPoint { minute: 18, team_id: "t_ars", player_name: "Б. Сака", x: 0.89, y: 0.34, xg: 0.38, is_goal: true, outcome: "goal" }
+        ShotPoint { minute: 27, team_id: "t_liv", player_name: "Д. Жота", x: 0.14, y: 0.52, xg: 0.29, is_goal: false, outcome: "saved" }
+        ShotPoint { minute: 39, team_id: "t_liv", player_name: "М. Салах", x: 0.11, y: 0.64, xg: 0.42, is_goal: true, outcome: "goal" }
+        ShotPoint { minute: 53, team_id: "t_ars", player_name: "Г. Мартинелли", x: 0.87, y: 0.67, xg: 0.21, is_goal: false, outcome: "off_target" }
+        ShotPoint { minute: 62, team_id: "t_liv", player_name: "Л. Диас", x: 0.09, y: 0.46, xg: 0.51, is_goal: true, outcome: "goal" }
+        ShotPoint { minute: 76, team_id: "t_ars", player_name: "Д. Райс", x: 0.79, y: 0.48, xg: 0.09, is_goal: false, outcome: "blocked" }
+        ShotPoint { minute: 87, team_id: "t_ars", player_name: "К. Хаверц", x: 0.93, y: 0.51, xg: 0.62, is_goal: true, outcome: "goal" }
+        ShotPoint { minute: 93, team_id: "t_ars", player_name: "Б. Сака", x: 0.90, y: 0.39, xg: 0.47, is_goal: true, outcome: "goal" }
+    ]
+
+    let featured_momentum: Vec<MomentumPoint> = [
+        MomentumPoint { minute: 5, value: 18.0 }
+        MomentumPoint { minute: 15, value: 42.0 }
+        MomentumPoint { minute: 20, value: 65.0 }
+        MomentumPoint { minute: 30, value: -15.0 }
+        MomentumPoint { minute: 40, value: -58.0 }
+        MomentumPoint { minute: 50, value: 24.0 }
+        MomentumPoint { minute: 60, value: -48.0 }
+        MomentumPoint { minute: 70, value: -22.0 }
+        MomentumPoint { minute: 80, value: 52.0 }
+        MomentumPoint { minute: 88, value: 78.0 }
+        MomentumPoint { minute: 93, value: 90.0 }
+    ]
+
+    let featured_detail = MatchDetailBundle {
+        fixture: featured_match
+        events: featured_events
+        lineups: .Some(lineups.clone())
+        stats: featured_stats
+        shots: featured_shots
+        momentum: featured_momentum
+    }
+
+    let standings = compute_standings(matches, "l_4WFCIZ", "all")
+    let ucl_bracket = build_knockout_bracket(matches)
+
+    let player_form: Vec<PlayerFormPoint> = [
+        PlayerFormPoint { match_id: "m_f1", date: "2026-03-14", opponent: "Brighton", minutes: 90, goals: 1, assists: 1, rating: 8.3 }
+        PlayerFormPoint { match_id: "m_f2", date: "2026-03-21", opponent: "Chelsea", minutes: 88, goals: 0, assists: 1, rating: 7.6 }
+        PlayerFormPoint { match_id: "m_f3", date: "2026-03-29", opponent: "Tottenham", minutes: 90, goals: 1, assists: 0, rating: 8.1 }
+        PlayerFormPoint { match_id: "m_f4", date: "2026-04-07", opponent: "Real Madrid", minutes: 90, goals: 1, assists: 1, rating: 8.7 }
+        PlayerFormPoint { match_id: "m_f5", date: "2026-04-12", opponent: "Liverpool", minutes: 90, goals: 2, assists: 0, rating: 9.2 }
+    ]
+
+    let players: Vec<PlayerSeasonStat> = [
+        aggregate_player_season(player_form, "p_saka", "Букайо Сака", "t_ars", "Arsenal")
+        PlayerSeasonStat { player_id: "p_salah", name: "Мохаммед Салах", team_id: "t_liv", team_name: "Liverpool", appearances: 30, minutes: 2640, goals: 23, assists: 14, yellow_cards: 2, red_cards: 0, rating_avg: 8.25 }
+        PlayerSeasonStat { player_id: "p_haaland", name: "Эрлинг Холанн", team_id: "t_mci", team_name: "Manchester City", appearances: 29, minutes: 2510, goals: 25, assists: 4, yellow_cards: 3, red_cards: 0, rating_avg: 7.98 }
+        PlayerSeasonStat { player_id: "p_yamal", name: "Ламин Ямаль", team_id: "t_bar", team_name: "Barcelona", appearances: 28, minutes: 2390, goals: 11, assists: 16, yellow_cards: 4, red_cards: 0, rating_avg: 8.14 }
+    ]
+
+    let f1_calendar: Vec<F1RaceWeekend> = [
+        F1RaceWeekend {
+            season: "2026"
+            round: 1
+            race_name: "Australian Grand Prix"
+            title_ru: translate_gp_name("Australian Grand Prix")
+            country_code: gp_country_code("Australian Grand Prix")
+            circuit_id: "albert_park"
+            circuit_name: "Альберт-Парк"
+            locality: "Мельбурн"
+            country: "Австралия"
+            date: "2026-03-08"
+            time_utc: "04:00:00Z"
+            race_start_ms: parse_utc_ms("2026-03-08T04:00:00Z") ?? 0
+            sessions: [
+                F1Session { id: "qualifying", label_ru: "Квалификация", date: "2026-03-07", time_utc: "05:00:00Z", start_ms: parse_utc_ms("2026-03-07T05:00:00Z") ?? 0 }
+                F1Session { id: "race", label_ru: "Гонка", date: "2026-03-08", time_utc: "04:00:00Z", start_ms: parse_utc_ms("2026-03-08T04:00:00Z") ?? 0 }
+            ]
+        }
+        F1RaceWeekend {
+            season: "2026"
+            round: 4
+            race_name: "Bahrain Grand Prix"
+            title_ru: translate_gp_name("Bahrain Grand Prix")
+            country_code: gp_country_code("Bahrain Grand Prix")
+            circuit_id: "bahrain"
+            circuit_name: "Сахир"
+            locality: "Сахир"
+            country: "Бахрейн"
+            date: "2026-04-12"
+            time_utc: "15:00:00Z"
+            race_start_ms: parse_utc_ms("2026-04-12T15:00:00Z") ?? 0
+            sessions: [
+                F1Session { id: "qualifying", label_ru: "Квалификация", date: "2026-04-11", time_utc: "16:00:00Z", start_ms: parse_utc_ms("2026-04-11T16:00:00Z") ?? 0 }
+                F1Session { id: "race", label_ru: "Гонка", date: "2026-04-12", time_utc: "15:00:00Z", start_ms: parse_utc_ms("2026-04-12T15:00:00Z") ?? 0 }
+            ]
+        }
+        F1RaceWeekend {
+            season: "2026"
+            round: 5
+            race_name: "Saudi Arabian Grand Prix"
+            title_ru: translate_gp_name("Saudi Arabian Grand Prix")
+            country_code: gp_country_code("Saudi Arabian Grand Prix")
+            circuit_id: "jeddah"
+            circuit_name: "Джидда"
+            locality: "Джидда"
+            country: "Саудовская Аравия"
+            date: "2026-04-19"
+            time_utc: "17:00:00Z"
+            race_start_ms: parse_utc_ms("2026-04-19T17:00:00Z") ?? 0
+            sessions: [
+                F1Session { id: "fp1", label_ru: "Практика 1", date: "2026-04-17", time_utc: "13:30:00Z", start_ms: parse_utc_ms("2026-04-17T13:30:00Z") ?? 0 }
+                F1Session { id: "qualifying", label_ru: "Квалификация", date: "2026-04-18", time_utc: "17:00:00Z", start_ms: parse_utc_ms("2026-04-18T17:00:00Z") ?? 0 }
+                F1Session { id: "race", label_ru: "Гонка", date: "2026-04-19", time_utc: "17:00:00Z", start_ms: parse_utc_ms("2026-04-19T17:00:00Z") ?? 0 }
+            ]
+        }
+        F1RaceWeekend {
+            season: "2026"
+            round: 8
+            race_name: "Monaco Grand Prix"
+            title_ru: translate_gp_name("Monaco Grand Prix")
+            country_code: gp_country_code("Monaco Grand Prix")
+            circuit_id: "monaco"
+            circuit_name: "Монте-Карло"
+            locality: "Монте-Карло"
+            country: "Монако"
+            date: "2026-06-07"
+            time_utc: "13:00:00Z"
+            race_start_ms: parse_utc_ms("2026-06-07T13:00:00Z") ?? 0
+            sessions: [
+                F1Session { id: "qualifying", label_ru: "Квалификация", date: "2026-06-06", time_utc: "14:00:00Z", start_ms: parse_utc_ms("2026-06-06T14:00:00Z") ?? 0 }
+                F1Session { id: "race", label_ru: "Гонка", date: "2026-06-07", time_utc: "13:00:00Z", start_ms: parse_utc_ms("2026-06-07T13:00:00Z") ?? 0 }
+            ]
+        }
+    ]
+
+    let f1_drivers: Vec<F1DriverStanding> = [
+        F1DriverStanding { position: 1, driver_id: "norris", code: "NOR", full_name: "Ландо Норрис", constructor_id: "mclaren", constructor_name: "McLaren", points: 86.0, wins: 2 }
+        F1DriverStanding { position: 2, driver_id: "max_verstappen", code: "VER", full_name: "Макс Ферстаппен", constructor_id: "red_bull", constructor_name: "Red Bull", points: 79.0, wins: 1 }
+        F1DriverStanding { position: 3, driver_id: "leclerc", code: "LEC", full_name: "Шарль Леклер", constructor_id: "ferrari", constructor_name: "Ferrari", points: 71.0, wins: 1 }
+        F1DriverStanding { position: 4, driver_id: "piastri", code: "PIA", full_name: "Оскар Пиастри", constructor_id: "mclaren", constructor_name: "McLaren", points: 64.0, wins: 0 }
+        F1DriverStanding { position: 5, driver_id: "hamilton", code: "HAM", full_name: "Льюис Хэмилтон", constructor_id: "ferrari", constructor_name: "Ferrari", points: 54.0, wins: 0 }
+        F1DriverStanding { position: 6, driver_id: "russell", code: "RUS", full_name: "Джордж Расселл", constructor_id: "mercedes", constructor_name: "Mercedes", points: 48.0, wins: 0 }
+    ]
+
+    let f1_constructors: Vec<F1ConstructorStanding> = [
+        F1ConstructorStanding { position: 1, constructor_id: "mclaren", name: "McLaren", nationality: "British", points: 150.0, wins: 2 }
+        F1ConstructorStanding { position: 2, constructor_id: "ferrari", name: "Ferrari", nationality: "Italian", points: 125.0, wins: 1 }
+        F1ConstructorStanding { position: 3, constructor_id: "red_bull", name: "Red Bull", nationality: "Austrian", points: 102.0, wins: 1 }
+        F1ConstructorStanding { position: 4, constructor_id: "mercedes", name: "Mercedes", nationality: "German", points: 82.0, wins: 0 }
+        F1ConstructorStanding { position: 5, constructor_id: "aston_martin", name: "Aston Martin", nationality: "British", points: 36.0, wins: 0 }
+    ]
+
+    let f1_laps: Vec<F1LapPoint> = [
+        F1LapPoint { driver_number: 4, lap_number: 2, duration_s: 95.42 }
+        F1LapPoint { driver_number: 4, lap_number: 3, duration_s: 95.18 }
+        F1LapPoint { driver_number: 4, lap_number: 4, duration_s: 94.96 }
+        F1LapPoint { driver_number: 4, lap_number: 5, duration_s: 95.10 }
+        F1LapPoint { driver_number: 1, lap_number: 2, duration_s: 95.60 }
+        F1LapPoint { driver_number: 1, lap_number: 3, duration_s: 95.25 }
+        F1LapPoint { driver_number: 1, lap_number: 4, duration_s: 95.05 }
+        F1LapPoint { driver_number: 1, lap_number: 5, duration_s: 95.30 }
+    ]
+
+    let f1_stints: Vec<F1Stint> = [
+        F1Stint { driver_number: 4, stint_number: 1, lap_start: 1, lap_end: 18, compound: "SOFT", tyre_age_at_start: 0 }
+        F1Stint { driver_number: 4, stint_number: 2, lap_start: 19, lap_end: 41, compound: "MEDIUM", tyre_age_at_start: 0 }
+        F1Stint { driver_number: 4, stint_number: 3, lap_start: 42, lap_end: 57, compound: "HARD", tyre_age_at_start: 0 }
+    ]
+
+    let f1_pits: Vec<F1PitStop> = [
+        F1PitStop { driver_number: 4, lap_number: 18, pit_duration_s: 23.4 }
+        F1PitStop { driver_number: 4, lap_number: 41, pit_duration_s: 24.1 }
+    ]
+
+    let channels: Vec<KinoChannel> = [
+        KinoChannel { id: 101, title: "Матч ТВ HD", slug: "match-tv", is_sport: true }
+        KinoChannel { id: 102, title: "Матч! Футбол 1 HD", slug: "match-football-1", is_sport: true }
+        KinoChannel { id: 103, title: "Okko Спорт 1", slug: "okko-sport-1", is_sport: true }
+        KinoChannel { id: 104, title: "Setanta Sports 1", slug: "setanta-1", is_sport: true }
+        KinoChannel { id: 105, title: "Sky Sports F1", slug: "sky-f1", is_sport: true }
+    ]
+
+    let diary = DiaryStore {
+        version: DIARY_VERSION
+        entries: [
+            DiaryEntry {
+                id: "[\"football\",\"m_epl_ars_liv\"]"
+                sport: "football"
+                title: "Arsenal — Liverpool"
+                season: "2025/2026"
+                event_date: "2026-04-12"
+                ref_match_id: "m_epl_ars_liv"
+                ref_league_id: "l_4WFCIZ"
+                watched_on: "2026-04-12"
+                note: "Сумасшедшая развязка в компенсированное время, Сака решил матч."
+                tags: ["АПЛ", "камбэк", "топ-матч"]
+                rating: .Some(9)
+                created_at: "2026-04-12T18:00:00Z"
+                updated_at: "2026-04-12T18:00:00Z"
+            }
+            DiaryEntry {
+                id: "[\"f1\",\"2026\",\"4\"]"
+                sport: "f1"
+                title: "Гран-при Бахрейна"
+                season: "2026"
+                event_date: "2026-04-12"
+                ref_f1_round: 4
+                watched_on: "2026-04-12"
+                note: "Отличная борьба на втором стинте между Норрисом и Леклером."
+                tags: ["Ф1", "Бахрейн"]
+                rating: .Some(8)
+                created_at: "2026-04-12T17:15:00Z"
+                updated_at: "2026-04-12T17:15:00Z"
+            }
+        ]
+        read_only: false
+    }
+
+    let scheme = scheme_from_lineup(
+        "scheme_ars_433",
+        "Прессинг Arsenal 4-3-3",
+        "m_epl_ars_liv",
+        "t_ars",
+        "Arsenal",
+        "t_liv",
+        "Liverpool",
+        lineups,
+    )
+    let demo_scheme = TacticScheme {
+        arrows: [
+            TacticArrow {
+                id: "arr_1"
+                from: PitchPoint { x: 0.46, y: 0.18 }
+                to: PitchPoint { x: 0.68, y: 0.30 }
+            }
+        ]
+        updated_at: "2026-04-12T19:00:00Z"
+        ..scheme
+    }
+    let tactics = TacticsStore {
+        version: TACTICS_VERSION
+        schemes: [demo_scheme]
+    }
+
+    let events: Vec<EventCenterItem> = [
+        EventCenterItem {
+            id: "goal|m_epl_ars_liv|93"
+            sport: "football"
+            kind: "goal"
+            title: "Гол! Arsenal 3:2 Liverpool"
+            body: "Букайо Сака (90+3′) выводит хозяев вперёд"
+            occurred_at_ms: parse_utc_ms("2026-04-12T17:22:00Z") ?? 0
+            match_id: "m_epl_ars_liv"
+            league_id: "l_4WFCIZ"
+            read: false
+        }
+        EventCenterItem {
+            id: "f1|result|2026|4|race"
+            sport: "f1"
+            kind: "result"
+            title: "Гонка: итоги"
+            body: "Гран-при Бахрейна · победитель: Ландо Норрис (McLaren)"
+            occurred_at_ms: parse_utc_ms("2026-04-12T16:45:00Z") ?? 0
+            read: false
+        }
+    ]
+
+    let planner_events: Vec<PlanEvent> = [
+        PlanEvent {
+            id: "football:m_epl_ars_tot"
+            sport: "football"
+            title: "Arsenal — Tottenham Hotspur"
+            subtitle: "Premier League · Дерби Северного Лондона"
+            start_ms: parse_utc_ms("2026-04-18T16:30:00Z") ?? 0
+            priority: .MustWatch
+        }
+        PlanEvent {
+            id: "f1:2026:5:qualifying"
+            sport: "f1"
+            title: "Гран-при Саудовской Аравии · Квалификация"
+            subtitle: "Формула 1 · Джидда"
+            session_id: "qualifying"
+            start_ms: parse_utc_ms("2026-04-18T17:00:00Z") ?? 0
+            priority: .Planned
+        }
+        PlanEvent {
+            id: "f1:2026:5:race"
+            sport: "f1"
+            title: "Гран-при Саудовской Аравии · Гонка"
+            subtitle: "Формула 1 · Джидда"
+            session_id: "race"
+            start_ms: parse_utc_ms("2026-04-19T17:00:00Z") ?? 0
+            priority: .MustWatch
+        }
+    ]
+
+    DemoBundle {
+        competitions
+        matches
+        featured_detail
+        standings
+        ucl_bracket
+        players
+        player_form
+        f1_calendar
+        f1_drivers
+        f1_constructors
+        f1_laps
+        f1_stints
+        f1_pits
+        channels
+        diary
+        tactics
+        events
+        planner_events
+    }
+}

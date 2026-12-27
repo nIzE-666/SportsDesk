@@ -1,0 +1,992 @@
+namespace sportsdesk.domain
+
+test "version and all 10 football competitions catalog" {
+    assert VERSION == "3.0.0"
+    let comps = all_competitions()
+    assert comps.len() == 10
+
+    let .Some(epl) = find_competition("l_4WFCIZ") else { assert false }
+    assert epl.name_ru == "Premier League"
+    assert epl.short_ru == "АПЛ"
+    assert !epl.is_cup
+    assert epl.theme_id == "epl"
+    assert epl.espn_slug == "eng.1"
+    assert epl.livescore_country == "england"
+    assert epl.livescore_stage == "premier-league"
+    assert epl.sportscore_slug == "english-premier-league"
+    assert epl.prediction_eligible
+
+    let .Some(ucl) = find_competition("l_0bfbkO") else { assert false }
+    assert ucl.is_cup
+    assert ucl.theme_id == "ucl"
+    assert !ucl.prediction_eligible
+
+    assert find_competition("l_unknown").is_none()
+
+    let eligible_count: u64 = 0
+    let cup_count: u64 = 0
+    for c in comps {
+        if c.prediction_eligible { eligible_count += 1 }
+        if c.is_cup { cup_count += 1 }
+    }
+    assert eligible_count == 5
+    assert cup_count == 4
+    assert is_prediction_eligible_league("l_4WFCIZ")
+    assert is_prediction_eligible_league("l_0ErfuF")
+    assert is_prediction_eligible_league("l_0ALvwF")
+    assert is_prediction_eligible_league("l_1Isor4")
+    assert is_prediction_eligible_league("l_3FJFUl")
+    assert !is_prediction_eligible_league("l_0eg6C9")
+    assert !is_prediction_eligible_league("l_0bfbkO")
+    assert !is_prediction_eligible_league("l_38d9HA")
+    assert !is_prediction_eligible_league("l_2WZ2tt")
+    assert !is_prediction_eligible_league("l_1XLtP0")
+
+    let .Some(by_espn) = find_competition_by_espn("uefa.champions") else { assert false }
+    assert by_espn.id == "l_0bfbkO"
+    assert find_competition_id_by_livescore("England", "Premier League") == .Some("l_4WFCIZ")
+    assert find_competition_id_by_livescore("Jamaica", "Premier League").is_none()
+    assert find_competition_id_by_livescore("UEFA", "Champions League") == .Some("l_0bfbkO")
+    assert find_competition_id_by_livescore("FIFA", "World Cup") == .Some("l_1XLtP0")
+    assert is_followed_competition_name("UEFA Champions League")
+    assert !is_followed_competition_name("Jamaica Premier League")
+}
+
+test "sportsContracts.json all 15 favoriteCases" {
+    assert team_matches_favorite("FC Arsenal", "Arsenal")
+    assert !team_matches_favorite("Arsenal W", "Arsenal")
+    assert !team_matches_favorite("Arsenal U21", "Arsenal")
+    assert !team_matches_favorite("Arsenal Women", "Arsenal")
+    assert !team_matches_favorite("Barcelona SC", "Barcelona")
+    assert team_matches_favorite("FC Barcelona", "Barcelona")
+    assert team_matches_favorite("Atlético de Madrid", "Atletico Madrid")
+    assert team_matches_favorite("Brighton & Hove Albion", "Brighton")
+    assert team_matches_favorite("Inter Miami CF", "Inter Miami")
+    assert team_matches_favorite("Bayern München", "Bayern Munchen")
+    assert !team_matches_favorite("Manchester City U21", "Man City")
+    assert !team_matches_favorite("Real Madrid Castilla", "Real Madrid")
+    assert team_matches_favorite("Liverpool FC", "Liverpool")
+    assert !team_matches_favorite("Liverpool Montevideo", "Liverpool")
+    assert !team_matches_favorite("Arsenal", "Arsenal W")
+
+    // Russian aliases and women/youth detection
+    assert team_matches_favorite("Барселона", "Barcelona")
+    assert team_matches_favorite("Манчестер Сити", "Man City")
+    assert is_women_or_youth_team("Arsenal W")
+    assert is_women_or_youth_team("Real Madrid Castilla")
+    assert is_women_or_youth_team("Manchester City U21")
+    assert !is_women_or_youth_team("FC Arsenal")
+}
+
+test "sportsContracts.json all 12 statusCases" {
+    assert classify_status("HT", "") == .Live
+    assert classify_status("2H", "") == .Live
+    assert classify_status("in_progress", "") == .Live
+    assert classify_status("First half", "") == .Live
+    assert classify_status("not_started", "") == .Scheduled
+    assert classify_status("finished", "HT") == .Finished
+    assert classify_status("cancelled", "live") == .Cancelled
+    assert classify_status("postponed", "live") == .Postponed
+    assert classify_status("Brighton", "") == .Unknown
+    assert classify_status("other", "FT") == .Finished
+    assert classify_status("not playing", "") == .Unknown
+    assert classify_status("scheduled", "HT") == .Live
+}
+
+test "sportsContracts.json all 51 clubKeyCases" {
+    assert normalize_club_key("Inter") == "inter"
+    assert normalize_club_key("Inter Milan") == "inter"
+    assert normalize_club_key("Bayern München") == "bayern munchen"
+    assert normalize_club_key("FC Bayern Munich") == "bayern munchen"
+    assert normalize_club_key("Brest") == "brest"
+    assert normalize_club_key("Stade Brestois 29") == "brest"
+    assert normalize_club_key("Rennes") == "rennes"
+    assert normalize_club_key("Stade Rennais FC") == "rennes"
+    assert normalize_club_key("Strasbourg") == "strasbourg"
+    assert normalize_club_key("RC Strasbourg Alsace") == "strasbourg"
+    assert normalize_club_key("Le Havre") == "le havre"
+    assert normalize_club_key("Havre Athletic Club") == "le havre"
+    assert normalize_club_key("Deportivo A Coruña") == "deportivo a coruna"
+    assert normalize_club_key("RC Deportivo") == "deportivo a coruna"
+    assert normalize_club_key("Celta Vigo") == "celta vigo"
+    assert normalize_club_key("RC Celta") == "celta vigo"
+    assert normalize_club_key("Espanyol") == "espanyol"
+    assert normalize_club_key("RCD Espanyol de Barcelona") == "espanyol"
+    assert normalize_club_key("Red Bull New York") == "red bull new york"
+    assert normalize_club_key("New York Red Bulls") == "red bull new york"
+    assert normalize_club_key("CF Montréal") == "montreal"
+    assert normalize_club_key("Montreal Impact") == "montreal"
+    assert normalize_club_key("LA Galaxy") == "la galaxy"
+    assert normalize_club_key("Los Angeles Galaxy") == "la galaxy"
+    assert normalize_club_key("FC Arsenal") == "arsenal"
+    assert normalize_club_key("AC Milan") == "milan"
+    assert normalize_club_key("AS Roma") == "roma"
+    assert normalize_club_key("AFC Bournemouth") == "bournemouth"
+    assert normalize_club_key("Bournemouth AFC") == "bournemouth"
+    assert normalize_club_key("New York City Football Club") == "new york city"
+    assert normalize_club_key("New York City FC") == "new york city"
+    assert normalize_club_key("VfB Stuttgart") == "stuttgart"
+    assert normalize_club_key("LOSC Lille") == "lille"
+    assert normalize_club_key("OGC Nice") == "nice"
+    assert normalize_club_key("Angers SCO") == "angers"
+    assert normalize_club_key("St. Louis City SC") == "st louis city"
+    assert normalize_club_key("Bayer 04 Leverkusen") == "bayer leverkusen"
+    assert normalize_club_key("Bayer Leverkusen") == "bayer leverkusen"
+    assert normalize_club_key("1. FSV Mainz 05") == "mainz"
+    assert normalize_club_key("Mainz 05") == "mainz"
+    assert normalize_club_key("1. FC Köln") == "koln"
+    assert normalize_club_key("FC Köln") == "koln"
+    assert normalize_club_key("SV 07 Elversberg") == "elversberg"
+    assert normalize_club_key("SC Paderborn 07") == "paderborn"
+    assert normalize_club_key("Borussia Mönchengladbach") == "borussia monchengladbach"
+    assert normalize_club_key("Atlético de Madrid") == "atletico madrid"
+    assert normalize_club_key("Brighton & Hove Albion") == "brighton"
+    assert normalize_club_key("FC Barcelona") == "barcelona"
+    assert normalize_club_key("FC") == "fc"
+    assert normalize_club_key("1860") == "1860"
+    assert normalize_club_key("") == ""
+}
+
+test "all 32 clubAliases equivalence groups and fixture kickoff window" {
+    assert normalize_club_key("FC Köln") == normalize_club_key("FC Cologne")
+    assert normalize_club_key("Borussia Monchengladbach") == normalize_club_key("Borussia M'gladbach")
+    assert normalize_club_key("FK Bodo/Glimt") == normalize_club_key("Bodoe/Glimt")
+    assert normalize_club_key("FK Bodo/Glimt") == normalize_club_key("Bodø/Glimt")
+    assert normalize_club_key("LASK") == normalize_club_key("LASK Linz")
+    assert normalize_club_key("Sabah FK") == normalize_club_key("Sabah Baku")
+    assert normalize_club_key("SK Slavia Praha") == normalize_club_key("Slavia Prague")
+    assert normalize_club_key("AC Sparta Praha") == normalize_club_key("Sparta Prague")
+    assert normalize_club_key("Ferencvaros") == normalize_club_key("Ferencvarosi TC")
+    assert normalize_club_key("Union Saint-Gilloise") == normalize_club_key("Union St.Gilloise")
+    assert normalize_club_key("Olympiacos") == normalize_club_key("Olympiacos Piraeus")
+    assert normalize_club_key("Red Bull Salzburg") == normalize_club_key("FC Salzburg")
+    assert normalize_club_key("NK Celje") == normalize_club_key("NK Publikum Celje")
+    assert normalize_club_key("Lillestrom") == normalize_club_key("Lillestroem")
+    assert normalize_club_key("Lillestrom") == normalize_club_key("Lillestrøm")
+    assert normalize_club_key("Sint-Truidense") == normalize_club_key("St.Truiden")
+    assert normalize_club_key("FC Twente") == normalize_club_key("FC Twente Enschede")
+    assert normalize_club_key("SC Braga") == normalize_club_key("Sporting Braga")
+    assert normalize_club_key("Mjallby AIF") == normalize_club_key("Mjaellby")
+    assert normalize_club_key("AGF") == normalize_club_key("Aarhus AGF")
+    assert normalize_club_key("FC Iberia 1999") == normalize_club_key("FC Iberia 1999 Tbilisi")
+    assert normalize_club_key("Hearts") == normalize_club_key("Heart of Midlothian F.C.")
+    assert normalize_club_key("Hearts") == normalize_club_key("Heart of Midlothian")
+
+    // Cyrillic yo->ye folding
+    assert fold_text("Ёжик и Кёльн") == "ежик и кельн"
+
+    let t0 = parse_utc_ms("2026-04-12T15:00:00Z") ?? 0
+    assert matches_same_fixture("FC Bayern Munich", "1. FC Köln", t0, "Bayern München", "FC Cologne", t0 + 2 * MS_PER_HOUR)
+    assert !matches_same_fixture("FC Bayern Munich", "1. FC Köln", t0, "Bayern München", "FC Cologne", t0 + 4 * MS_PER_HOUR)
+    assert !matches_same_fixture("Arsenal", "Chelsea", t0, "Chelsea", "Arsenal", t0)
+}
+
+test "football standings full home away form and zones" {
+    let ars = TeamRef { id: "ars", name: "Arsenal" }
+    let liv = TeamRef { id: "liv", name: "Liverpool" }
+    let mci = TeamRef { id: "mci", name: "Manchester City" }
+    let che = TeamRef { id: "che", name: "Chelsea" }
+
+    let ms: Vec<Match> = [
+        Match { id: "m1", competition_id: "l_4WFCIZ", kickoff_ms: 1000, status: "finished", phase: .Finished, home: ars.clone(), away: liv.clone(), score_home: .Some(2), score_away: .Some(1) }
+        Match { id: "m2", competition_id: "l_4WFCIZ", kickoff_ms: 2000, status: "finished", phase: .Finished, home: mci.clone(), away: che.clone(), score_home: .Some(3), score_away: .Some(0) }
+        Match { id: "m3", competition_id: "l_4WFCIZ", kickoff_ms: 3000, status: "finished", phase: .Finished, home: liv.clone(), away: mci.clone(), score_home: .Some(1), score_away: .Some(1) }
+        Match { id: "m4", competition_id: "l_4WFCIZ", kickoff_ms: 4000, status: "finished", phase: .Finished, home: che.clone(), away: ars.clone(), score_home: .Some(0), score_away: .Some(1) }
+        // Scheduled match must be ignored
+        Match { id: "m5", competition_id: "l_4WFCIZ", kickoff_ms: 5000, status: "scheduled", phase: .Scheduled, home: ars.clone(), away: mci.clone() }
+    ]
+
+    let all_tbl = compute_standings(ms, "l_4WFCIZ", "all")
+    assert all_tbl.len() == 4
+    // Arsenal: 2W = 6 pts, GD +2
+    assert all_tbl[0].team_id == "ars"
+    assert all_tbl[0].points == 6
+    assert all_tbl[0].goal_diff == 2
+    assert all_tbl[0].form == ["W", "W"]
+    assert all_tbl[0].zone == "ucl"
+    // Man City: 1W 1D = 4 pts, GD +3
+    assert all_tbl[1].team_id == "mci"
+    assert all_tbl[1].points == 4
+    assert all_tbl[1].form == ["W", "D"]
+    // Liverpool: 1D 1L = 1 pt
+    assert all_tbl[2].team_id == "liv"
+    assert all_tbl[2].points == 1
+    assert all_tbl[2].form == ["L", "D"]
+
+    let home_tbl = compute_standings(ms, "l_4WFCIZ", "home")
+    assert home_tbl[0].team_id == "mci"
+    assert home_tbl[0].points == 3
+    assert home_tbl[0].goal_diff == 3
+
+    let away_tbl = compute_standings(ms, "l_4WFCIZ", "away")
+    assert away_tbl[0].team_id == "ars"
+    assert away_tbl[0].points == 3
+}
+
+test "football knockout bracket two-leg aggregate and winner progression" {
+    let ars = TeamRef { id: "t_ars", name: "Arsenal" }
+    let rma = TeamRef { id: "t_rma", name: "Real Madrid" }
+    let bar = TeamRef { id: "t_bar", name: "Barcelona" }
+
+    let ms: Vec<Match> = [
+        // Numeric league round must be ignored
+        Match { id: "lp1", round_name: "4", kickoff_ms: 100, status: "finished", phase: .Finished, home: ars.clone(), away: rma.clone(), score_home: .Some(1), score_away: .Some(0) }
+        // Quarter-final two legs (reversed venues)
+        Match { id: "qf1", round_name: "Quarter-finals", date: "2026-04-07", kickoff_ms: 1000, status: "finished", phase: .Finished, home: ars.clone(), away: rma.clone(), score_home: .Some(2), score_away: .Some(1) }
+        Match { id: "qf2", round_name: "1/4", date: "2026-04-15", kickoff_ms: 2000, status: "aet", phase: .Finished, home: rma.clone(), away: ars.clone(), score_home: .Some(1), score_away: .Some(1) }
+        // Final single leg
+        Match { id: "fin1", round_name: "Final", date: "2026-05-30", kickoff_ms: 5000, status: "finished", phase: .Finished, home: ars.clone(), away: bar, score_home: .Some(2), score_away: .Some(0) }
+    ]
+
+    let ties = build_knockout_bracket(ms)
+    assert ties.len() == 2
+    assert ties[0].round == "quarter"
+    assert ties[0].complete
+    assert ties[0].legs.len() == 2
+    // t_ars < t_rma: Arsenal aggregate = 2 + 1 = 3, Real Madrid aggregate = 1 + 1 = 2
+    assert ties[0].aggregate_home == .Some(3)
+    assert ties[0].aggregate_away == .Some(2)
+    assert ties[0].winner_id == "t_ars"
+    assert ties[0].decided_by == "et"
+
+    assert ties[1].round == "final"
+    assert ties[1].complete
+    assert ties[1].winner_id == "t_ars"
+}
+
+test "football interest rating 1-5 scale and spoiler-safe masking" {
+    let bar = TeamRef { id: "t_bar", name: "FC Barcelona" }
+    let rma = TeamRef { id: "t_rma", name: "Real Madrid" }
+    assert is_derby("FC Barcelona", "Real Madrid CF")
+    assert is_derby("Inter Milan", "AC Milan")
+    assert !is_derby("Arsenal", "Brighton")
+
+    let events: Vec<MatchEvent> = [
+        MatchEvent { event_type: "goal", minute: 10, score_home: .Some(0), score_away: .Some(1) }
+        MatchEvent { event_type: "goal", minute: 25, score_home: .Some(0), score_away: .Some(2) }
+        MatchEvent { event_type: "redcard", minute: 50, player_id: "p_red" }
+        MatchEvent { event_type: "goal", minute: 65, score_home: .Some(1), score_away: .Some(2) }
+        MatchEvent { event_type: "goal", minute: 78, score_home: .Some(2), score_away: .Some(2) }
+        MatchEvent { event_type: "goal", minute: 89, score_home: .Some(3), score_away: .Some(2) }
+    ]
+    let m = Match {
+        id: "clasico"
+        status: "finished"
+        phase: .Finished
+        home: bar
+        away: rma
+        score_home: .Some(3)
+        score_away: .Some(2)
+        events
+    }
+
+    let full = rate_match_interest(m, 2, 1, false, true, false)
+    assert full.level == 5
+    assert full.points >= 7
+    let has_comeback = false
+    let has_late = false
+    let has_derby = false
+    let has_top_clash = false
+    let has_final = false
+    for r in full.reasons {
+        if r.kind == "comeback" { has_comeback = true }
+        if r.kind == "late" { has_late = true }
+        if r.kind == "derby" { has_derby = true }
+        if r.kind == "top-clash" { has_top_clash = true }
+        if r.kind == "knockout" { has_final = true }
+    }
+    assert has_comeback && has_late && has_derby && has_top_clash && has_final
+
+    // Spoiler-hidden keeps the 1-5 level but strips every score-revealing reason!
+    let masked = rate_match_interest(m, 2, 1, false, true, true)
+    assert masked.level == full.level
+    assert masked.reasons.len() == 3
+    for r in masked.reasons {
+        assert !r.is_spoiler
+    }
+
+    // Upset check (15th beats 2nd)
+    let upset_m = Match {
+        id: "upset"
+        status: "finished"
+        phase: .Finished
+        home: TeamRef { id: "low", name: "Brighton" }
+        away: TeamRef { id: "hi", name: "Arsenal" }
+        score_home: .Some(2)
+        score_away: .Some(0)
+    }
+    let ur = rate_match_interest(upset_m, 15, 2, false, false, false)
+    assert ur.level == 2
+    let found_upset = false
+    for r in ur.reasons {
+        if r.kind == "upset" { found_upset = true }
+    }
+    assert found_upset
+}
+
+test "football JSON parsers and live score merge" {
+    let pitch_json = r#"{"data":{"league":{"id":"l_4WFCIZ","name":"Premier League","season":"2025/2026"},"matches":[{"id":"pm1","date":"2026-04-14","time_utc":"2026-04-14T18:00:00Z","status":"scheduled","home_team":{"id":"t1","name":"FC Arsenal"},"away_team":{"id":"t2","name":"Chelsea FC"},"score_home":null,"score_away":null}]}}"#
+    let base = parse_pitch_matches(pitch_json)
+    assert base.len() == 1
+    assert base[0].id == "pm1"
+    assert base[0].phase == .Scheduled
+
+    let ls_json = r#"{"Stages":[{"CompD":"England","CompN":"Premier League","Events":[{"Eid":"991","Esd":20260414180000,"Eps":"67'","Tr1":"2","Tr2":"1","T1":[{"Nm":"Arsenal"}],"T2":[{"Nm":"Chelsea"}]}]}]}"#
+    let live = parse_livescore_live(ls_json, 0)
+    assert live.len() == 1
+    assert live[0].phase == .Live
+    assert live[0].minute == "67'"
+    assert live[0].score_home == .Some(2)
+    assert live[0].score_away == .Some(1)
+    assert live[0].competition_id == "l_4WFCIZ"
+
+    let merged = merge_live_matches(base, live)
+    assert merged.len() == 1
+    assert merged[0].id == "pm1"
+    assert merged[0].phase == .Live
+    assert merged[0].minute == "67'"
+    assert merged[0].score_home == .Some(2)
+    assert merged[0].score_away == .Some(1)
+
+    let espn_json = r#"{"leagues":[{"slug":"esp.1","name":"LaLiga"}],"events":[{"id":"77","date":"2026-04-14T19:00:00Z","status":{"displayClock":"45'","type":{"name":"STATUS_HALFTIME","shortDetail":"HT"}},"competitions":[{"competitors":[{"homeAway":"home","score":"1","team":{"id":"b","displayName":"Barcelona"}},{"homeAway":"away","score":"1","team":{"id":"r","displayName":"Real Madrid"}}]}]}]}"#
+    let espn = parse_espn_scoreboard(espn_json)
+    assert espn.len() == 1
+    assert espn[0].competition_id == "l_0ErfuF"
+    assert espn[0].phase == .Live
+    assert espn[0].minute == "HT"
+    assert espn[0].score_home == .Some(1)
+
+    let ss_json = r#"{"tables":[{"group":"A","rows":[{"pos":2,"team":"Liverpool","p":30,"w":20,"d":6,"l":4,"gf":65,"ga":28,"gd":37,"pts":66},{"pos":1,"team":"Arsenal","p":30,"w":22,"d":5,"l":3,"gf":70,"ga":22,"gd":48,"pts":71,"promo_name":"Champions League"}]}]}"#
+    let ss_rows = parse_sportscore_standings(ss_json)
+    assert ss_rows.len() == 2
+    assert ss_rows[0].team_name == "Arsenal"
+    assert ss_rows[0].points == 71
+    assert ss_rows[0].zone == "Champions League"
+
+    let detail_json = r#"{"data":{"match":{"id":"d1","status":"finished","home_team":{"id":"h","name":"Arsenal"},"away_team":{"id":"a","name":"Liverpool"},"score_home":3,"score_away":2},"stats":[{"key":"xg","title":"xG","home":"2.4","away":"1.8"}]}}"#
+    let .Some(det) = parse_pitch_match_detail(detail_json) else { assert false }
+    assert det.fixture.id == "d1"
+    assert det.stats.len() == 1
+    assert det.stats[0].home_val > 2.3
+
+    // Malformed / partial JSON never traps
+    assert parse_pitch_matches("not json").is_empty()
+    assert parse_livescore_live("{}", 0).is_empty()
+    assert parse_espn_scoreboard("[]").is_empty()
+    assert parse_sportscore_standings("{}").is_empty()
+    assert parse_pitch_match_detail("null").is_none()
+}
+
+test "f1Contracts.json all 11 titleCases plus country codes and team colors" {
+    // All 11 titleCases from f1Contracts.json
+    assert translate_gp_name("Australian Grand Prix") == "Гран-при Австралии"
+    assert translate_gp_name("Monaco Grand Prix") == "Гран-при Монако"
+    assert translate_gp_name("São Paulo Grand Prix") == "Гран-при Сан-Паулу"
+    assert translate_gp_name("Sao Paulo Grand Prix") == "Гран-при Сан-Паулу"
+    assert translate_gp_name("Madrid Grand Prix") == "Гран-при Мадрида"
+    assert translate_gp_name("Emilia Romagna Grand Prix") == "Гран-при Эмилии-Романьи"
+    assert translate_gp_name("Bahrain Grand Prix in Malaysia") == "Гран-при Бахрейна в Малайзии"
+    assert translate_gp_name("Abu Dhabi Grand Prix") == "Гран-при Абу-Даби"
+    assert translate_gp_name("Las Vegas Grand Prix") == "Гран-при Лас-Вегаса"
+    assert translate_gp_name("Гран-при Бразилии") == "Гран-при Бразилии"
+    assert translate_gp_name("Custom Prix") == "Custom Prix"
+    assert translate_gp_name("   ") == "Гран-при"
+
+    // Remaining races & country codes
+    assert translate_gp_name("Chinese Grand Prix") == "Гран-при Китая"
+    assert translate_gp_name("Japanese Grand Prix") == "Гран-при Японии"
+    assert translate_gp_name("Saudi Arabian Grand Prix") == "Гран-при Саудовской Аравии"
+    assert translate_gp_name("Miami Grand Prix") == "Гран-при Майами"
+    assert translate_gp_name("Barcelona Grand Prix") == "Гран-при Барселоны"
+    assert translate_gp_name("Dutch Grand Prix") == "Гран-при Нидерландов"
+    assert translate_gp_name("Mexico City Grand Prix") == "Гран-при Мехико"
+    assert translate_gp_name("Qatar Grand Prix") == "Гран-при Катара"
+
+    assert gp_country_code("Australian Grand Prix") == "AU"
+    assert gp_country_code("Bahrain Grand Prix in Malaysia") == "MY"
+    assert gp_country_code("Monaco Grand Prix") == "MC"
+    assert gp_country_code("São Paulo Grand Prix") == "BR"
+    assert gp_country_code("Abu Dhabi Grand Prix") == "AE"
+    assert gp_country_code("Unknown GP") == ""
+
+    assert f1_team_color_hex("red_bull") == 0x1E41FF
+    assert f1_team_color_hex("ferrari") == 0xE8002D
+    assert f1_team_color_hex("mercedes") == 0x27F4D2
+    assert f1_team_color_hex("mclaren") == 0xFF8000
+    assert f1_team_color_hex("aston_martin") == 0x229971
+    assert f1_team_color_hex("alpine") == 0xFF87BC
+    assert f1_team_color_hex("williams") == 0x0E7FD6
+    assert f1_team_color_hex("rb") == 0x6692FF
+    assert f1_team_color_hex("sauber") == 0x52E252
+    assert f1_team_color_hex("audi") == 0xBB0A30
+    assert f1_team_color_hex("haas") == 0xB6BABD
+    assert f1_team_color_hex("cadillac") == 0xD4AF37
+}
+
+test "f1 Jolpica and OpenF1 parsers plus clean pace outlier filtering" {
+    let sched_json = r#"{"MRData":{"RaceTable":{"season":"2026","Races":[{"season":"2026","round":"8","raceName":"Monaco Grand Prix","date":"2026-06-07","time":"13:00:00Z","Circuit":{"circuitId":"monaco","circuitName":"Circuit de Monaco","Location":{"locality":"Monte-Carlo","country":"Monaco"}},"Qualifying":{"date":"2026-06-06","time":"14:00:00Z"}}]}}}"#
+    let weekends = parse_jolpica_schedule(sched_json)
+    assert weekends.len() == 1
+    assert weekends[0].title_ru == "Гран-при Монако"
+    assert weekends[0].country_code == "MC"
+    assert weekends[0].sessions.len() == 2
+
+    let ds_json = r#"{"MRData":{"StandingsTable":{"StandingsLists":[{"DriverStandings":[{"position":"1","points":"86","wins":"2","Driver":{"driverId":"norris","code":"NOR","givenName":"Lando","familyName":"Norris"},"Constructors":[{"constructorId":"mclaren","name":"McLaren"}]}]}]}}}"#
+    let ds = parse_jolpica_driver_standings(ds_json)
+    assert ds.len() == 1
+    assert ds[0].full_name == "Lando Norris"
+    assert ds[0].wins == 2
+
+    let cs_json = r#"{"MRData":{"StandingsTable":{"StandingsLists":[{"ConstructorStandings":[{"position":"1","points":"150","wins":"2","Constructor":{"constructorId":"mclaren","name":"McLaren","nationality":"British"}}]}]}}}"#
+    let cs = parse_jolpica_constructor_standings(cs_json)
+    assert cs.len() == 1
+    assert cs[0].constructor_id == "mclaren"
+
+    let res_json = r#"{"MRData":{"RaceTable":{"Races":[{"Results":[{"position":"1","positionText":"1","points":"25","Driver":{"driverId":"verstappen","givenName":"Max","familyName":"Verstappen"},"Constructor":{"constructorId":"red_bull","name":"Red Bull"},"status":"Finished"}]}]}}}"#
+    let rr = parse_jolpica_race_results(res_json)
+    assert rr.len() == 1
+    assert rr[0].driver_name == "Max Verstappen"
+
+    let laps_json = r#"[{"driver_number":4,"lap_number":1,"lap_duration":96.0,"is_pit_out_lap":true},{"driver_number":4,"lap_number":2,"lap_duration":90.0},{"driver_number":4,"lap_number":3,"lap_duration":90.5},{"driver_number":4,"lap_number":4,"lap_duration":91.0},{"driver_number":4,"lap_number":5,"lap_duration":118.0}]"#
+    let laps = parse_openf1_laps(laps_json)
+    assert laps.len() == 5
+    // Median of [90.0, 90.5, 91.0, 118.0] = 90.75; 107% = 97.1025 -> drops pit-out lap 1 and SC outlier lap 5!
+    let clean = filter_clean_pace_laps(laps)
+    assert clean.len() == 3
+    assert clean[0].lap_number == 2
+    assert clean[2].lap_number == 4
+
+    let stints_json = r#"[{"driver_number":4,"stint_number":2,"lap_start":20,"lap_end":45,"compound":"MEDIUM"},{"driver_number":4,"stint_number":1,"lap_start":1,"lap_end":19,"compound":"SOFT"}]"#
+    let stints = parse_openf1_stints(stints_json)
+    assert stints.len() == 2
+    assert stints[0].compound == "SOFT"
+
+    let pits_json = r#"[{"driver_number":4,"lap_number":19,"lane_duration":23.4}]"#
+    let pits = parse_openf1_pits(pits_json)
+    assert pits.len() == 1
+    assert pits[0].lap_number == 19
+}
+
+test "f1 live finish detection enforces 3 classified podium and LIVE_GAP_MS" {
+    let valid_rows: Vec<F1RaceResultRow> = [
+        F1RaceResultRow { position: 3, position_text: "3", driver_id: "lec", driver_name: "Charles Leclerc", constructor_id: "ferrari", constructor_name: "Ferrari" }
+        F1RaceResultRow { position: 1, position_text: "1", driver_id: "ver", driver_name: "Max Verstappen", constructor_id: "red_bull", constructor_name: "Red Bull" }
+        F1RaceResultRow { position: 2, position_text: "2", driver_id: "nor", driver_name: "Lando Norris", constructor_id: "mclaren", constructor_name: "McLaren" }
+    ]
+
+    let t0: i64 = 10_000_000
+    // Seen unpublished 10 minutes ago -> live!
+    let .Some(live_ev) = detect_f1_live_finish("2026", 21, "race", "Abu Dhabi Grand Prix", valid_rows, .Some(t0), t0 + 10 * MS_PER_MINUTE) else { assert false }
+    assert live_ev.is_live
+    assert live_ev.id == "f1|result|2026|21|race"
+    assert live_ev.title_ru == "Гран-при Абу-Даби"
+    assert live_ev.podium.len() == 3
+    assert live_ev.podium[0].driver == "Max Verstappen"
+    assert live_ev.podium[2].driver == "Charles Leclerc"
+
+    // Exactly at 20m boundary -> live; 1ms past 20m -> silent; never seen unpublished -> silent
+    let .Some(edge_ev) = detect_f1_live_finish("2026", 21, "race", "Abu Dhabi Grand Prix", valid_rows, .Some(t0), t0 + F1_LIVE_GAP_MS) else { assert false }
+    assert edge_ev.is_live
+    let .Some(late_ev) = detect_f1_live_finish("2026", 21, "race", "Abu Dhabi Grand Prix", valid_rows, .Some(t0), t0 + F1_LIVE_GAP_MS + 1) else { assert false }
+    assert !late_ev.is_live
+    let .Some(cold_ev) = detect_f1_live_finish("2026", 21, "race", "Abu Dhabi Grand Prix", valid_rows, .None, t0) else { assert false }
+    assert !cold_ev.is_live
+
+    // Qualifying never triggers finish podium
+    assert detect_f1_live_finish("2026", 21, "qualifying", "Abu Dhabi Grand Prix", valid_rows, .Some(t0), t0 + 1_000).is_none()
+
+    // Retired P3 ("R") rejects incomplete podium
+    let retired_rows: Vec<F1RaceResultRow> = [
+        F1RaceResultRow { position: 1, position_text: "1", driver_id: "ver", driver_name: "Max Verstappen" }
+        F1RaceResultRow { position: 2, position_text: "2", driver_id: "nor", driver_name: "Lando Norris" }
+        F1RaceResultRow { position: 3, position_text: "R", driver_id: "lec", driver_name: "Charles Leclerc" }
+    ]
+    assert detect_f1_live_finish("2026", 21, "race", "Abu Dhabi Grand Prix", retired_rows, .Some(t0), t0 + 1_000).is_none()
+}
+
+test "planner default durations and connected overlap conflicts" {
+    assert default_event_duration_min("football", "") == 120
+    assert default_event_duration_min("f1", "race") == 120
+    assert default_event_duration_min("f1", "qualifying") == 60
+    assert default_event_duration_min("f1", "sprint") == 60
+    assert default_event_duration_min("f1", "fp1") == 60
+
+    let t0 = parse_utc_ms("2026-10-21T18:00:00Z") ?? 0
+    let events: Vec<PlanEvent> = [
+        PlanEvent { id: "e1", sport: "football", title: "Arsenal — Chelsea", start_ms: t0, priority: .MustWatch }
+        // Starts 90m into e1 (overlaps e1)
+        PlanEvent { id: "e2", sport: "f1", session_id: "qualifying", title: "F1 Quali", start_ms: t0 + 90 * MS_PER_MINUTE, priority: .Planned }
+        // Starts 130m after t0 (overlaps e2 which ends at 150m -> connected group e1+e2+e3)
+        PlanEvent { id: "e3", sport: "f1", session_id: "sprint", title: "F1 Sprint", start_ms: t0 + 130 * MS_PER_MINUTE }
+        // Starts exactly when e3 ends (190m) -> exact boundary touch, NO conflict!
+        PlanEvent { id: "e4", sport: "football", title: "Late Match", start_ms: t0 + 190 * MS_PER_MINUTE }
+    ]
+    let conflicts = detect_conflicts(events)
+    assert conflicts.len() == 1
+    assert conflicts[0].event_ids == ["e1", "e2", "e3"]
+    assert conflicts[0].start_ms == t0
+    assert conflicts[0].end_ms == t0 + 190 * MS_PER_MINUTE
+}
+
+test "planner RFC 5545 ICS escaping 75-octet UTF-8 folding and 500 cap" {
+    let t0 = parse_utc_ms("2026-10-21T18:00:00Z") ?? 0
+    let evs: Vec<PlanEvent> = [
+        PlanEvent {
+            id: "m1"
+            sport: "football"
+            title: "Arsenal; FC, \\Top\nMatch"
+            start_ms: t0
+        }
+        PlanEvent {
+            id: "day1"
+            sport: "football"
+            title: "Весь день"
+            start_ms: 0
+            all_day_date: "2026-10-21"
+        }
+    ]
+    let ics = generate_ics(evs, 15)
+    assert ics.starts_with("BEGIN:VCALENDAR\r\n")
+    assert ics.ends_with("END:VCALENDAR\r\n")
+    assert ics.contains("UID:m1@sportsdesk.local\r\n")
+    assert ics.contains("DTSTART:20261021T180000Z\r\n")
+    assert ics.contains("DTEND:20261021T200000Z\r\n")
+    assert ics.contains("SUMMARY:Arsenal\\; FC\\, \\\\Top\\nMatch\r\n")
+    assert ics.contains("TRIGGER:-PT15M\r\n")
+    assert ics.contains("DTSTART;VALUE=DATE:20261021\r\n")
+    assert ics.contains("DTEND;VALUE=DATE:20261022\r\n")
+
+    // Long Unicode line folding never splits UTF-8 codepoints and stays <= 75 octets per line
+    let long_cyr = "SUMMARY:Манчестер Юнайтед — Атлетико Мадрид · Лига чемпионов УЕФА · Плей-офф четвертьфинал ⚽🏎️"
+    let folded = fold_ics_line(long_cyr)
+    assert folded.replace("\r\n ", "") == long_cyr
+    for part in folded.split("\r\n") {
+        assert part.len() <= 75
+    }
+
+    // 500-event cap
+    let many: Vec<PlanEvent> = []
+    for i in 0u64..520u64 {
+        many.push(PlanEvent {
+            id: "ev_$i"
+            sport: "football"
+            title: "Match $i"
+            start_ms: t0 + i.to_i64() * MS_PER_MINUTE
+        })
+    }
+    let big_ics = generate_ics(many, 0)
+    assert big_ics.contains("UID:ev_499@sportsdesk.local")
+    assert !big_ics.contains("UID:ev_500@sportsdesk.local")
+}
+
+test "spoiler store 7-day TTL toggle prune and score masking" {
+    let store = SpoilerStore.new()
+    let k1 = football_spoiler_key("m_100")
+    let k2 = f1_spoiler_key("2026", 8)
+    assert k1 == "football:m_100"
+    assert k2 == "f1:2026|8"
+
+    let t0: i64 = 1_000_000
+    assert store.toggle(k1, t0)
+    assert store.is_hidden(k1, t0 + SPOILER_TTL_MS - 1)
+    assert !store.is_hidden(k1, t0 + SPOILER_TTL_MS)
+
+    assert store.toggle(k2, t0 + 10_000)
+    let pruned = store.prune_expired(t0 + SPOILER_TTL_MS + 1)
+    assert pruned == 1
+    assert !store.is_hidden(k1, t0 + SPOILER_TTL_MS + 1)
+    assert store.is_hidden(k2, t0 + SPOILER_TTL_MS + 1)
+
+    // Toggle off
+    assert !store.toggle(k2, t0 + SPOILER_TTL_MS + 2)
+    assert !store.is_hidden(k2, t0 + SPOILER_TTL_MS + 2)
+
+    assert mask_score(.Some(3), .Some(2), true) == "? : ?"
+    assert mask_score(.Some(3), .Some(2), false) == "3 : 2"
+    assert mask_score(.None, .None, false) == "— : —"
+}
+
+test "diary CRUD filters spoiler-safe summary JSON and forward-version guard" {
+    let store = DiaryStore.new()
+    let e1 = DiaryEntry {
+        id: "m1"
+        sport: "football"
+        title: "Arsenal — Liverpool"
+        season: "2025/2026"
+        ref_match_id: "m_1"
+        watched_on: "2026-04-12"
+        note: "Отличный матч с камбэком"
+        tags: ["АПЛ", "топ"]
+        rating: .Some(9)
+        updated_at: "2026-04-12T20:00:00Z"
+    }
+    let e2 = DiaryEntry {
+        id: "f1_4"
+        sport: "f1"
+        title: "Гран-при Бахрейна"
+        season: "2026"
+        ref_f1_round: 4
+        watched_on: "2026-04-13"
+        note: "Борьба за победу"
+        tags: ["Ф1"]
+        rating: .Some(7)
+        updated_at: "2026-04-13T18:00:00Z"
+    }
+
+    assert (try store.upsert(move e1)).is_ok()
+    assert (try store.upsert(move e2)).is_ok()
+    assert store.entries.len() == 2
+
+    // Invalid rating (11) rejected
+    let bad_rating = DiaryEntry { id: "bad", sport: "football", title: "X", watched_on: "2026-04-12", rating: .Some(11) }
+    assert (try store.upsert(move bad_rating)).is_err()
+
+    // >8 tags rejected
+    let too_many_tags = DiaryEntry {
+        id: "bad2"
+        sport: "football"
+        title: "X"
+        watched_on: "2026-04-12"
+        tags: ["1", "2", "3", "4", "5", "6", "7", "8", "9"]
+    }
+    assert (try store.upsert(move too_many_tags)).is_err()
+
+    // Filter by sport and Cyrillic query
+    let filtered = store.filter(DiaryFilter { sport: "football", query: "камбэком" })
+    assert filtered.len() == 1
+    assert filtered[0].id == "m1"
+
+    // Summary excludes spoiler-masked football entry from average rating
+    let spoilers = SpoilerStore.new()
+    let _ = spoilers.toggle(football_spoiler_key("m_1"), 1000)
+    let sum = store.summarize(spoilers, 2000)
+    assert sum.total == 2
+    assert sum.football == 1
+    assert sum.f1 == 1
+    assert sum.rated == 1
+    assert sum.average_rating == .Some(7.0)
+
+    // JSON round-trip
+    let json = store.to_json()
+    let .Ok(reloaded) = try DiaryStore.from_json(json) else { assert false }
+    assert !reloaded.read_only
+    assert reloaded.entries.len() == 2
+
+    // Forward-version read-only guard (version = 2)
+    let .Ok(future_store) = try DiaryStore.from_json(r#"{"version":2,"entries":[]}"#) else { assert false }
+    assert future_store.read_only
+    assert future_store.version == 2
+    let extra = DiaryEntry { id: "m3", sport: "football", title: "Test", watched_on: "2026-04-14" }
+    let write_res = try future_store.upsert(move extra)
+    assert write_res is .Err(.ReadOnlyForwardVersion)
+}
+
+test "tactics board coords lineup arrow limits undo reset and store cap" {
+    let lu = MatchLineups {
+        match_id: "m1"
+        home_formation: "4-3-3"
+        away_formation: "4-4-2"
+        home_starters: [
+            LineupPlayer { player_id: "p1", name: "Saka", shirt_number: "7", pitch_x: 0.45, pitch_y: 0.20 }
+        ]
+    }
+    let scheme = scheme_from_lineup("s1", "Press", "m1", "t1", "Arsenal", "t2", "Chelsea", lu)
+    assert scheme.players.len() == 1
+    assert move_player(mut scheme, "t1:p1", .Some(PitchPoint { x: 0.60, y: 0.25 }))
+    assert !move_player(mut scheme, "t1:p1", .Some(PitchPoint { x: 1.50, y: 0.25 }))
+
+    // Too short arrow (< 0.015) rejected
+    let short_res = try add_arrow(mut scheme, "a0", PitchPoint { x: 0.5, y: 0.5 }, PitchPoint { x: 0.505, y: 0.5 })
+    assert short_res is .Err(.TooShortArrow)
+
+    // Add 80 arrows -> ok; 81st -> ArrowLimitExceeded
+    for i in 0u64..80u64 {
+        let r = try add_arrow(mut scheme, "a_$i", PitchPoint { x: 0.1, y: 0.2 }, PitchPoint { x: 0.4, y: 0.5 })
+        assert r.is_ok()
+    }
+    let overflow_res = try add_arrow(mut scheme, "a_80", PitchPoint { x: 0.1, y: 0.2 }, PitchPoint { x: 0.4, y: 0.5 })
+    assert overflow_res is .Err(.ArrowLimitExceeded)
+
+    assert undo_arrow(mut scheme)
+    assert scheme.arrows.len() == 79
+    reset_scheme(mut scheme)
+    assert scheme.arrows.is_empty()
+    assert scheme.players[0].position == scheme.players[0].original
+
+    // Store max 20 schemes
+    let store = TacticsStore.new()
+    for i in 0u64..20u64 {
+        let sc = TacticScheme { id: "sc_$i", title: "Scheme $i" }
+        assert (try store.upsert(move sc)).is_ok()
+    }
+    let sc21 = TacticScheme { id: "sc_20", title: "Scheme 20" }
+    let cap_res = try store.upsert(move sc21)
+    assert cap_res is .Err(.SchemeLimitExceeded)
+}
+
+test "F1 start lights reaction game rules and rolling 20-attempt history" {
+    assert compute_hold_delay_ms(0.0) == 200
+    assert compute_hold_delay_ms(1.0) == 3_000
+
+    let g = StartLightsGame.new()
+    // 5 lights at 800ms step -> 5th light at t0 + 3200ms; hold_random=0.5 -> 1600ms -> Go at t0 + 4800ms
+    let t0: i64 = 10_000
+    g.start(t0, 0.5)
+    assert g.state == .Countdown
+    assert g.lit_lights == 1
+    g.tick(t0 + 1600)
+    assert g.lit_lights == 3
+    g.tick(t0 + 3200)
+    assert g.state == .Hold
+    assert g.lit_lights == 5
+
+    // Early press during Hold -> FalseStart
+    assert g.press(t0 + 3500) == .FalseStart
+    assert g.false_starts == 1
+
+    // Anticipation press (<100ms after Go) -> FalseStart
+    g.start(t0, 0.0)
+    g.tick(t0 + 3400)
+    assert g.state == .Go
+    assert g.press(t0 + 3480) == .FalseStart
+    assert g.false_starts == 2
+
+    // Timeout (>2000ms) -> Finished with last_timeout
+    g.start(t0, 0.0)
+    g.tick(t0 + 3400)
+    assert g.press(t0 + 5500) == .Finished
+    assert g.last_timeout
+    assert g.last_reaction_ms.is_none()
+
+    // 22 valid rounds -> personal best + rolling 20-attempt cap + last5 avg
+    for i in 0u64..22u64 {
+        let base = t0 + i.to_i64() * 10_000
+        g.start(base, 0.0)
+        g.tick(base + 3400)
+        let reaction: i64 = 200 + i.to_i64() * 10
+        assert g.press(base + 3400 + reaction) == .Finished
+    }
+    assert g.personal_best_ms == .Some(200)
+    assert g.history_ms.len() == 20
+    // Last 5: 370, 380, 390, 400, 410 -> avg 390
+    assert g.last5_avg_ms() == .Some(390)
+}
+
+test "predictions 5-league gate kickoff lock 3-1-0 settlement and spoiler stats" {
+    let store = PredictionsStore.new()
+    let kickoff: i64 = 1_000_000
+    let before: i64 = 900_000
+
+    // Reject MLS and UCL
+    assert (try store.place("m_mls", "l_0eg6C9", "Inter Miami", "LA Galaxy", 2, 1, kickoff, before)) is .Err(.IneligibleLeague)
+    assert (try store.place("m_ucl", "l_0bfbkO", "Arsenal", "Real Madrid", 2, 1, kickoff, before)) is .Err(.IneligibleLeague)
+
+    // Reject after kickoff
+    assert (try store.place("m_late", "l_4WFCIZ", "Arsenal", "Chelsea", 2, 1, kickoff, kickoff)) is .Err(.MatchAlreadyStarted)
+
+    // Place 5 valid predictions across eligible leagues
+    assert (try store.place("p_exact", "l_4WFCIZ", "Arsenal", "Chelsea", 2, 1, kickoff, before)).is_ok()
+    assert (try store.place("p_outcome", "l_0ErfuF", "Barcelona", "Sevilla", 3, 0, kickoff, before)).is_ok()
+    assert (try store.place("p_miss", "l_0ALvwF", "Inter", "Roma", 2, 0, kickoff, before)).is_ok()
+    assert (try store.place("p_cancel", "l_1Isor4", "Bayern", "BVB", 2, 2, kickoff, before)).is_ok()
+    assert (try store.place("p_et", "l_3FJFUl", "PSG", "Lyon", 1, 0, kickoff, before)).is_ok()
+
+    store.apply_match_result(Match { id: "p_exact", status: "finished", phase: .Finished, home: TeamRef { id: "1", name: "A" }, away: TeamRef { id: "2", name: "B" }, score_home: .Some(2), score_away: .Some(1) })
+    store.apply_match_result(Match { id: "p_outcome", status: "finished", phase: .Finished, home: TeamRef { id: "1", name: "A" }, away: TeamRef { id: "2", name: "B" }, score_home: .Some(1), score_away: .Some(0) })
+    store.apply_match_result(Match { id: "p_miss", status: "finished", phase: .Finished, home: TeamRef { id: "1", name: "A" }, away: TeamRef { id: "2", name: "B" }, score_home: .Some(0), score_away: .Some(1) })
+    store.apply_match_result(Match { id: "p_cancel", status: "cancelled", phase: .Cancelled, home: TeamRef { id: "1", name: "A" }, away: TeamRef { id: "2", name: "B" } })
+    store.apply_match_result(Match { id: "p_et", status: "aet", phase: .Finished, home: TeamRef { id: "1", name: "A" }, away: TeamRef { id: "2", name: "B" }, score_home: .Some(2), score_away: .Some(1) })
+
+    let spoilers = SpoilerStore.new()
+    let st_open = store.stats(spoilers, 2_000_000)
+    assert st_open.scored == 3
+    assert st_open.points == 4
+    assert st_open.exact == 1
+    assert st_open.outcome == 1
+    assert st_open.miss == 1
+    assert st_open.voided == 2
+    assert st_open.hidden == 0
+
+    // Hide exact prediction via SpoilerStore -> hidden=1, points drop to 1
+    let _ = spoilers.toggle(football_spoiler_key("p_exact"), 1_500_000)
+    let st_masked = store.stats(spoilers, 2_000_000)
+    assert st_masked.scored == 2
+    assert st_masked.points == 1
+    assert st_masked.hidden == 1
+}
+
+test "notification policy quiet hours across midnight and team overrides" {
+    let pol = NotificationPolicy {
+        goals: true
+        start: true
+        end: true
+        reminder: true
+        reminder_minutes: 0
+        quiet_enabled: true
+        quiet_start: "23:00"
+        quiet_end: "08:00"
+        team_overrides: [
+            TeamNotificationOverride { team_id: "t_muted", enabled: false }
+            TeamNotificationOverride { team_id: "t_nogoal", enabled: true, goals: false }
+        ]
+    }
+    assert effective_reminder_minutes(pol) == 1
+
+    // Overnight quiet hours 23:00..08:00
+    assert is_quiet_time(pol, "23:00")
+    assert is_quiet_time(pol, "00:30")
+    assert is_quiet_time(pol, "07:59")
+    assert !is_quiet_time(pol, "08:00")
+    assert !is_quiet_time(pol, "22:59")
+
+    assert !should_notify(pol, ["t_ars"], "goal", "02:00")
+    assert should_notify(pol, ["t_ars"], "goal", "15:00")
+    assert !should_notify(pol, ["t_muted"], "goal", "15:00")
+    // Derby with one muted and one active favorite still notifies
+    assert should_notify(pol, ["t_muted", "t_ars"], "goal", "15:00")
+    assert !should_notify(pol, ["t_nogoal"], "goal", "15:00")
+    assert should_notify(pol, ["t_nogoal"], "start", "15:00")
+}
+
+test "search index Cyrillic yo folding diacritics and scored ranking" {
+    let idx = SearchIndex.with_builtins()
+    idx.add_item(SearchItem {
+        key: "team:bayern"
+        kind: "team"
+        title: "Bayern München"
+        subtitle: "Бундеслига"
+        aliases: "Бавария Мюнхен"
+        target_id: "t_bay"
+    })
+    idx.add_item(SearchItem {
+        key: "driver:ver"
+        kind: "driver"
+        title: "Макс Ферстаппен"
+        subtitle: "Формула 1"
+        aliases: "Max Verstappen VER"
+        target_id: "max_verstappen"
+    })
+
+    // Cyrillic ё -> е folding
+    let r_my = idx.query("мое", 10)
+    assert !r_my.is_empty()
+    assert r_my[0].target_id == "my"
+
+    // Diacritic folding
+    let r_bay = idx.query("bayern munchen", 5)
+    assert !r_bay.is_empty()
+    assert r_bay[0].key == "team:bayern"
+
+    // Alias matching for competition
+    let r_ucl = idx.query("лч", 5)
+    assert !r_ucl.is_empty()
+    assert r_ucl[0].target_id == "l_0bfbkO"
+
+    // 9 settings categories indexed
+    let r_quiet = idx.query("тихие часы", 5)
+    assert !r_quiet.is_empty()
+    assert r_quiet[0].key == "settings:notifications"
+}
+
+test "profile allowlist exact 2.3.0 parity and secret rejection" {
+    // Exact keys
+    assert is_allowed_profile_key("sportsdesk.scheme")
+    assert is_allowed_profile_key("sportsdesk.design")
+    assert is_allowed_profile_key("sportsdesk.timezone")
+    assert is_allowed_profile_key("sportsdesk.modules")
+    assert is_allowed_profile_key("sportsdesk.onboarding")
+    assert is_allowed_profile_key("sportsdesk.planner.priorities")
+    assert is_allowed_profile_key("sportsdesk.sidebar.competitionsOpen")
+
+    // Prefixes
+    assert is_allowed_profile_key("sportsdesk.football.favorites.teams")
+    assert is_allowed_profile_key("sportsdesk.f1.favorites")
+    assert is_allowed_profile_key("sportsdesk.view.diary")
+    assert is_allowed_profile_key("sportsdesk.ucl.season")
+    assert is_allowed_profile_key("sportsdesk.notifications.policy")
+    assert is_allowed_profile_key("sportsdesk.watch.favorites")
+
+    // Reject foreign keys & ALL secret-like keys even under allowed prefixes!
+    assert !is_allowed_profile_key("evil.scheme")
+    assert !is_allowed_profile_key("sportsdesk.unknown")
+    assert !is_allowed_profile_key("sportsdesk.football.token")
+    assert !is_allowed_profile_key("sportsdesk.f1.secretKey")
+    assert !is_allowed_profile_key("sportsdesk.view.apikey")
+    assert !is_allowed_profile_key("sportsdesk.view.api_key")
+    assert !is_allowed_profile_key("sportsdesk.watch.favorites.password")
+    assert !is_allowed_profile_key("sportsdesk.notifications.credential")
+}
+
+test "PCM audio synthesizers deterministic lengths and amplitude bounds" {
+    let beep = synth_radio_beep()
+    assert beep.len() == 28_224
+    assert beep.len() % 2 == 0
+
+    let horn = synth_goal_horn()
+    assert horn.len() == 123_480
+    assert horn.len() % 2 == 0
+
+    let stad_a = synth_ambient_slice("stadium", 42)
+    let stad_b = synth_ambient_slice("stadium", 42)
+    let eng = synth_ambient_slice("engine", 42)
+    assert stad_a.len() == 88_200
+    assert stad_a == stad_b
+    assert eng.len() == 88_200
+    assert eng != stad_a
+
+    // Verify non-silent PCM signal in beep and horn
+    let nonzero_beep = false
+    for i in 0..beep.len() {
+        if beep[i] != 0 {
+            nonzero_beep = true
+            break
+        }
+    }
+    assert nonzero_beep
+
+    let nonzero_horn = false
+    for i in 0..horn.len() {
+        if horn[i] != 0 {
+            nonzero_horn = true
+            break
+        }
+    }
+    assert nonzero_horn
+}
+
+test "demo fixture integrity across all 10 competitions and domains" {
+    let demo = build_demo_fixture()
+    assert demo.competitions.len() == 10
+    assert demo.matches.len() >= 18
+
+    // Every single one of the 10 competitions has at least one match in the demo fixture!
+    for c in demo.competitions {
+        let has_match = false
+        for m in demo.matches {
+            if m.competition_id == c.id {
+                has_match = true
+                break
+            }
+        }
+        assert has_match
+    }
+
+    assert demo.featured_detail.events.len() == 5
+    assert demo.featured_detail.lineups.is_some()
+    assert demo.featured_detail.stats.len() >= 8
+    assert demo.featured_detail.shots.len() >= 8
+    assert demo.featured_detail.momentum.len() >= 10
+    assert !demo.standings.is_empty()
+    assert !demo.ucl_bracket.is_empty()
+    assert demo.f1_calendar.len() >= 4
+    assert demo.f1_drivers.len() >= 6
+    assert demo.f1_constructors.len() >= 5
+    assert !demo.f1_laps.is_empty()
+    assert !demo.f1_stints.is_empty()
+    assert !demo.f1_pits.is_empty()
+    assert demo.channels.len() >= 5
+    assert demo.diary.entries.len() >= 2
+    assert demo.tactics.schemes.len() >= 1
+    assert demo.events.len() >= 2
+    assert detect_conflicts(demo.planner_events).len() == 1
+}
