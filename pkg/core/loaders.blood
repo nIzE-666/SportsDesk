@@ -59,6 +59,62 @@ pub fn current_football_season(now_ms: i64) -> str {
     "$start_year/$end_year"
 }
 
+/// Loads the current live football feed from LiveScore and/or ESPN according to `live_source`,
+/// returning `(matches, stale)` where `stale` is true if the returned data came from stale cache
+/// or if all upstream fetches failed.
+pub fn load_live_feed_with_status(
+    mut bridge: ApiBridge,
+    mut cache: CacheDb,
+    live_source: str,
+    now_ms: i64,
+) -> (Vec<sportsdesk.domain.Match>, bool) needs {
+    sportsdesk.win32.NetClient,
+    sportsdesk.win32.SecretStore,
+    std.sys.Fs,
+    std.sys.Clock,
+} {
+    let mode = sportsdesk.domain.ascii_lower(live_source.trim())
+    let out: Vec<sportsdesk.domain.Match> = []
+    let any_ok = false
+    let any_stale = false
+
+    if mode != "espn" {
+        let ls_res = try bridge.fetch(mut cache, .LiveScore, "live/soccer/0?MD=1", false, now_ms)
+        if ls_res is .Ok(reply) {
+            any_ok = true
+            if reply.stale { any_stale = true }
+            let parsed = sportsdesk.domain.parse_livescore_live(reply.payload, 0)
+            if !parsed.is_empty() || mode == "livescore" {
+                return (parsed, reply.stale)
+            }
+        } else if mode == "livescore" {
+            return ([], true)
+        }
+    }
+
+    // ESPN scoreboard fallback (or explicit "espn" mode).
+    let slugs: Vec<str> = ["eng.1", "esp.1", "ita.1", "ger.1", "fra.1", "uefa.champions"]
+    let espn_ok = false
+    let espn_stale = false
+    for slug in slugs {
+        let res = try bridge.fetch(mut cache, .Espn, "$slug/scoreboard", false, now_ms)
+        if res is .Ok(reply) {
+            espn_ok = true
+            if reply.stale { espn_stale = true }
+            let ms = sportsdesk.domain.parse_espn_scoreboard(reply.payload)
+            out.append_move(move ms)
+        }
+    }
+    let stale = if espn_ok {
+        espn_stale
+    } else if any_ok {
+        any_stale
+    } else {
+        true
+    }
+    (out, stale)
+}
+
 /// Loads the current live football feed from LiveScore and/or ESPN according to `live_source`.
 pub fn load_live_feed(
     mut bridge: ApiBridge,
@@ -71,29 +127,8 @@ pub fn load_live_feed(
     std.sys.Fs,
     std.sys.Clock,
 } {
-    let mode = sportsdesk.domain.ascii_lower(live_source.trim())
-    let out: Vec<sportsdesk.domain.Match> = []
-
-    if mode != "espn" {
-        let ls_res = try bridge.fetch(mut cache, .LiveScore, "live/soccer/0?MD=1", false, now_ms)
-        if ls_res is .Ok(reply) {
-            let parsed = sportsdesk.domain.parse_livescore_live(reply.payload, 0)
-            if !parsed.is_empty() || mode == "livescore" {
-                return parsed
-            }
-        }
-    }
-
-    // ESPN scoreboard fallback (or explicit "espn" mode).
-    let slugs: Vec<str> = ["eng.1", "esp.1", "ita.1", "ger.1", "fra.1", "uefa.champions"]
-    for slug in slugs {
-        let res = try bridge.fetch(mut cache, .Espn, "$slug/scoreboard", false, now_ms)
-        if res is .Ok(reply) {
-            let ms = sportsdesk.domain.parse_espn_scoreboard(reply.payload)
-            out.append_move(move ms)
-        }
-    }
-    out
+    let (matches, _) = load_live_feed_with_status(mut bridge, mut cache, live_source, now_ms)
+    matches
 }
 
 /// Loads fixtures for one competition, overlaying live scores via `merge_live_matches`
@@ -150,6 +185,7 @@ pub fn load_competition_matches(
                 base_matches = sportsdesk.domain.parse_espn_scoreboard(reply.payload)
                 fetched_at = reply.fetched_at_ms
                 stale = reply.stale
+                err_msg = .None
             }
             .Err(f) => {
                 if err_msg.is_none() {
@@ -263,24 +299,20 @@ pub fn load_match_detail(
         let eid_v: view str = match_id[10..]
         let eid = eid_v.to_owned()
         let reply = bridge.fetch(mut cache, .LiveScore, "scoreboard/soccer/$eid", force, now_ms)?
-        let parsed = sportsdesk.domain.parse_livescore_live(reply.payload, 0)
-        if !parsed.is_empty() {
-            let f = parsed[0].clone()
-            return sportsdesk.domain.MatchDetailBundle { fixture: f }
+        let .Some(bundle) = sportsdesk.domain.parse_livescore_scoreboard(reply.payload, match_id) else {
+            fail make_failure(.LiveScore, .ParseError, 200)
         }
-        fail make_failure(.LiveScore, .ParseError, 200)
+        return bundle
     }
 
     if match_id.starts_with("espn:") {
         let eid_v: view str = match_id[5..]
         let eid = eid_v.to_owned()
         let reply = bridge.fetch(mut cache, .Espn, "all/summary?event=$eid", force, now_ms)?
-        let parsed = sportsdesk.domain.parse_espn_scoreboard(reply.payload)
-        if !parsed.is_empty() {
-            let f = parsed[0].clone()
-            return sportsdesk.domain.MatchDetailBundle { fixture: f }
+        let .Some(bundle) = sportsdesk.domain.parse_espn_summary(reply.payload, match_id) else {
+            fail make_failure(.Espn, .ParseError, 200)
         }
-        fail make_failure(.Espn, .ParseError, 200)
+        return bundle
     }
 
     let reply = bridge.fetch(mut cache, .Pitch, "matches/$match_id", force, now_ms)?
@@ -351,7 +383,16 @@ pub fn load_f1_season(
     }
 }
 
-priv fn pace_openf1(mut bridge: ApiBridge, now_ms: i64) -> i64 needs { std.sys.Clock } {
+priv fn pace_openf1(
+    mut bridge: ApiBridge,
+    mut cache: CacheDb,
+    path: str,
+    now_ms: i64,
+) -> i64 needs { std.sys.Fs, std.sys.Clock } {
+    let cached: Option<CacheEntry> = (try cache.get_cache("openf1", path, now_ms)).ok() ?? .None
+    if cached is .Some(entry) && !entry.stale {
+        return now_ms
+    }
     let wait = bridge.openf1_wait_ms(now_ms)
     if wait > 0 {
         std.sys.Clock.sleep(std.time.millis(wait))
@@ -359,6 +400,82 @@ priv fn pace_openf1(mut bridge: ApiBridge, now_ms: i64) -> i64 needs { std.sys.C
     } else {
         now_ms
     }
+}
+
+priv struct OpenF1SessionRef {
+    date_start: str
+    session_key: u64
+}
+
+priv fn resolve_openf1_session_key(
+    mut bridge: ApiBridge,
+    mut cache: CacheDb,
+    year: str,
+    session_key: str,
+    now_ms: i64,
+) -> (str, i64) needs {
+    sportsdesk.win32.NetClient,
+    sportsdesk.win32.SecretStore,
+    std.sys.Fs,
+    std.sys.Clock,
+} {
+    let trimmed = session_key.trim()
+    let .Some(round) = (try std.num.parse_u64(trimmed)).ok() else {
+        return (trimmed, now_ms)
+    }
+    if round == 0 || round >= 100 {
+        return (trimmed, now_ms)
+    }
+
+    let y_trim = year.trim()
+    let clean_year = if y_trim.is_empty() || sportsdesk.domain.ascii_lower(y_trim) == "current" {
+        let (y, _, _, _, _, _) = sportsdesk.domain.utc_parts_from_ms(now_ms)
+        "$y"
+    } else {
+        y_trim
+    }
+
+    let sess_path = "sessions?year=$clean_year&session_name=Race"
+    let eff_now = pace_openf1(mut bridge, mut cache, sess_path, now_ms)
+    let .Some(reply) = (try bridge.fetch(mut cache, .OpenF1, sess_path, false, eff_now)).ok() else {
+        return (trimmed, eff_now)
+    }
+
+    let root = std.json.Cursor.new(reply.payload)
+    if !cj_is_array(root) {
+        return (trimmed, eff_now)
+    }
+    let arr = root
+    let sessions: Vec<OpenF1SessionRef> = []
+    while cj_next_elem(mut arr) is .Some(item) {
+        if !cj_is_object(item) { continue }
+        let .Some(sk) = cj_u64_field(item, "session_key") else { continue }
+        if sk == 0 { continue }
+        sessions.push(OpenF1SessionRef {
+            date_start: cj_str_field(item, "date_start")
+            session_key: sk
+        })
+    }
+    if sessions.is_empty() {
+        return (trimmed, eff_now)
+    }
+
+    sessions.sort_by { a, b =>
+        let dc = sportsdesk.domain.cmp_str(a.date_start, b.date_start)
+        if !(dc is .Equal) {
+            dc
+        } else if a.session_key < b.session_key {
+            .Less
+        } else if a.session_key > b.session_key {
+            .Greater
+        } else {
+            .Equal
+        }
+    }
+
+    let idx = if round <= sessions.len() { round - 1 } else { sessions.len() - 1 }
+    let picked = sessions[idx].session_key
+    ("$picked", eff_now)
 }
 
 priv fn driver_num_allowed(driver_nums: [u64], num: u64) -> bool {
@@ -371,6 +488,8 @@ priv fn driver_num_allowed(driver_nums: [u64], num: u64) -> bool {
 
 /// Loads OpenF1 laps, tyre stints, and pit stops for a session, filtering to `driver_nums`
 /// (if non-empty) and computing outlier-filtered `clean_laps`.
+/// When `session_key` is a short Jolpica round number (`1..99`), resolves the real OpenF1
+/// Race `session_key` via `sessions?year=$year&session_name=Race` first.
 pub fn load_f1_openf1_session(
     mut bridge: ApiBridge,
     mut cache: CacheDb,
@@ -384,8 +503,11 @@ pub fn load_f1_openf1_session(
     std.sys.Fs,
     std.sys.Clock,
 } fails { ApiFailure } {
-    let eff_now = pace_openf1(mut bridge, now_ms)
-    let laps_reply = bridge.fetch(mut cache, .OpenF1, "laps?session_key=$session_key", false, eff_now)?
+    let (resolved_key, start_now) = resolve_openf1_session_key(mut bridge, mut cache, year, session_key, now_ms)
+
+    let laps_path = "laps?session_key=$resolved_key"
+    let eff_now = pace_openf1(mut bridge, mut cache, laps_path, start_now)
+    let laps_reply = bridge.fetch(mut cache, .OpenF1, laps_path, false, eff_now)?
     let all_laps = sportsdesk.domain.parse_openf1_laps(laps_reply.payload)
     let raw_laps: Vec<sportsdesk.domain.F1LapPoint> = []
     for l in all_laps {
@@ -396,9 +518,10 @@ pub fn load_f1_openf1_session(
     let clean_laps = sportsdesk.domain.filter_clean_pace_laps(raw_laps.view_of())
     let stale = laps_reply.stale
 
-    eff_now = pace_openf1(mut bridge, eff_now)
+    let stints_path = "stints?session_key=$resolved_key"
+    eff_now = pace_openf1(mut bridge, mut cache, stints_path, eff_now)
     let stints: Vec<sportsdesk.domain.F1Stint> = []
-    if (try bridge.fetch(mut cache, .OpenF1, "stints?session_key=$session_key", false, eff_now)) is .Ok(sr) {
+    if (try bridge.fetch(mut cache, .OpenF1, stints_path, false, eff_now)) is .Ok(sr) {
         let all_stints = sportsdesk.domain.parse_openf1_stints(sr.payload)
         for st in all_stints {
             if driver_num_allowed(driver_nums, st.driver_number) {
@@ -408,9 +531,10 @@ pub fn load_f1_openf1_session(
         if sr.stale { stale = true }
     }
 
-    eff_now = pace_openf1(mut bridge, eff_now)
+    let pits_path = "pit?session_key=$resolved_key"
+    eff_now = pace_openf1(mut bridge, mut cache, pits_path, eff_now)
     let pits: Vec<sportsdesk.domain.F1PitStop> = []
-    if (try bridge.fetch(mut cache, .OpenF1, "pit?session_key=$session_key", false, eff_now)) is .Ok(pr) {
+    if (try bridge.fetch(mut cache, .OpenF1, pits_path, false, eff_now)) is .Ok(pr) {
         let all_pits = sportsdesk.domain.parse_openf1_pits(pr.payload)
         for p in all_pits {
             if driver_num_allowed(driver_nums, p.driver_number) {
@@ -422,7 +546,7 @@ pub fn load_f1_openf1_session(
 
     F1SessionAnalysis {
         year: year.clone()
-        session_key: session_key.clone()
+        session_key: resolved_key
         raw_laps
         clean_laps
         stints
@@ -673,14 +797,30 @@ priv fn save_kino_tokens(tokens: KinoTokens) needs { sportsdesk.win32.SecretStor
     }
 }
 
-priv fn parse_kino_token_response(text: str, base_url: str, now_ms: i64) -> Option<KinoTokens> {
+priv fn parse_kino_token_response(
+    text: str,
+    base_url: str,
+    fallback_refresh: str,
+    now_ms: i64,
+) -> Option<KinoTokens> {
     let cur = std.json.Cursor.new(text)
     if !cj_is_object(cur) { return .None }
     let access = cj_str_field(cur, "access_token")
-    let refresh = cj_str_field(cur, "refresh_token")
+    let raw_refresh = cj_str_field(cur, "refresh_token")
+    let refresh = if !raw_refresh.is_empty() {
+        raw_refresh
+    } else {
+        fallback_refresh.clone()
+    }
     if access.is_empty() || refresh.is_empty() { return .None }
     let expires_in = cj_i64_field(cur, "expires_in") ?? 86_400
-    let safe_ttl = if expires_in < 60 { 60 } else { expires_in }
+    let safe_ttl = if expires_in < 61 {
+        61
+    } else if expires_in > 31_536_000 {
+        31_536_000
+    } else {
+        expires_in
+    }
     let expires_at = now_ms + (safe_ttl - 60) * 1_000
     .Some(KinoTokens {
         access_token: access
@@ -766,7 +906,7 @@ pub fn kino_poll_device_auth(
         }
     }
 
-    let .Some(tokens) = parse_kino_token_response(text, cfg.base_url, now_ms) else {
+    let .Some(tokens) = parse_kino_token_response(text, cfg.base_url, "", now_ms) else {
         return .Pending
     }
     save_kino_tokens(tokens)?
@@ -796,7 +936,7 @@ priv fn kino_refresh_tokens(
     } catch {
         _ => fail .RefreshFailed
     }
-    let .Some(tokens) = parse_kino_token_response(text, cfg.base_url, now_ms) else {
+    let .Some(tokens) = parse_kino_token_response(text, cfg.base_url, refresh_token, now_ms) else {
         fail .RefreshFailed
     }
     save_kino_tokens(tokens)?
@@ -985,8 +1125,9 @@ priv fn parse_semver_triple(raw: str) -> (u64, u64, u64) {
     let maj = if parts.len() > 0 { (try std.num.parse_u64(parts[0])).ok() ?? 0 } else { 0 }
     let min = if parts.len() > 1 { (try std.num.parse_u64(parts[1])).ok() ?? 0 } else { 0 }
     let pat = if parts.len() > 2 {
-        let p_str = parts[2].split("-")[0]
-        (try std.num.parse_u64(p_str)).ok() ?? 0
+        let no_pre = parts[2].split("-")[0]
+        let no_meta = no_pre.split("+")[0]
+        (try std.num.parse_u64(no_meta)).ok() ?? 0
     } else {
         0
     }

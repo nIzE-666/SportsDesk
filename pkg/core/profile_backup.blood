@@ -1003,7 +1003,13 @@ pub fn restore_backup(
         }
     }
 
+    let existing = load_profile(data_dir)
     let restored = apply_profile_envelope(parsed.profile, PersistedBundle {})
+    restored.backup_folder = existing.backup_folder.clone()
+    restored.backup_enabled = existing.backup_enabled
+    restored.backup_last_at = existing.backup_last_at
+    restored.backup_last_file = existing.backup_last_file.clone()
+    restored.update_endpoint = existing.update_endpoint.clone()
     save_profile(data_dir, restored)?
     restored
 }

@@ -473,8 +473,8 @@ priv fn valid_iso_time(s: str) -> bool {
     s.len() <= 40 && sportsdesk.domain.parse_utc_ms(s).is_some()
 }
 
-/// Validates an `OfflineSeason` package against all SportsDesk 2.3.0 limits.
-pub fn validate_offline_season(pkg: OfflineSeason) -> str fails { HistoryDbError } {
+/// Validates structural fields of an `OfflineSeason` without re-encoding JSON.
+priv fn validate_offline_season_fields(pkg: OfflineSeason) fails { HistoryDbError } {
     if pkg.version != 1 {
         fail .InvalidData("Неподдерживаемая версия офлайн-пакета.")
     }
@@ -521,7 +521,11 @@ pub fn validate_offline_season(pkg: OfflineSeason) -> str fails { HistoryDbError
             fail .InvalidData("Некорректное время матча в офлайн-пакете.")
         }
     }
+}
 
+/// Validates an `OfflineSeason` package against all SportsDesk 2.3.0 limits.
+pub fn validate_offline_season(pkg: OfflineSeason) -> str fails { HistoryDbError } {
+    validate_offline_season_fields(pkg)?
     let encoded = std.json.encode(pkg)
     if encoded.len() > MAX_OFFLINE_BYTES {
         fail .LimitExceeded("Офлайн-пакет превышает лимит 2 МБ.")
@@ -654,46 +658,64 @@ pub fn offline_season_from_matches(
     }
 }
 
-priv fn read_offline_packages_from_db(mut db: bsqlite.Database) -> Vec<(OfflineSeason, u64)> needs { std.sys.Fs } fails { HistoryDbError } {
+priv fn read_offline_packages_from_db(
+    mut db: bsqlite.Database,
+    strict: bool,
+) -> Vec<(OfflineSeason, str)> needs { std.sys.Fs } fails { HistoryDbError } {
     let rows = try {
         db.query("SELECT league_id, season, payload FROM offline_seasons LIMIT 61")?
     } catch {
         e => fail .Sqlite(e)
     }
-    let out: Vec<(OfflineSeason, u64)> = []
+    let out: Vec<(OfflineSeason, str)> = []
     for r in 0u64..rows.len() {
         let league_id = cell_str(rows, r, 0)
         let season = cell_str(rows, r, 1)
         let raw = cell_str(rows, r, 2)
         if raw.len() > MAX_OFFLINE_BYTES {
-            fail .LimitExceeded("Слишком большой офлайн-пакет.")
+            if strict {
+                fail .LimitExceeded("Слишком большой офлайн-пакет.")
+            }
+            continue
         }
-        let pkg = try {
-            std.json.decode<OfflineSeason>(raw)?
-        } catch {
-            _ => fail .InvalidData("Неподдерживаемый формат офлайн-пакета.")
+        let .Some(pkg) = (try std.json.decode<OfflineSeason>(raw)).ok() else {
+            if strict {
+                fail .InvalidData("Неподдерживаемый формат офлайн-пакета.")
+            }
+            continue
         }
-        let encoded = validate_offline_season(pkg)?
+        if strict {
+            validate_offline_season_fields(pkg)?
+        } else if (try validate_offline_season_fields(pkg)).is_err() {
+            continue
+        }
         if pkg.league_id != league_id || pkg.season != season {
-            fail .InvalidData("Повреждён индекс офлайн-пакета.")
+            if strict {
+                fail .InvalidData("Повреждён индекс офлайн-пакета.")
+            }
+            continue
         }
-        out.push((move pkg, encoded.len()))
+        if !strict && out.len() >= MAX_OFFLINE_PACKAGES {
+            break
+        }
+        out.push((move pkg, raw))
     }
-    if out.len() > MAX_OFFLINE_PACKAGES {
+    if strict && out.len() > MAX_OFFLINE_PACKAGES {
         fail .LimitExceeded("Превышен лимит 60 офлайн-пакетов.")
     }
     out
 }
 
 /// Lists summaries for all stored durable offline seasons, sorted newest season first.
+/// Skips individual corrupt rows rather than failing the whole list.
 pub fn HistoryDb.offline_list(
     mut h: HistoryDb,
 ) -> Vec<OfflineSeasonSummary> needs { std.sys.Fs, std.sys.Clock } fails { HistoryDbError } {
     h.db.set_clock_wall_ns(std.sys.Clock.wall().ns)
-    let pkgs = read_offline_packages_from_db(mut h.db)?
+    let pkgs = read_offline_packages_from_db(mut h.db, false)?
     let out: Vec<OfflineSeasonSummary> = []
     for pair in pkgs {
-        out.push(summarize_offline_season(pair.0, pair.1))
+        out.push(summarize_offline_season(pair.0, pair.1.len()))
     }
     out.sort_by { a, b =>
         let sc = sportsdesk.domain.cmp_str(b.season, a.season)
@@ -737,7 +759,7 @@ pub fn HistoryDb.offline_get(
     } catch {
         _ => fail .InvalidData("Неподдерживаемый офлайн-пакет.")
     }
-    let _ = validate_offline_season(pkg)?
+    validate_offline_season_fields(pkg)?
     if pkg.league_id != league_id || pkg.season != season {
         fail .InvalidData("Повреждён индекс офлайн-пакета.")
     }
@@ -979,11 +1001,9 @@ priv fn read_and_vet_snapshot(
     // 5. Materialize and validate offline_seasons packages (<= 60).
     let vetted_offline: Vec<(str, str, str)> = []
     if has_offline {
-        let pkgs = read_offline_packages_from_db(mut src)?
+        let pkgs = read_offline_packages_from_db(mut src, true)?
         for pair in pkgs {
-            let pkg = pair.0
-            let encoded = std.json.encode(pkg)
-            vetted_offline.push((pkg.league_id.clone(), pkg.season.clone(), encoded))
+            vetted_offline.push((pair.0.league_id.clone(), pair.0.season.clone(), pair.1.clone()))
         }
     }
 

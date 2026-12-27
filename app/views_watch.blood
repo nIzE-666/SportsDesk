@@ -1,0 +1,560 @@
+/// Live TV & KinoPub Direct3D 12 native video player view («Смотреть») for SportsDesk 3.0.
+/// Renders decoded RGBA frames via `ui.ImageId.external(ui.ExternalSlot { raw: 1u32 })`
+/// alongside KinoPub Device Code authentication, buffer presets, Theater/PiP modes, and channels.
+namespace sportsdesk.app
+
+// ---------------------------------------------------------------------------
+// Watch View Helpers
+// ---------------------------------------------------------------------------
+
+priv fn watch_find_active_channel(
+    channels: [sportsdesk.domain.KinoChannel],
+    active_id: Option<u64>,
+) -> Option<u64> {
+    if channels.is_empty() { return .None }
+    if active_id is .Some(cid) {
+        for i in 0u64..channels.len() {
+            if channels[i].id == cid { return .Some(i) }
+        }
+    }
+    .Some(0u64)
+}
+
+priv fn watch_settings_search_item() -> sportsdesk.domain.SearchItem {
+    sportsdesk.domain.SearchItem {
+        key: "settings:watch"
+        kind: "settings"
+        title: "Просмотр"
+        subtitle: "Настройки"
+        aliases: "watch kino"
+        target_id: "watch"
+        secondary_id: ""
+    }
+}
+
+priv fn watch_player_dimensions(s: AppState, v: ui.View<Msg>) -> (f32, f32) {
+    let avail = std.f32.max(380.0, v.vp().w - 300.0)
+    let w: f32 = if s.video_theater {
+        std.f32.clamp(avail, 320.0, 960.0)
+    } else if s.video_pip {
+        std.f32.clamp(avail, 320.0, 480.0)
+    } else {
+        std.f32.clamp(avail, 320.0, 768.0)
+    }
+    let h = std.f64.round(w.to_f64() * 9.0 / 16.0).to_f32()
+    (w, h)
+}
+
+priv fn watch_state_badge(state: VideoPlaybackState) -> (str, BadgeTone) {
+    match state {
+        .Playing => ("В ЭФИРЕ", .Live)
+        .Loading => ("БУФЕРИЗАЦИЯ...", .Warn)
+        .Paused => ("ПАУЗА", .Neutral)
+        .Error => ("ОШИБКА", .Loss)
+        .Idle => ("ОСТАНОВЛЕН", .Neutral)
+    }
+}
+
+priv fn draw_channel_card(
+    ch: sportsdesk.domain.KinoChannel,
+    idx: u64,
+    is_active: bool,
+    is_fav: bool,
+    p: Palette,
+    mut v: ui.View<Msg>,
+) {
+    let click_st = st_card_clickable(mut v, p)
+    let active_st = v.style(ui.Style {
+        bg: .Some(ui.Color.over_srgb(p.surface1, p.accent, 0.14))
+        border: .Some(p.accent)
+        border_w: 1.5
+        radius: 14.0
+        squircle: true
+        pad: ui.Insets.all(14.0)
+    })
+    let sub_st = st_subhead(mut v, p)
+    let muted_st = st_muted(mut v, p)
+    let ghost_st = st_btn_ghost(mut v, p)
+    let prim_st = st_btn_primary(mut v, p)
+    let star_on_st = v.style(ui.Style {
+        bg: .Some(ui.Color.over_srgb(p.surface2, p.warning, 0.22))
+        border: .Some(ui.Color.with_alpha(p.warning, 0.55))
+        border_w: 1.0
+        color: .Some(p.warning)
+        font: ui.Font.sized(13.0, ui.FACE_BOLD)
+        radius: 8.0
+        pad: ui.Insets.xy(8.0, 4.0)
+    })
+
+    v.col_ix(idx, ui.Box { style: if is_active { active_st } else { click_st }, gap: 8.0 }) { mut v =>
+        v.on_click(Msg.SelectChannel(ch.id))
+        v.row("top", ui.Box { justify: .SpaceBetween, align: .Center, gap: 6.0 }) { mut v =>
+            v.row("badges", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 6.0, align: .Center }) { mut v =>
+                if is_active {
+                    pill_badge(mut v, "act", "ВЫБРАН", p, .Live)
+                }
+                if ch.is_sport {
+                    pill_badge(mut v, "sp", "Спорт", p, .Accent)
+                } else {
+                    pill_badge(mut v, "tv", "ТВ", p, .Neutral)
+                }
+            }
+            v.button_box(
+                "fav",
+                if is_fav { "★" } else { "☆" },
+                ui.Sizing.fixed(34.0),
+                ui.Sizing.hug(),
+                if is_fav { star_on_st } else { ghost_st },
+                Msg.ToggleChannelFavorite(ch.id),
+            )
+        }
+
+        v.text("title", ch.title, sub_st)
+        if !ch.slug.is_empty() {
+            v.text("slug", ch.slug, muted_st)
+        }
+
+        v.row("foot", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
+            let stream_hint = if !ch.stream_url.is_empty() { "HLS готов" } else { "Демо-канал" }
+            v.text_box("sh", stream_hint, ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
+            v.button_box(
+                "play_btn",
+                if is_active { "В плеере" } else { "Смотреть" },
+                ui.Sizing.hug(),
+                ui.Sizing.hug(),
+                if is_active { prim_st } else { ghost_st },
+                Msg.SelectChannel(ch.id),
+            )
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// KinoPub Device Code Auth Banner
+// ---------------------------------------------------------------------------
+
+priv fn draw_kino_auth_card(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let raised_st = st_card_raised(mut v, p)
+    let head_st = st_heading(mut v, p)
+    let body_st = st_body(mut v, p)
+    let muted_st = st_muted(mut v, p)
+    let prim_st = st_btn_primary(mut v, p)
+    let ghost_st = st_btn_ghost(mut v, p)
+    let code_wrap_st = v.style(ui.Style {
+        bg: .Some(p.surface2)
+        border: .Some(p.accent)
+        border_w: 1.5
+        radius: 12.0
+        squircle: true
+        pad: ui.Insets.xy(24.0, 12.0)
+    })
+    let code_txt_st = v.style(ui.Style {
+        color: .Some(p.text)
+        font: ui.Font.aligned(28.0, ui.FACE_TABULAR_MONO, ui.TextAlign.Center)
+    })
+
+    v.col("kino_auth_card", ui.Box { style: raised_st, gap: 12.0 }) { mut v =>
+        v.row("auth_hdr", ui.Box { justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
+            v.row("l", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 10.0, align: .Center }) { mut v =>
+                v.text_box("t", "Подключение KinoPub", ui.Sizing.hug(), ui.Sizing.hug(), head_st)
+                if s.secret_kino_client {
+                    pill_badge(mut v, "cl_ok", "Клиент настроен", p, .Win)
+                } else {
+                    pill_badge(mut v, "cl_no", "Клиент не настроен", p, .Warn)
+                }
+            }
+            v.button_box(
+                "go_settings_watch",
+                "Настройки → Просмотр",
+                ui.Sizing.hug(),
+                ui.Sizing.hug(),
+                ghost_st,
+                Msg.ActivateSearchItem(watch_settings_search_item()),
+            )
+        }
+
+        if !s.kino_user_code.is_empty() {
+            let verify_url = if !s.kino_verify_uri.is_empty() {
+                s.kino_verify_uri.clone()
+            } else {
+                "https://kino.pub/device"
+            }
+            v.text("step", "Откройте $verify_url в браузере и введите код устройства:", body_st)
+            v.row("code_row", ui.Box { justify: .Center, align: .Center }) { mut v =>
+                v.row("user_code_box", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), align: .Center, justify: .Center, style: code_wrap_st }) { mut v =>
+                    v.text_box("user_code", s.kino_user_code, ui.Sizing.hug(), ui.Sizing.hug(), code_txt_st)
+                }
+            }
+            v.row("code_btns", ui.Box { gap: 10.0, align: .Center, justify: .Center }) { mut v =>
+                v.button_box(
+                    "open_dev",
+                    "Открыть kino.pub/device",
+                    ui.Sizing.hug(),
+                    ui.Sizing.hug(),
+                    ghost_st,
+                    Msg.OpenExternalUrl(verify_url),
+                )
+                v.button_box("poll_auth", "Проверить вход", ui.Sizing.hug(), ui.Sizing.hug(), prim_st, Msg.KinoPollAuth)
+                v.button_box("cancel_auth", "Отмена", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.KinoLogout)
+            }
+        } else {
+            let desc = if s.secret_kino_client {
+                "Учётные данные клиента готовы. Запустите авторизацию Device Code, чтобы загрузить живые спортивные каналы."
+            } else {
+                "Для онлайн-каналов укажите Client ID и Client Secret в разделе «Настройки → Просмотр» (ключи шифруются Windows DPAPI), либо используйте демо-список каналов ниже."
+            }
+            v.text("desc", desc, muted_st)
+            v.row("start_row", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                v.button_box(
+                    "start_auth",
+                    "Войти через KinoPub (Device Code)",
+                    ui.Sizing.hug(),
+                    ui.Sizing.hug(),
+                    prim_st,
+                    Msg.KinoStartAuth,
+                )
+                if s.kino_auth_pending {
+                    pill_badge(mut v, "pend", "Ожидание кода...", p, .Warn)
+                    v.button_box("poll_now", "Проверить вход", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.KinoPollAuth)
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Native Direct3D 12 Video Player Card
+// ---------------------------------------------------------------------------
+
+priv fn draw_video_player_card(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let card_st = st_hero_card(mut v, p)
+    let sub_st = st_subhead(mut v, p)
+    let muted_st = st_muted(mut v, p)
+    let mono_st = st_mono_stat(mut v, p)
+    let prim_st = st_btn_primary(mut v, p)
+    let ghost_st = st_btn_ghost(mut v, p)
+    let pill_idle = st_pill(mut v, p)
+    let pill_act = st_pill_active(mut v, p)
+
+    let (video_w, video_h) = watch_player_dimensions(s, v)
+    let ch_opt = watch_find_active_channel(s.kino_channels, s.active_channel_id)
+    let ch_title = if ch_opt is .Some(ci) { s.kino_channels[ci].title.clone() } else { "Канал не выбран" }
+    let ch_url = if ch_opt is .Some(ci) { s.kino_channels[ci].stream_url.clone() } else { "" }
+
+    let optical_frame_st = v.style(ui.Style {
+        bg: .Some(color_hex(0x06070au32, 1.0))
+        border: .Some(p.border_strong)
+        border_w: 1.2
+        radius: 14.0
+        squircle: true
+        clip_children: true
+    })
+    let placeholder_title_st = v.style(ui.Style {
+        color: .Some(color_hex(0xf4f6fbu32, 1.0))
+        font: ui.Font.sized(18.0, ui.FACE_BOLD)
+    })
+    let placeholder_sub_st = v.style(ui.Style {
+        color: .Some(color_hex(0x9ca3b2u32, 1.0))
+        font: ui.Font.sized(13.0, ui.FACE_REGULAR)
+    })
+    let err_wrap_st = v.style(ui.Style {
+        bg: .Some(ui.Color.over_srgb(p.surface2, p.loss, 0.16))
+        border: .Some(ui.Color.with_alpha(p.loss, 0.45))
+        border_w: 1.0
+        radius: 10.0
+        pad: ui.Insets.xy(12.0, 8.0)
+    })
+    let err_txt_st = v.style(ui.Style {
+        color: .Some(p.loss)
+        font: ui.Font.sized(12.5, ui.FACE_MEDIUM)
+    })
+
+    let (state_lbl, state_tone) = watch_state_badge(s.video_state)
+    let vol_pct = std.f64.round(ui.clamp01(s.video_volume).to_f64() * 100.0).to_u64()
+    let browser_url = if !ch_url.is_empty() { ch_url.clone() } else { "https://kino.pub/tv" }
+
+    v.col("player_card", ui.Box { style: card_st, gap: 12.0 }) { mut v =>
+        // Optical 16:9 viewport
+        v.row("viewport_center", ui.Box { justify: .Center, align: .Center }) { mut v =>
+            v.stack("optical_frame", ui.Box { w: ui.Sizing.fixed(video_w), h: ui.Sizing.fixed(video_h), style: optical_frame_st, align: .Center, justify: .Center }) { mut v =>
+                if s.video_playing && s.video_has_ffmpeg {
+                    v.image(
+                        "tv_video",
+                        ui.Size { w: video_w, h: video_h },
+                        ui.ImageId.external(ui.ExternalSlot { raw: 1u32 }),
+                    )
+                } else {
+                    v.col("broadcast_standby", ui.Box { w: ui.Sizing.fixed(video_w), h: ui.Sizing.fixed(video_h), gap: 10.0, align: .Center, justify: .Center }) { mut v =>
+                        pill_badge(mut v, "st_badge", state_lbl, p, state_tone)
+                        v.text("standby_title", ch_title, placeholder_title_st)
+                        let sub_msg = if !s.video_has_ffmpeg && s.video_playing {
+                            "Не найден ffmpeg.exe — для встроенного D3D12-плеера поместите ffmpeg.exe рядом с приложением или откройте поток в браузере."
+                        } else if !s.video_has_ffmpeg {
+                            "Нативный D3D12-плеер готов (ожидание ffmpeg.exe или выбор канала в списке ниже)"
+                        } else if s.video_state is .Paused {
+                            "Воспроизведение на паузе · Нажмите «Смотреть» для продолжения"
+                        } else {
+                            "Выберите телеканал ниже или нажмите «Смотреть» для запуска эфира"
+                        }
+                        v.text("standby_sub", sub_msg, placeholder_sub_st)
+                        v.row("standby_btns", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 10.0, align: .Center }) { mut v =>
+                            v.button_box(
+                                "play_center",
+                                if s.video_playing { "Пауза" } else { "Запустить эфир" },
+                                ui.Sizing.hug(),
+                                ui.Sizing.hug(),
+                                prim_st,
+                                Msg.VideoTogglePlay,
+                            )
+                            v.button_box(
+                                "open_ext_center",
+                                "Открыть в браузере",
+                                ui.Sizing.hug(),
+                                ui.Sizing.hug(),
+                                ghost_st,
+                                Msg.OpenExternalUrl(browser_url.clone()),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Primary controls bar
+        v.row("controls_row1", ui.Box { justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
+            v.row("ch_info", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 8.0, align: .Center }) { mut v =>
+                v.text_box("ch_name", ch_title, ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
+                pill_badge(mut v, "pl_st", state_lbl, p, state_tone)
+                if s.video_has_ffmpeg {
+                    pill_badge(mut v, "ff_ok", "D3D12 + FFmpeg", p, .Win)
+                } else {
+                    pill_badge(mut v, "ff_no", "Без FFmpeg", p, .Neutral)
+                }
+            }
+
+            v.row("transport", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 6.0, align: .Center }) { mut v =>
+                v.button_box(
+                    "btn_play",
+                    if s.video_playing { "Пауза" } else { "Смотреть" },
+                    ui.Sizing.hug(),
+                    ui.Sizing.hug(),
+                    prim_st,
+                    Msg.VideoTogglePlay,
+                )
+                v.button_box("btn_stop", "Стоп", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.VideoStop)
+                v.button_box(
+                    "btn_theater",
+                    "Театр (T)",
+                    ui.Sizing.hug(),
+                    ui.Sizing.hug(),
+                    if s.video_theater { pill_act } else { pill_idle },
+                    Msg.VideoToggleTheater,
+                )
+                v.button_box(
+                    "btn_pip",
+                    "Мини-PiP",
+                    ui.Sizing.hug(),
+                    ui.Sizing.hug(),
+                    if s.video_pip { pill_act } else { pill_idle },
+                    Msg.VideoTogglePip,
+                )
+                v.button_box(
+                    "btn_ext",
+                    "Открыть в браузере",
+                    ui.Sizing.hug(),
+                    ui.Sizing.hug(),
+                    ghost_st,
+                    Msg.OpenExternalUrl(browser_url),
+                )
+            }
+        }
+
+        // Secondary controls bar: Buffer presets + Volume
+        v.row("controls_row2", ui.Box { justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
+            v.row("presets", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 6.0, align: .Center }) { mut v =>
+                v.text_box("plbl", "Буфер:", ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
+                v.button_box(
+                    "pr_fast",
+                    "Быстрый",
+                    ui.Sizing.hug(),
+                    ui.Sizing.hug(),
+                    if s.video_preset == "fast" { pill_act } else { pill_idle },
+                    Msg.VideoSetPreset("fast"),
+                )
+                v.button_box(
+                    "pr_smooth",
+                    "Плавный",
+                    ui.Sizing.hug(),
+                    ui.Sizing.hug(),
+                    if s.video_preset == "smooth" { pill_act } else { pill_idle },
+                    Msg.VideoSetPreset("smooth"),
+                )
+                v.button_box(
+                    "pr_max",
+                    "Макс",
+                    ui.Sizing.hug(),
+                    ui.Sizing.hug(),
+                    if s.video_preset == "max" { pill_act } else { pill_idle },
+                    Msg.VideoSetPreset("max"),
+                )
+            }
+
+            v.row("audio", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 6.0, align: .Center }) { mut v =>
+                v.button_box(
+                    "btn_mute",
+                    if s.video_muted { "Без звука" } else { "Звук" },
+                    ui.Sizing.hug(),
+                    ui.Sizing.hug(),
+                    if s.video_muted { pill_act } else { ghost_st },
+                    Msg.VideoToggleMute,
+                )
+                v.button_box(
+                    "vol_dn",
+                    "−",
+                    ui.Sizing.fixed(30.0),
+                    ui.Sizing.hug(),
+                    ghost_st,
+                    Msg.VideoSetVolume(std.f32.clamp(s.video_volume - 0.10, 0.0, 1.0)),
+                )
+                v.text_box("vol_val", "$vol_pct%", ui.Sizing.fixed(44.0), ui.Sizing.hug(), mono_st)
+                v.button_box(
+                    "vol_up",
+                    "+",
+                    ui.Sizing.fixed(30.0),
+                    ui.Sizing.hug(),
+                    ghost_st,
+                    Msg.VideoSetVolume(std.f32.clamp(s.video_volume + 0.10, 0.0, 1.0)),
+                )
+            }
+        }
+
+        if !s.video_error.is_empty() {
+            v.row("vid_err_box", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.hug(), align: .Center, style: err_wrap_st }) { mut v =>
+                v.text_box("vid_err", "Ошибка воспроизведения: ${s.video_error}", ui.Sizing.fill(), ui.Sizing.hug(), err_txt_st)
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Public Entry Point
+// ---------------------------------------------------------------------------
+
+/// Renders the complete Watch / KinoPub Live TV view with native D3D12 video frame display.
+pub fn draw_watch_view(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let title_st = st_title(mut v, p)
+    let head_st = st_heading(mut v, p)
+    let muted_st = st_muted(mut v, p)
+    let ghost_st = st_btn_ghost(mut v, p)
+    let card_st = st_card(mut v, p)
+    let pill_idle = st_pill(mut v, p)
+    let pill_act = st_pill_active(mut v, p)
+
+    let sport_cnt: u64 = 0u64
+    let fav_cnt: u64 = 0u64
+    for ch in s.kino_channels {
+        if ch.is_sport { sport_cnt += 1u64 }
+        if s.favorite_channel_ids.contains(ch.id) { fav_cnt += 1u64 }
+    }
+
+    v.col("watch_view", ui.Box { gap: 16.0 }) { mut v =>
+        // Page Header
+        v.row("watch_hdr", ui.Box { justify: .SpaceBetween, align: .Center, gap: 12.0 }) { mut v =>
+            v.col("wt", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 3.0 }) { mut v =>
+                v.text_box("t", "Смотреть", ui.Sizing.hug(), ui.Sizing.hug(), title_st)
+                v.text_box("sub", "Прямые спортивные каналы KinoPub · Нативный D3D12-плеер", ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
+            }
+            v.row("wa", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 8.0, align: .Center }) { mut v =>
+                if s.secret_kino {
+                    pill_badge(mut v, "kp_ok", "KinoPub подключён", p, .Win)
+                    v.button_box("kp_ref", "Обновить каналы", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.KinoLoadChannels)
+                    v.button_box("kp_out", "Выйти", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.KinoLogout)
+                } else {
+                    v.button_box(
+                        "kp_cfg",
+                        "Настройки KinoPub",
+                        ui.Sizing.hug(),
+                        ui.Sizing.hug(),
+                        ghost_st,
+                        Msg.ActivateSearchItem(watch_settings_search_item()),
+                    )
+                }
+            }
+        }
+
+        // Auth Banner when not authenticated
+        if !s.secret_kino {
+            draw_kino_auth_card(s, p, mut v)
+        }
+
+        // Native D3D12 Video Player
+        draw_video_player_card(s, p, mut v)
+
+        // Channel Browser (compacted in Theater Mode)
+        if s.video_theater {
+            v.row("theater_strip", ui.Box { style: card_st, justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
+                v.row("th_chs", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 6.0, align: .Center }) { mut v =>
+                    v.text_box("lbl", "Быстрое переключение:", ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
+                    let lim = if s.kino_channels.len() > 5u64 { 5u64 } else { s.kino_channels.len() }
+                    for i in 0u64..lim {
+                        let is_act = if s.active_channel_id is .Some(aid) { aid == s.kino_channels[i].id } else { false }
+                        v.button_box(
+                            "thc$i",
+                            s.kino_channels[i].title,
+                            ui.Sizing.hug(),
+                            ui.Sizing.hug(),
+                            if is_act { pill_act } else { pill_idle },
+                            Msg.SelectChannel(s.kino_channels[i].id),
+                        )
+                    }
+                }
+                v.button_box("exit_th", "Выйти из театра (T)", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.VideoToggleTheater)
+            }
+        } else {
+            // Browser toolbar
+            v.row("ch_toolbar", ui.Box { justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
+                v.row("filters", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 8.0, align: .Center }) { mut v =>
+                    v.text_box("h", "Каналы", ui.Sizing.hug(), ui.Sizing.hug(), head_st)
+                    pill_badge(mut v, "c_all", "Все · ${s.kino_channels.len()}", p, .Accent)
+                    pill_badge(mut v, "c_sp", "Спорт · $sport_cnt", p, .Neutral)
+                    pill_badge(mut v, "c_fav", "Избранные · $fav_cnt", p, .Warn)
+                }
+                v.row("acts", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 8.0, align: .Center }) { mut v =>
+                    v.button_box("search_ch", "Поиск канала (Ctrl+K)", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.ToggleSearch)
+                    v.button_box("ref_ch", "Обновить", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.KinoLoadChannels)
+                }
+            }
+
+            if s.kino_channels.is_empty() {
+                empty_card(mut v, "ch_empty", "Список каналов пуст", "Войдите в KinoPub выше или нажмите «Обновить», чтобы загрузить телеканалы.", p)
+            } else {
+                // Favorite channels section (if any)
+                if fav_cnt > 0u64 {
+                    v.col("fav_ch_sec", ui.Box { gap: 8.0 }) { mut v =>
+                        v.text("ft", "Избранные каналы", muted_st)
+                        v.grid("fav_ch_grid", ui.Box { gap: 12.0 }, [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }]) { mut v =>
+                            for i in 0u64..s.kino_channels.len() {
+                                if !s.favorite_channel_ids.contains(s.kino_channels[i].id) { continue }
+                                let is_act = if s.active_channel_id is .Some(aid) { aid == s.kino_channels[i].id } else { false }
+                                draw_channel_card(s.kino_channels[i], i, is_act, true, p, mut v)
+                            }
+                        }
+                    }
+                }
+
+                // All channels grid
+                v.col("all_ch_sec", ui.Box { gap: 8.0 }) { mut v =>
+                    v.text("at", "Все каналы", muted_st)
+                    v.grid("all_ch_grid", ui.Box { gap: 12.0 }, [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }]) { mut v =>
+                        for i in 0u64..s.kino_channels.len() {
+                            let cid = s.kino_channels[i].id
+                            let is_act = if s.active_channel_id is .Some(aid) { aid == cid } else { false }
+                            let is_fav = s.favorite_channel_ids.contains(cid)
+                            draw_channel_card(s.kino_channels[i], i, is_act, is_fav, p, mut v)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

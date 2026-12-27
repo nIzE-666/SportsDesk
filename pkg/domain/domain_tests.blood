@@ -336,6 +336,7 @@ test "football JSON parsers and live score merge" {
     assert live.len() == 1
     assert live[0].phase == .Live
     assert live[0].minute == "67'"
+    assert live[0].date == "2026-04-14"
     assert live[0].score_home == .Some(2)
     assert live[0].score_away == .Some(1)
     assert live[0].competition_id == "l_4WFCIZ"
@@ -352,9 +353,36 @@ test "football JSON parsers and live score merge" {
     let espn = parse_espn_scoreboard(espn_json)
     assert espn.len() == 1
     assert espn[0].competition_id == "l_0ErfuF"
+    assert espn[0].date == "2026-04-14"
     assert espn[0].phase == .Live
     assert espn[0].minute == "HT"
     assert espn[0].score_home == .Some(1)
+
+    // LiveScore single-event scoreboard detail parser
+    let ls_sb_json = r#"{"Eid":"1873661","Esd":20261124121500,"Eps":"71'","Tr1":"3","Tr2":"1","T1":[{"Nm":"Arsenal"}],"T2":[{"Nm":"Chelsea"}],"Stg":{"CompD":"England","CompN":"Premier League"},"Vnm":"Emirates Stadium"}"#
+    let .Some(ls_det) = parse_livescore_scoreboard(ls_sb_json, "livescore:1873661") else { assert false }
+    assert ls_det.fixture.id == "livescore:1873661"
+    assert ls_det.fixture.date == "2026-11-24"
+    assert ls_det.fixture.phase == .Live
+    assert ls_det.fixture.minute == "71'"
+    assert ls_det.fixture.score_home == .Some(3)
+    assert ls_det.fixture.score_away == .Some(1)
+    assert ls_det.fixture.home.name == "Arsenal"
+    assert ls_det.fixture.stadium == "Emirates Stadium"
+
+    // ESPN summary detail parser
+    let espn_sum_json = r#"{"header":{"id":"704628","league":{"slug":"eng.1","name":"Premier League"},"competitions":[{"date":"2026-11-24T12:15:00Z","status":{"displayClock":"62'","type":{"state":"in","name":"STATUS_SECOND_HALF","shortDetail":"62'"}},"competitors":[{"homeAway":"home","score":"2","team":{"id":"359","displayName":"Arsenal"}},{"homeAway":"away","score":"1","team":{"id":"363","displayName":"Chelsea"}}]}]},"keyEvents":[{"clock":{"displayValue":"45'+2'"},"type":{"type":"goal","text":"Goal"},"scoringPlay":true,"team":{"displayName":"Arsenal"},"participants":[{"athlete":{"id":"7","displayName":"Bukayo Saka"}}]}],"boxscore":{"teams":[{"team":{"id":"359","displayName":"Arsenal"},"statistics":[{"name":"possessionPct","displayValue":"58.5"},{"name":"totalShots","displayValue":"15"}]},{"team":{"id":"363","displayName":"Chelsea"},"statistics":[{"name":"possessionPct","displayValue":"41.5"},{"name":"totalShots","displayValue":"8"}]}]},"rosters":[{"homeAway":"home","formation":"4-3-3","team":{"displayName":"Arsenal"},"roster":[{"starter":true,"jersey":"7","athlete":{"id":"7","displayName":"Bukayo Saka"}}]},{"homeAway":"away","formation":"4-2-3-1","team":{"displayName":"Chelsea"},"roster":[{"starter":true,"jersey":"20","athlete":{"id":"20","displayName":"Cole Palmer"}}]}]}"#
+    let .Some(espn_det) = parse_espn_summary(espn_sum_json, "espn:704628") else { assert false }
+    assert espn_det.fixture.id == "espn:704628"
+    assert espn_det.fixture.date == "2026-11-24"
+    assert espn_det.fixture.phase == .Live
+    assert espn_det.fixture.score_home == .Some(2)
+    assert espn_det.fixture.score_away == .Some(1)
+    assert espn_det.events.len() == 1
+    assert espn_det.events[0].minute == 45 && espn_det.events[0].minute_added == 2
+    assert espn_det.stats.len() == 2
+    assert espn_det.stats[0].home == "58.5%"
+    assert espn_det.lineups.is_some()
 
     let ss_json = r#"{"tables":[{"group":"A","rows":[{"pos":2,"team":"Liverpool","p":30,"w":20,"d":6,"l":4,"gf":65,"ga":28,"gd":37,"pts":66},{"pos":1,"team":"Arsenal","p":30,"w":22,"d":5,"l":3,"gf":70,"ga":22,"gd":48,"pts":71,"promo_name":"Champions League"}]}]}"#
     let ss_rows = parse_sportscore_standings(ss_json)
@@ -372,7 +400,11 @@ test "football JSON parsers and live score merge" {
     // Malformed / partial JSON never traps
     assert parse_pitch_matches("not json").is_empty()
     assert parse_livescore_live("{}", 0).is_empty()
+    assert parse_livescore_scoreboard("{}", "livescore:1").is_none()
+    assert parse_livescore_scoreboard("not json", "livescore:1").is_none()
     assert parse_espn_scoreboard("[]").is_empty()
+    assert parse_espn_summary("{}", "espn:1").is_none()
+    assert parse_espn_summary("not json", "espn:1").is_none()
     assert parse_sportscore_standings("{}").is_empty()
     assert parse_pitch_match_detail("null").is_none()
 }
@@ -981,7 +1013,8 @@ test "demo fixture integrity across all 10 competitions and domains" {
     assert demo.f1_calendar.len() >= 4
     assert demo.f1_drivers.len() >= 6
     assert demo.f1_constructors.len() >= 5
-    assert !demo.f1_laps.is_empty()
+    assert demo.f1_laps.len() == 86
+    assert filter_clean_pace_laps(demo.f1_laps).len() == demo.f1_laps.len()
     assert !demo.f1_stints.is_empty()
     assert !demo.f1_pits.is_empty()
     assert demo.channels.len() >= 5

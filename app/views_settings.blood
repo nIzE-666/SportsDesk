@@ -1,0 +1,1466 @@
+/// Settings workspace (all 9 categories), Ctrl+K Global Search modal,
+/// Event Center slide-over drawer, and 8-step Onboarding Wizard for SportsDesk 3.0.
+namespace sportsdesk.app
+
+// ---------------------------------------------------------------------------
+// Local Helpers (Timezone formatting, Switch rows, Setting cards)
+// ---------------------------------------------------------------------------
+
+priv fn settings_tz_offset_hours(tz: str) -> i64 {
+    match tz.trim() {
+        "Asia/Yakutsk" => 9
+        "Europe/Moscow" => 3
+        "Asia/Almaty" => 5
+        "Europe/Berlin" => 2
+        "Europe/London" => 1
+        _ => 0
+    }
+}
+
+priv fn settings_pad2(n: i64) -> str {
+    if n < 10 { "0$n" } else { "$n" }
+}
+
+priv fn settings_format_hhmm(ms: i64, tz: str) -> str {
+    if ms <= 0 { return "—" }
+    let off = settings_tz_offset_hours(tz)
+    let (_, _, _, hh, mm, _) = sportsdesk.domain.utc_parts_from_ms(ms + off * sportsdesk.domain.MS_PER_HOUR)
+    "${settings_pad2(hh)}:${settings_pad2(mm)}"
+}
+
+priv fn settings_cat_label_ru(cat: SettingsCat) -> str {
+    match cat {
+        .General => "Общие"
+        .Favorites => "Избранное"
+        .Notifications => "Уведомления"
+        .Appearance => "Оформление"
+        .Modules => "Модули"
+        .Watch => "Смотреть"
+        .Data => "Данные"
+        .Sources => "Источники"
+        .About => "О программе"
+    }
+}
+
+priv fn settings_switch_row(
+    mut v: ui.View<Msg>,
+    key: str,
+    title: str,
+    desc: str,
+    checked: bool,
+    p: Palette,
+    move msg: Msg,
+) {
+    let row_st = st_table_row(mut v, p)
+    let title_st = st_subhead(mut v, p)
+    let desc_st = st_muted(mut v, p)
+    let track_st = v.style(ui.Style {
+        bg: .Some(if checked { p.accent } else { p.surface3 })
+        border: .Some(if checked { p.accent } else { p.border_strong })
+        border_w: 1.0
+        radius: 999.0
+        corners: ui.CornerShape.Capsule
+        pad: ui.Insets.all(3.0)
+    })
+    let knob_st = v.style(ui.Style {
+        bg: .Some(if checked { p.on_accent } else { p.text_secondary })
+        radius: 999.0
+        corners: ui.CornerShape.Circle
+    })
+
+    v.row(key, ui.Box {
+        w: ui.Sizing.fill()
+        h: ui.Sizing.hug()
+        style: row_st
+        justify: .SpaceBetween
+        align: .Center
+        gap: 12.0
+    }) { mut v =>
+        v.col("txt", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.hug(), gap: 2.0 }) { mut v =>
+            v.text("t", title, title_st)
+            if !desc.is_empty() {
+                v.text("d", desc, desc_st)
+            }
+        }
+        v.row("track", ui.Box {
+            w: ui.Sizing.fixed(44.0)
+            h: ui.Sizing.fixed(24.0)
+            style: track_st
+            align: .Center
+            justify: if checked { .End } else { .Start }
+        }) { mut v =>
+            v.rect("knob", ui.Box { w: ui.Sizing.fixed(16.0), h: ui.Sizing.fixed(16.0), style: knob_st })
+        }
+    }
+    v.on_click(move msg)
+}
+
+priv fn settings_choice_pill(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    selected: bool,
+    p: Palette,
+    move msg: Msg,
+) {
+    let st = if selected { st_pill_active(mut v, p) } else { st_pill(mut v, p) }
+    v.button_box(key, label, ui.Sizing.hug(), ui.Sizing.hug(), st, move msg)
+}
+
+priv fn settings_is_fav_club(s: AppState, team_id: str, team_name: str) -> bool {
+    for fid in s.settings.favorite_team_ids {
+        if fid == team_id { return true }
+    }
+    for fnm in s.settings.favorite_team_names {
+        if sportsdesk.domain.team_matches_favorite(fnm, team_name) { return true }
+    }
+    false
+}
+
+// ---------------------------------------------------------------------------
+// 1. General Settings
+// ---------------------------------------------------------------------------
+
+priv fn draw_settings_general(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let card_st = st_card(mut v, p)
+    let sub_st = st_subhead(mut v, p)
+    let muted_st = st_muted(mut v, p)
+    let mono_st = st_mono_stat(mut v, p)
+    let input_st = st_input_box(mut v, p)
+    let pri_st = st_btn_primary(mut v, p)
+    let ghost_st = st_btn_ghost(mut v, p)
+    let row_st = st_table_row(mut v, p)
+
+    // Start Screen & Timezone
+    v.col("gen_screen_card", ui.Box { w: ui.Sizing.fill(), style: card_st, gap: 12.0 }) { mut v =>
+        section_header(mut v, "gen_hdr", "Стартовый экран и часовой пояс", "Выберите раздел при запуске и отображение времени матчей.", p)
+
+        v.row("start_sec_row", ui.Box { w: ui.Sizing.fill(), align: .Center, justify: .SpaceBetween, gap: 12.0 }) { mut v =>
+            v.text("start_lbl", "Стартовый экран", sub_st)
+            v.row("start_pills", ui.Box { w: ui.Sizing.hug(), gap: 6.0 }) { mut v =>
+                settings_choice_pill(mut v, "st_home", "Главное", s.settings.start_section == "home", p, Msg.SetStartSection("home"))
+                settings_choice_pill(mut v, "st_today", "Сегодня", s.settings.start_section == "today", p, Msg.SetStartSection("today"))
+            }
+        }
+
+        v.col("tz_col", ui.Box { w: ui.Sizing.fill(), gap: 8.0 }) { mut v =>
+            v.row("tz_hdr", ui.Box { w: ui.Sizing.fill(), justify: .SpaceBetween, align: .Center }) { mut v =>
+                v.text("tz_lbl", "Часовой пояс (IANA)", sub_st)
+                pill_badge(mut v, "tz_cur", s.settings.timezone, p, .Accent)
+            }
+            v.row("tz_pills_1", ui.Box { w: ui.Sizing.hug(), gap: 6.0 }) { mut v =>
+                settings_choice_pill(mut v, "tz_yks", "Asia/Yakutsk", s.settings.timezone == "Asia/Yakutsk", p, Msg.SetTimezone("Asia/Yakutsk"))
+                settings_choice_pill(mut v, "tz_msk", "Europe/Moscow", s.settings.timezone == "Europe/Moscow", p, Msg.SetTimezone("Europe/Moscow"))
+                settings_choice_pill(mut v, "tz_lon", "Europe/London", s.settings.timezone == "Europe/London", p, Msg.SetTimezone("Europe/London"))
+            }
+            v.row("tz_pills_2", ui.Box { w: ui.Sizing.hug(), gap: 6.0 }) { mut v =>
+                settings_choice_pill(mut v, "tz_utc", "UTC", s.settings.timezone == "UTC", p, Msg.SetTimezone("UTC"))
+                settings_choice_pill(mut v, "tz_ala", "Asia/Almaty", s.settings.timezone == "Asia/Almaty", p, Msg.SetTimezone("Asia/Almaty"))
+                settings_choice_pill(mut v, "tz_ber", "Europe/Berlin", s.settings.timezone == "Europe/Berlin", p, Msg.SetTimezone("Europe/Berlin"))
+            }
+        }
+    }
+
+    // Tray & Global Hotkey
+    v.col("gen_tray_card", ui.Box { w: ui.Sizing.fill(), style: card_st, gap: 12.0 }) { mut v =>
+        section_header(mut v, "tray_hdr", "Системный трей и быстрые клавиши", "Фоновая работа Windows и глобальное сочетание мини-окна.", p)
+        settings_switch_row(
+            mut v,
+            "sw_tray",
+            "Сворачивать в трей при закрытии",
+            "Сохраняет фоновый опрос live-счёта и системные уведомления.",
+            s.settings.close_to_tray,
+            p,
+            Msg.ToggleCloseToTray,
+        )
+        v.col("hk_col", ui.Box { w: ui.Sizing.fill(), gap: 6.0 }) { mut v =>
+            v.row("hk_hdr", ui.Box { w: ui.Sizing.fill(), justify: .SpaceBetween, align: .Center }) { mut v =>
+                v.text("hk_lbl", "Глобальное сочетание для мини-окна", sub_st)
+                v.text_box("hk_active", "Активно: ${s.settings.global_hotkey}", ui.Sizing.hug(), ui.Sizing.hug(), mono_st)
+            }
+            v.row("hk_input_row", ui.Box { w: ui.Sizing.fill(), align: .Center, gap: 8.0 }) { mut v =>
+                v.field("hk_field", "Ctrl+Shift+L", s.input_shortcut, ui.FieldSpec {
+                    w: ui.Sizing.fixed(220.0)
+                    h: ui.Sizing.fixed(34.0)
+                    style: input_st
+                }) { move next => Msg.SetInputShortcut(move next) }
+                v.button_box("hk_apply", "Применить", ui.Sizing.hug(), ui.Sizing.hug(), pri_st, Msg.ApplyGlobalShortcut)
+            }
+        }
+    }
+
+    // Active Spoiler Protection List
+    v.col("gen_spoilers_card", ui.Box { w: ui.Sizing.fill(), style: card_st, gap: 10.0 }) { mut v =>
+        v.row("sp_hdr", ui.Box { w: ui.Sizing.fill(), justify: .SpaceBetween, align: .Center }) { mut v =>
+            section_header(mut v, "sp_t", "Защита от спойлеров", "Скрывает счёт (? : ?) и спойлерные причины интереса на 7 дней.", p)
+            pill_badge(mut v, "sp_cnt", "${s.spoilers.entries.len()}", p, if s.spoilers.entries.is_empty() { .Neutral } else { .Warn })
+        }
+
+        if s.spoilers.entries.is_empty() {
+            v.text("sp_empty", "Скрытых матчей и этапов Ф1 сейчас нет.", muted_st)
+        } else {
+            for i in 0u64..s.spoilers.entries.len() {
+                let entry = s.spoilers.entries[i].clone()
+                v.row_ix(i, ui.Box { w: ui.Sizing.fill(), style: row_st, justify: .SpaceBetween, align: .Center, gap: 8.0 }) { mut v =>
+                    v.text_box("sp_key", entry.key, ui.Sizing.fill(), ui.Sizing.hug(), mono_st)
+                    if entry.key.starts_with("football:") {
+                        let mid_v: view str = entry.key[9..]
+                        let mid = mid_v.to_owned()
+                        v.button_box("sp_rm", "Снять", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.ToggleFootballSpoiler(mid))
+                    } else if entry.key.starts_with("f1:") {
+                        let rest_v: view str = entry.key[3..]
+                        let rest = rest_v.to_owned()
+                        let parts = rest.split("|")
+                        if parts.len() >= 2u64 {
+                            let f1_season = parts[0u64].clone()
+                            let f1_round = (try std.num.parse_u64(parts[1u64])).ok() ?? 1u64
+                            v.button_box("sp_rm", "Снять", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.ToggleF1Spoiler { season: f1_season, round: f1_round })
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Onboarding Wizard Launcher
+    v.row("gen_wizard_card", ui.Box { w: ui.Sizing.fill(), style: card_st, justify: .SpaceBetween, align: .Center, gap: 12.0 }) { mut v =>
+        v.col("wiz_txt", ui.Box { w: ui.Sizing.fill(), gap: 2.0 }) { mut v =>
+            v.text("wiz_t", "Мастер первичной настройки", sub_st)
+            v.text("wiz_d", "Пошагово настройте клубы, Ф1, модули, уведомления и источники.", muted_st)
+        }
+        v.button_box("wiz_open", "Запустить мастер настройки", ui.Sizing.hug(), ui.Sizing.hug(), pri_st, Msg.OpenWizard)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 2. Favorites Settings
+// ---------------------------------------------------------------------------
+
+priv fn draw_settings_favorites(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let card_st = st_card(mut v, p)
+    let sub_st = st_subhead(mut v, p)
+    let muted_st = st_muted(mut v, p)
+    let input_st = st_input_box(mut v, p)
+    let pri_st = st_btn_primary(mut v, p)
+    let ghost_st = st_btn_ghost(mut v, p)
+    let row_st = st_table_row(mut v, p)
+
+    // Favorite Football Clubs
+    v.col("fav_clubs_card", ui.Box { w: ui.Sizing.fill(), style: card_st, gap: 10.0 }) { mut v =>
+        section_header(mut v, "fc_hdr", "Избранные футбольные клубы", "Матчи избранных клубов поднимаются в ленте, плане и мини-окне.", p)
+
+        v.row("fc_add_row", ui.Box { w: ui.Sizing.fill(), align: .Center, gap: 8.0 }) { mut v =>
+            v.field("fc_input", "Название клуба (например, Arsenal)", s.input_fav_team, ui.FieldSpec {
+                w: ui.Sizing.fill()
+                h: ui.Sizing.fixed(34.0)
+                style: input_st
+            }) { move next => Msg.SetInputFavTeam(move next) }
+            v.button_box("fc_add_btn", "Добавить", ui.Sizing.hug(), ui.Sizing.hug(), pri_st, Msg.AddFavoriteTeamFromInput)
+        }
+
+        if s.settings.favorite_team_names.is_empty() {
+            v.text("fc_none", "Избранные клубы пока не выбраны.", muted_st)
+        } else {
+            for i in 0u64..s.settings.favorite_team_names.len() {
+                let nm = s.settings.favorite_team_names[i].clone()
+                let tid = if i < s.settings.favorite_team_ids.len() {
+                    s.settings.favorite_team_ids[i].clone()
+                } else {
+                    sportsdesk.domain.normalize_club_key(nm)
+                }
+                v.row_ix(i, ui.Box { w: ui.Sizing.fill(), style: row_st, justify: .SpaceBetween, align: .Center }) { mut v =>
+                    v.text("nm", nm, sub_st)
+                    v.button_box("rm", "Убрать", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.ToggleFavoriteTeam { team_id: tid.clone(), team_name: nm.clone() })
+                }
+            }
+        }
+
+        v.text("fc_quick_lbl", "Быстрый выбор", muted_st)
+        v.row("fc_quick_1", ui.Box { w: ui.Sizing.hug(), gap: 6.0 }) { mut v =>
+            settings_choice_pill(mut v, "q_ars", "Arsenal", settings_is_fav_club(s, "t_ars", "Arsenal"), p, Msg.ToggleFavoriteTeam { team_id: "t_ars", team_name: "Arsenal" })
+            settings_choice_pill(mut v, "q_liv", "Liverpool", settings_is_fav_club(s, "t_liv", "Liverpool"), p, Msg.ToggleFavoriteTeam { team_id: "t_liv", team_name: "Liverpool" })
+            settings_choice_pill(mut v, "q_bar", "Barcelona", settings_is_fav_club(s, "t_bar", "Barcelona"), p, Msg.ToggleFavoriteTeam { team_id: "t_bar", team_name: "Barcelona" })
+            settings_choice_pill(mut v, "q_rma", "Real Madrid", settings_is_fav_club(s, "t_rma", "Real Madrid"), p, Msg.ToggleFavoriteTeam { team_id: "t_rma", team_name: "Real Madrid" })
+        }
+        v.row("fc_quick_2", ui.Box { w: ui.Sizing.hug(), gap: 6.0 }) { mut v =>
+            settings_choice_pill(mut v, "q_int", "Inter", settings_is_fav_club(s, "t_int", "Inter"), p, Msg.ToggleFavoriteTeam { team_id: "t_int", team_name: "Inter" })
+            settings_choice_pill(mut v, "q_bay", "Bayern München", settings_is_fav_club(s, "t_bay", "Bayern München"), p, Msg.ToggleFavoriteTeam { team_id: "t_bay", team_name: "Bayern München" })
+            settings_choice_pill(mut v, "q_mci", "Manchester City", settings_is_fav_club(s, "t_mci", "Manchester City"), p, Msg.ToggleFavoriteTeam { team_id: "t_mci", team_name: "Manchester City" })
+            settings_choice_pill(mut v, "q_psg", "Paris Saint-Germain", settings_is_fav_club(s, "t_psg", "Paris Saint-Germain"), p, Msg.ToggleFavoriteTeam { team_id: "t_psg", team_name: "Paris Saint-Germain" })
+        }
+    }
+
+    // Favorite F1 Drivers
+    v.col("fav_f1_card", ui.Box { w: ui.Sizing.fill(), style: card_st, gap: 10.0 }) { mut v =>
+        section_header(mut v, "fd_hdr", "Избранные пилоты Формулы 1", "Выделяются в таблице зачёта, темпе по кругам и центре событий.", p)
+
+        v.row("fd_add_row", ui.Box { w: ui.Sizing.fill(), align: .Center, gap: 8.0 }) { mut v =>
+            v.field("fd_input", "ID пилота (например, norris, leclerc)", s.input_fav_driver, ui.FieldSpec {
+                w: ui.Sizing.fill()
+                h: ui.Sizing.fixed(34.0)
+                style: input_st
+            }) { move next => Msg.SetInputFavDriver(move next) }
+            v.button_box("fd_add_btn", "Добавить", ui.Sizing.hug(), ui.Sizing.hug(), pri_st, Msg.AddFavoriteDriverFromInput)
+        }
+
+        if s.settings.favorite_f1_drivers.is_empty() {
+            v.text("fd_none", "Избранные пилоты не выбраны.", muted_st)
+        } else {
+            for i in 0u64..s.settings.favorite_f1_drivers.len() {
+                let did = s.settings.favorite_f1_drivers[i].clone()
+                let ru_name = sportsdesk.domain.f1_driver_name_ru(did)
+                v.row_ix(i, ui.Box { w: ui.Sizing.fill(), style: row_st, justify: .SpaceBetween, align: .Center }) { mut v =>
+                    v.text("dn", "$ru_name ($did)", sub_st)
+                    v.button_box("rm", "Убрать", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.ToggleFavoriteDriver(did.clone()))
+                }
+            }
+        }
+
+        v.text("fd_quick_lbl", "Пилоты сезона", muted_st)
+        v.row("fd_quick_1", ui.Box { w: ui.Sizing.hug(), gap: 6.0 }) { mut v =>
+            settings_choice_pill(mut v, "fd_nor", "Ландо Норрис", s.settings.favorite_f1_drivers.contains("norris"), p, Msg.ToggleFavoriteDriver("norris"))
+            settings_choice_pill(mut v, "fd_lec", "Шарль Леклер", s.settings.favorite_f1_drivers.contains("leclerc"), p, Msg.ToggleFavoriteDriver("leclerc"))
+            settings_choice_pill(mut v, "fd_ver", "Макс Ферстаппен", s.settings.favorite_f1_drivers.contains("max_verstappen"), p, Msg.ToggleFavoriteDriver("max_verstappen"))
+            settings_choice_pill(mut v, "fd_ham", "Льюис Хэмилтон", s.settings.favorite_f1_drivers.contains("hamilton"), p, Msg.ToggleFavoriteDriver("hamilton"))
+        }
+    }
+
+    // Quick Jumps to My & F1
+    v.row("fav_jumps", ui.Box { w: ui.Sizing.fill(), style: card_st, justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
+        v.text("fj_txt", "Перейти к полному списку избранного, игроков и конструкторов", muted_st)
+        v.row("fj_btns", ui.Box { w: ui.Sizing.hug(), gap: 8.0 }) { mut v =>
+            v.button_box("fj_my", "Открыть «Моё»", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.GoSection(.My))
+            v.button_box("fj_f1", "Зачёты Ф1", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.GoSection(.F1))
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 3. Notifications Settings
+// ---------------------------------------------------------------------------
+
+priv fn draw_settings_notifications(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let card_st = st_card(mut v, p)
+    let sub_st = st_subhead(mut v, p)
+    let muted_st = st_muted(mut v, p)
+    let input_st = st_input_box(mut v, p)
+    let pri_st = st_btn_primary(mut v, p)
+    let ghost_st = st_btn_ghost(mut v, p)
+
+    // Event types
+    v.col("not_types_card", ui.Box { w: ui.Sizing.fill(), style: card_st, gap: 8.0 }) { mut v =>
+        section_header(mut v, "nt_hdr", "Типы уведомлений", "Выберите события, которые попадают в системные оповещения и Центр событий.", p)
+        settings_switch_row(mut v, "sw_goals", "Голы", "Мгновенное оповещение при каждом забитом мяче.", s.policy.goals, p, Msg.ToggleNotifyKind("goals"))
+        settings_switch_row(mut v, "sw_start", "Начало матча", "Сигнал о стартовом свистке.", s.policy.start, p, Msg.ToggleNotifyKind("start"))
+        settings_switch_row(mut v, "sw_end", "Финальный свисток", "Итоговый счёт (учитывает защиту от спойлеров).", s.policy.end, p, Msg.ToggleNotifyKind("end"))
+        settings_switch_row(mut v, "sw_rem", "Напоминания о матчах и сессиях Ф1", "Заблаговременное предупреждение перед стартом.", s.policy.reminder, p, Msg.ToggleNotifyKind("reminder"))
+        settings_switch_row(mut v, "sw_audio", "Звуковые сигналы (Гол и F1 Team Radio)", "Проигрывать синтезированные короткие сигналы при live-событиях.", s.atmosphere.sounds_enabled, p, Msg.ToggleSounds)
+    }
+
+    // Lead time presets
+    v.col("not_lead_card", ui.Box { w: ui.Sizing.fill(), style: card_st, gap: 10.0 }) { mut v =>
+        v.row("nl_hdr", ui.Box { w: ui.Sizing.fill(), justify: .SpaceBetween, align: .Center }) { mut v =>
+            v.text("nl_lbl", "За сколько минут напоминать", sub_st)
+            pill_badge(mut v, "nl_cur", "${s.policy.reminder_minutes} мин", p, .Accent)
+        }
+        v.row("nl_pills", ui.Box { w: ui.Sizing.hug(), gap: 6.0 }) { mut v =>
+            settings_choice_pill(mut v, "rm_5", "5 мин", s.policy.reminder_minutes == 5u64, p, Msg.SetReminderMinutes(5u64))
+            settings_choice_pill(mut v, "rm_10", "10 мин", s.policy.reminder_minutes == 10u64, p, Msg.SetReminderMinutes(10u64))
+            settings_choice_pill(mut v, "rm_15", "15 мин", s.policy.reminder_minutes == 15u64, p, Msg.SetReminderMinutes(15u64))
+            settings_choice_pill(mut v, "rm_30", "30 мин", s.policy.reminder_minutes == 30u64, p, Msg.SetReminderMinutes(30u64))
+            settings_choice_pill(mut v, "rm_60", "60 мин", s.policy.reminder_minutes == 60u64, p, Msg.SetReminderMinutes(60u64))
+            settings_choice_pill(mut v, "rm_120", "120 мин", s.policy.reminder_minutes == 120u64, p, Msg.SetReminderMinutes(120u64))
+        }
+    }
+
+    // Quiet Hours
+    v.col("not_quiet_card", ui.Box { w: ui.Sizing.fill(), style: card_st, gap: 10.0 }) { mut v =>
+        section_header(mut v, "nq_hdr", "Тихие часы", "Подавляет всплывающие уведомления в заданный интервал (поддерживается переход через полночь).", p)
+        settings_switch_row(mut v, "sw_quiet", "Включить тихие часы", "Ночные матчи сохранятся в сводке «Пока вас не было».", s.policy.quiet_enabled, p, Msg.ToggleQuietHours)
+        v.row("nq_times", ui.Box { w: ui.Sizing.fill(), align: .Center, gap: 12.0 }) { mut v =>
+            v.col("nq_s_col", ui.Box { w: ui.Sizing.fixed(150.0), gap: 4.0 }) { mut v =>
+                v.text("nq_sl", "Начало (ЧЧ:ММ)", muted_st)
+                v.field("nq_start", "23:00", s.policy.quiet_start, ui.FieldSpec {
+                    w: ui.Sizing.fill()
+                    h: ui.Sizing.fixed(34.0)
+                    style: input_st
+                }) { move next => Msg.SetQuietStart(move next) }
+            }
+            v.col("nq_e_col", ui.Box { w: ui.Sizing.fixed(150.0), gap: 4.0 }) { mut v =>
+                v.text("nq_el", "Конец (ЧЧ:ММ)", muted_st)
+                v.field("nq_end", "08:00", s.policy.quiet_end, ui.FieldSpec {
+                    w: ui.Sizing.fill()
+                    h: ui.Sizing.fixed(34.0)
+                    style: input_st
+                }) { move next => Msg.SetQuietEnd(move next) }
+            }
+        }
+    }
+
+    // Tests
+    v.row("not_test_card", ui.Box { w: ui.Sizing.fill(), style: card_st, justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
+        v.col("nt_info", ui.Box { w: ui.Sizing.fill(), gap: 2.0 }) { mut v =>
+            v.text("nt_t", "Проверка сигналов", sub_st)
+            v.text("nt_d", "Проверьте звуковые сигналы и визуальный баннер празднования.", muted_st)
+        }
+        v.row("nt_btns", ui.Box { w: ui.Sizing.hug(), gap: 8.0 }) { mut v =>
+            v.button_box("btn_horn", "Горн гола", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.TestGoalHorn)
+            v.button_box("btn_radio", "F1 Radio", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.TestRadioBeep)
+            v.button_box(
+                "btn_test_notify",
+                "Тест-баннер",
+                ui.Sizing.hug(),
+                ui.Sizing.hug(),
+                pri_st,
+                Msg.TriggerGoalCelebration {
+                    title: "Тест уведомления · Гол!"
+                    subtitle: "SportsDesk 3.0 · Проверка визуального и звукового сигнала"
+                },
+            )
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 4. Appearance Settings
+// ---------------------------------------------------------------------------
+
+priv fn draw_settings_appearance(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let card_st = st_card(mut v, p)
+    let sub_st = st_subhead(mut v, p)
+    let muted_st = st_muted(mut v, p)
+    let is_dark = s.current_scheme() is .Dark
+
+    let dark_card_st = v.style(ui.Style {
+        bg: .Some(color_hex(0x18191cu32, 1.0))
+        border: .Some(if is_dark { p.accent } else { p.border_strong })
+        border_w: if is_dark { 2.0 } else { 1.0 }
+        radius: 14.0
+        squircle: true
+        pad: ui.Insets.all(14.0)
+    })
+    let light_card_st = v.style(ui.Style {
+        bg: .Some(color_hex(0xf4f6f9u32, 1.0))
+        border: .Some(if !is_dark { p.accent } else { p.border_strong })
+        border_w: if !is_dark { 2.0 } else { 1.0 }
+        radius: 14.0
+        squircle: true
+        pad: ui.Insets.all(14.0)
+    })
+    let dark_txt = v.style(ui.Style { color: .Some(color_hex(0xf4f6fbu32, 1.0)), font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD) })
+    let dark_sub = v.style(ui.Style { color: .Some(color_hex(0xb4bac5u32, 1.0)), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+    let light_txt = v.style(ui.Style { color: .Some(color_hex(0x111827u32, 1.0)), font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD) })
+    let light_sub = v.style(ui.Style { color: .Some(color_hex(0x4c596du32, 1.0)), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+
+    v.col("app_scheme_card", ui.Box { w: ui.Sizing.fill(), style: card_st, gap: 12.0 }) { mut v =>
+        section_header(mut v, "ap_hdr", "Цветовая схема", "SportsDesk автоматически подбирает акцент под активный турнир и Формулу 1.", p)
+        v.row("scheme_cards", ui.Box { w: ui.Sizing.fill(), gap: 12.0 }) { mut v =>
+            v.col("scheme_dark", ui.Box { w: ui.Sizing.fill(), style: dark_card_st, gap: 6.0 }) { mut v =>
+                v.on_click(Msg.SetScheme(.Dark))
+                v.text("t", "Тёмная (Modern YouTube)", dark_txt)
+                v.text("d", "Глубокий графитовый фон #0F0F11 и мягкие Liquid Glass акценты.", dark_sub)
+            }
+            v.col("scheme_light", ui.Box { w: ui.Sizing.fill(), style: light_card_st, gap: 6.0 }) { mut v =>
+                v.on_click(Msg.SetScheme(.Light))
+                v.text("t", "Светлая", light_txt)
+                v.text("d", "Чистая дневная палитра с высокой контрастностью таблиц.", light_sub)
+            }
+        }
+    }
+
+    v.col("app_density_card", ui.Box { w: ui.Sizing.fill(), style: card_st, gap: 12.0 }) { mut v =>
+        v.row("den_row", ui.Box { w: ui.Sizing.fill(), justify: .SpaceBetween, align: .Center }) { mut v =>
+            v.col("den_t", ui.Box { w: ui.Sizing.fill(), gap: 2.0 }) { mut v =>
+                v.text("t", "Плотность таблиц и карточек", sub_st)
+                v.text("d", "Компактный режим вмещает больше матчей и строк таблицы на один экран.", muted_st)
+            }
+            v.row("den_pills", ui.Box { w: ui.Sizing.hug(), gap: 6.0 }) { mut v =>
+                settings_choice_pill(mut v, "d_comf", "Обычная", s.settings.density != "compact", p, Msg.SetDensity("comfortable"))
+                settings_choice_pill(mut v, "d_comp", "Компактная", s.settings.density == "compact", p, Msg.SetDensity("compact"))
+            }
+        }
+
+        settings_switch_row(
+            mut v,
+            "sw_motion",
+            "Уменьшенное движение",
+            "Отключает частицы празднований голов и подиумов Ф1 для спокойной анимации.",
+            s.reduced_motion,
+            p,
+            Msg.ToggleReducedMotion,
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 5. Modules & Atmosphere Settings
+// ---------------------------------------------------------------------------
+
+priv fn draw_settings_modules(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let card_st = st_card(mut v, p)
+    let sub_st = st_subhead(mut v, p)
+    let muted_st = st_muted(mut v, p)
+    let row_st = st_table_row(mut v, p)
+
+    v.col("mod_switches_card", ui.Box { w: ui.Sizing.fill(), style: card_st, gap: 8.0 }) { mut v =>
+        section_header(mut v, "ms_hdr", "Модули приложения", "Отключённые разделы скрываются из боковой панели, данные при этом не удаляются.", p)
+        settings_switch_row(mut v, "m_home", "Главное", "Витрина недели и ключевые карточки.", s.modules.home, p, Msg.ToggleModule("home"))
+        settings_switch_row(mut v, "m_fb", "Футбол", "Лиги, таблицы, матчи, клубы и игроки.", s.modules.football, p, Msg.ToggleModule("football"))
+        settings_switch_row(mut v, "m_ucl", "Еврокубки и Чемпионат мира", "ЛЧ, ЛЕ, ЛК и сетка плей-офф.", s.modules.ucl, p, Msg.ToggleModule("ucl"))
+        settings_switch_row(mut v, "m_f1", "Формула 1", "Календарь, зачёты и телеметрия OpenF1.", s.modules.f1, p, Msg.ToggleModule("f1"))
+        settings_switch_row(mut v, "m_watch", "Смотреть (ТВ)", "Встроенный плеер и каналы KinoPub.", s.modules.watch, p, Msg.ToggleModule("watch"))
+        settings_switch_row(mut v, "m_diary", "Дневник просмотров", "Заметки, теги и оценки просмотренных матчей.", s.modules.diary, p, Msg.ToggleModule("diary"))
+        settings_switch_row(mut v, "m_tactics", "Тактическая доска", "Расстановки 4-3-3 и стрелки на футбольном поле.", s.modules.tactics, p, Msg.ToggleModule("tactics"))
+        settings_switch_row(mut v, "m_games", "Игры (Стартовые огни Ф1)", "Мини-игра на реакцию старта Гран-при.", s.modules.games, p, Msg.ToggleModule("games"))
+        settings_switch_row(mut v, "m_pred", "Прогнозы счёта", "Предсказание точного счёта в топ-5 лигах.", s.modules.predictions, p, Msg.ToggleModule("predictions"))
+        settings_switch_row(mut v, "m_atm", "Атмосфера", "Синтезированный фон стадиона и моторов Ф1.", s.modules.atmosphere, p, Msg.ToggleModule("atmosphere"))
+    }
+
+    // Atmosphere controls
+    v.col("mod_atm_card", ui.Box { w: ui.Sizing.fill(), style: card_st, gap: 10.0 }) { mut v =>
+        section_header(mut v, "atm_hdr", "Атмосфера и звуковое оформление", "Работает полностью нативно без внешних аудиофайлов.", p)
+        settings_switch_row(mut v, "atm_sounds", "Короткие звуки (гол / F1 Radio)", "Проигрываются при праздновании событий.", s.atmosphere.sounds_enabled, p, Msg.ToggleSounds)
+        settings_switch_row(mut v, "atm_bg", "Фоновый звук (Атмосфера)", "Непрерывный мягкий фон во время работы.", s.atmosphere.ambient_enabled, p, Msg.ToggleAmbient)
+
+        v.row("atm_kind_row", ui.Box { w: ui.Sizing.fill(), justify: .SpaceBetween, align: .Center }) { mut v =>
+            v.text("ak_lbl", "Режим фона", sub_st)
+            v.row("ak_pills", ui.Box { w: ui.Sizing.hug(), gap: 6.0 }) { mut v =>
+                settings_choice_pill(mut v, "ak_stad", "Стадион", s.atmosphere.ambient_kind != "engine", p, Msg.SetAmbientKind("stadium"))
+                settings_choice_pill(mut v, "ak_eng", "Мотор Ф1", s.atmosphere.ambient_kind == "engine", p, Msg.SetAmbientKind("engine"))
+            }
+        }
+
+        let vol_clamped = if std.f64.is_finite(s.atmosphere.volume) {
+            std.f64.clamp(s.atmosphere.volume, 0.0, 1.0)
+        } else {
+            0.5
+        }
+        let vol_pct = std.f64.round(vol_clamped * 100.0).to_u64()
+        v.row("atm_vol_row", ui.Box { w: ui.Sizing.fill(), justify: .SpaceBetween, align: .Center }) { mut v =>
+            v.text("av_lbl", "Громкость ($vol_pct%)", sub_st)
+            v.row("av_pills", ui.Box { w: ui.Sizing.hug(), gap: 6.0 }) { mut v =>
+                settings_choice_pill(mut v, "v_25", "25%", vol_pct <= 35u64, p, Msg.SetAtmosphereVolume(0.25))
+                settings_choice_pill(mut v, "v_50", "50%", vol_pct > 35u64 && vol_pct <= 65u64, p, Msg.SetAtmosphereVolume(0.50))
+                settings_choice_pill(mut v, "v_75", "75%", vol_pct > 65u64 && vol_pct <= 88u64, p, Msg.SetAtmosphereVolume(0.75))
+                settings_choice_pill(mut v, "v_100", "100%", vol_pct > 88u64, p, Msg.SetAtmosphereVolume(1.0))
+            }
+        }
+    }
+
+    // 10 Followed Football Competitions
+    let comps = sportsdesk.domain.all_competitions()
+    v.col("mod_comps_card", ui.Box { w: ui.Sizing.fill(), style: card_st, gap: 8.0 }) { mut v =>
+        section_header(mut v, "mc_hdr", "Отслеживаемые футбольные турниры (10)", "Нажмите на любой турнир, чтобы перейти к его таблице и расписанию.", p)
+        for i in 0u64..comps.len() {
+            let c = comps[i].clone()
+            let active_comp = c.id == s.selected_comp_id
+            v.row_ix(i, ui.Box { w: ui.Sizing.fill(), style: row_st, justify: .SpaceBetween, align: .Center }) { mut v =>
+                v.on_click(Msg.SelectCompetition(c.id.clone()))
+                v.row("left", ui.Box { w: ui.Sizing.hug(), align: .Center, gap: 8.0 }) { mut v =>
+                    pill_badge(mut v, "sh", c.short_ru, p, if active_comp { .Accent } else { .Neutral })
+                    v.text("nm", c.name_ru, sub_st)
+                }
+                v.text_box("kind", if c.is_cup { "Кубок / Плей-офф" } else { "Лига" }, ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 6. Watch / KinoPub Settings
+// ---------------------------------------------------------------------------
+
+priv fn draw_settings_watch(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let card_st = st_card(mut v, p)
+    let sub_st = st_subhead(mut v, p)
+    let muted_st = st_muted(mut v, p)
+    let mono_st = st_mono_stat(mut v, p)
+    let input_st = st_input_box(mut v, p)
+    let pri_st = st_btn_primary(mut v, p)
+    let ghost_st = st_btn_ghost(mut v, p)
+    let danger_st = st_btn_danger(mut v, p)
+
+    // DPAPI Status Card
+    v.col("watch_status_card", ui.Box { w: ui.Sizing.fill(), style: card_st, gap: 10.0 }) { mut v =>
+        section_header(mut v, "ws_hdr", "KinoPub и защищённое хранилище DPAPI", "Учётные данные шифруются встроенным Windows DPAPI и не попадают в резервные копии.", p)
+        v.row("ws_badges", ui.Box { w: ui.Sizing.hug(), gap: 8.0 }) { mut v =>
+            pill_badge(mut v, "b_cli", if s.secret_kino_client { "Клиент сохранён" } else { "Клиент не задан" }, p, if s.secret_kino_client { .Win } else { .Neutral })
+            pill_badge(mut v, "b_auth", if s.secret_kino { "Авторизован" } else { "Не авторизован" }, p, if s.secret_kino { .Win } else { .Warn })
+            pill_badge(mut v, "b_ff", if s.video_has_ffmpeg { "FFmpeg готов" } else { "FFmpeg не найден" }, p, if s.video_has_ffmpeg { .Win } else { .Warn })
+        }
+    }
+
+    // Client Credentials Form
+    v.col("watch_client_card", ui.Box { w: ui.Sizing.fill(), style: card_st, gap: 10.0 }) { mut v =>
+        v.text("wc_t", "Параметры клиента KinoPub", sub_st)
+        v.col("wc_url_c", ui.Box { w: ui.Sizing.fill(), gap: 4.0 }) { mut v =>
+            v.text("l", "Base URL", muted_st)
+            v.field("f_url", "https://api.service-kp.com", s.input_kino_base_url, ui.FieldSpec {
+                w: ui.Sizing.fill()
+                h: ui.Sizing.fixed(34.0)
+                style: input_st
+            }) { move next => Msg.SetInputKinoBaseUrl(move next) }
+        }
+        v.row("wc_id_sec", ui.Box { w: ui.Sizing.fill(), gap: 10.0 }) { mut v =>
+            v.col("cid_c", ui.Box { w: ui.Sizing.fill(), gap: 4.0 }) { mut v =>
+                v.text("l", "Client ID", muted_st)
+                v.field("f_cid", "Введите Client ID", s.input_kino_client_id, ui.FieldSpec {
+                    w: ui.Sizing.fill()
+                    h: ui.Sizing.fixed(34.0)
+                    style: input_st
+                }) { move next => Msg.SetInputKinoClientId(move next) }
+            }
+            v.col("csec_c", ui.Box { w: ui.Sizing.fill(), gap: 4.0 }) { mut v =>
+                v.text("l", "Client Secret", muted_st)
+                v.field("f_csec", "Введите Client Secret", s.input_kino_client_secret, ui.FieldSpec {
+                    w: ui.Sizing.fill()
+                    h: ui.Sizing.fixed(34.0)
+                    style: input_st
+                }) { move next => Msg.SetInputKinoClientSecret(move next) }
+            }
+        }
+        v.row("wc_btns", ui.Box { w: ui.Sizing.hug(), gap: 8.0 }) { mut v =>
+            v.button_box("btn_save_kp", "Сохранить в DPAPI", ui.Sizing.hug(), ui.Sizing.hug(), pri_st, Msg.SaveKinoClient)
+            v.button_box("btn_clr_kp", "Очистить клиент", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.ClearKinoClient)
+        }
+    }
+
+    // Device Auth Flow
+    v.col("watch_auth_card", ui.Box { w: ui.Sizing.fill(), style: card_st, gap: 10.0 }) { mut v =>
+        section_header(mut v, "wa_hdr", "Авторизация устройства (Device Auth)", "Получите код и подтвердите устройство в личном кабинете KinoPub.", p)
+        if !s.kino_user_code.is_empty() {
+            let code_box_st = v.style(ui.Style {
+                bg: .Some(p.accent_soft)
+                border: .Some(p.accent)
+                border_w: 1.0
+                radius: 12.0
+                pad: ui.Insets.all(12.0)
+            })
+            let code_score_st = st_mono_score(mut v, p)
+            v.col("kp_code_box", ui.Box { w: ui.Sizing.fill(), style: code_box_st, gap: 4.0 }) { mut v =>
+                v.text("lbl", "Код активации устройства:", muted_st)
+                v.text("code", s.kino_user_code, code_score_st)
+                if !s.kino_verify_uri.is_empty() {
+                    v.text("uri", "Откройте: ${s.kino_verify_uri}", mono_st)
+                }
+            }
+        }
+        v.row("wa_btns", ui.Box { w: ui.Sizing.hug(), gap: 8.0 }) { mut v =>
+            v.button_box("btn_dev_start", "Начать авторизацию", ui.Sizing.hug(), ui.Sizing.hug(), pri_st, Msg.KinoStartAuth)
+            if s.kino_auth_pending || !s.kino_user_code.is_empty() {
+                v.button_box("btn_dev_poll", "Проверить активацию", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.KinoPollAuth)
+            }
+            if s.secret_kino {
+                v.button_box("btn_kp_out", "Выйти из KinoPub", ui.Sizing.hug(), ui.Sizing.hug(), danger_st, Msg.KinoLogout)
+            }
+        }
+    }
+
+    // Video Preset (matches Watch view & main.blood: fast / smooth / max)
+    v.row("watch_preset_card", ui.Box { w: ui.Sizing.fill(), style: card_st, justify: .SpaceBetween, align: .Center }) { mut v =>
+        v.text("vp_lbl", "Пресет воспроизведения видео", sub_st)
+        v.row("vp_pills", ui.Box { w: ui.Sizing.hug(), gap: 6.0 }) { mut v =>
+            settings_choice_pill(mut v, "vp_fast", "Быстрый", s.video_preset == "fast", p, Msg.VideoSetPreset("fast"))
+            settings_choice_pill(mut v, "vp_smooth", "Плавный", s.video_preset == "smooth", p, Msg.VideoSetPreset("smooth"))
+            settings_choice_pill(mut v, "vp_max", "Макс", s.video_preset == "max", p, Msg.VideoSetPreset("max"))
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 7. Data, Backup & Offline Seasons Settings
+// ---------------------------------------------------------------------------
+
+priv fn draw_settings_data(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let card_st = st_card(mut v, p)
+    let sub_st = st_subhead(mut v, p)
+    let muted_st = st_muted(mut v, p)
+    let mono_st = st_mono_stat(mut v, p)
+    let pri_st = st_btn_primary(mut v, p)
+    let ghost_st = st_btn_ghost(mut v, p)
+    let danger_st = st_btn_danger(mut v, p)
+    let hdr_st = st_table_header(mut v, p)
+    let row_st = st_table_row(mut v, p)
+
+    // Backup & Profile JSON
+    v.col("data_backup_card", ui.Box { w: ui.Sizing.fill(), style: card_st, gap: 10.0 }) { mut v =>
+        section_header(
+            mut v,
+            "db_hdr",
+            "Резервные копии (.sdbackup.json) и профиль",
+            "Сохраняет настройки, избранное, дневник, тактические схемы и прогнозы без ключей API и токенов.",
+            p,
+        )
+        v.row("db_btns", ui.Box { w: ui.Sizing.hug(), gap: 8.0 }) { mut v =>
+            v.button_box("btn_export", "Создать резервную копию", ui.Sizing.hug(), ui.Sizing.hug(), pri_st, Msg.ExportProfile)
+            v.button_box("btn_import", "Восстановить из файла", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.ImportProfile)
+            v.button_box("btn_clr_cache", "Очистить кэш", ui.Sizing.hug(), ui.Sizing.hug(), danger_st, Msg.ClearCache)
+        }
+    }
+
+    // Offline Seasons Table
+    v.col("data_offline_card", ui.Box { w: ui.Sizing.fill(), style: card_st, gap: 10.0 }) { mut v =>
+        v.row("do_hdr", ui.Box { w: ui.Sizing.fill(), justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
+            section_header(mut v, "do_t", "Офлайн-сезоны", "Сохранённые архивы матчей и таблиц доступны без подключения к сети.", p)
+            v.button_box("btn_dl_season", "Скачать текущий сезон", ui.Sizing.hug(), ui.Sizing.hug(), pri_st, Msg.SaveOfflineSeason)
+        }
+
+        if s.offline_seasons.is_empty() {
+            empty_card(mut v, "no_offline", "Нет сохранённых сезонов", "Нажмите «Скачать текущий сезон», чтобы сохранить архив локально.", p)
+        } else {
+            v.row("off_tbl_hdr", ui.Box { w: ui.Sizing.fill(), style: hdr_st, justify: .SpaceBetween, align: .Center }) { mut v =>
+                v.text_box("h_comp", "ТУРНИР", ui.Sizing.fill(), ui.Sizing.hug(), muted_st)
+                v.text_box("h_sea", "СЕЗОН", ui.Sizing.fixed(100.0), ui.Sizing.hug(), muted_st)
+                v.text_box("h_cnt", "МАТЧИ", ui.Sizing.fixed(95.0), ui.Sizing.hug(), muted_st)
+                v.text_box("h_dt", "ДАТА", ui.Sizing.fixed(100.0), ui.Sizing.hug(), muted_st)
+                v.text_box("h_act", "ДЕЙСТВИЯ", ui.Sizing.fixed(150.0), ui.Sizing.hug(), muted_st)
+            }
+            for i in 0u64..s.offline_seasons.len() {
+                let item = s.offline_seasons[i].clone()
+                let m_lbl = sportsdesk.domain.count_ru(item.match_count, "матч", "матча", "матчей")
+                v.row_ix(i, ui.Box { w: ui.Sizing.fill(), style: row_st, justify: .SpaceBetween, align: .Center, gap: 8.0 }) { mut v =>
+                    v.text_box("comp", item.competition_name, ui.Sizing.fill(), ui.Sizing.hug(), sub_st)
+                    v.text_box("sea", item.season, ui.Sizing.fixed(100.0), ui.Sizing.hug(), mono_st)
+                    v.text_box("cnt", m_lbl, ui.Sizing.fixed(95.0), ui.Sizing.hug(), muted_st)
+                    v.text_box("dt", item.saved_at, ui.Sizing.fixed(100.0), ui.Sizing.hug(), mono_st)
+                    v.row("acts", ui.Box { w: ui.Sizing.fixed(150.0), justify: .End, gap: 6.0 }) { mut v =>
+                        v.button_box("open", "Открыть", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.SelectCompetition(item.competition_id.clone()))
+                        v.button_box("del", "Удалить", ui.Sizing.hug(), ui.Sizing.hug(), danger_st, Msg.DeleteOfflineSeason {
+                            comp_id: item.competition_id.clone()
+                            season: item.season.clone()
+                        })
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 8. Sources & Live Diagnostics Settings
+// ---------------------------------------------------------------------------
+
+priv fn draw_settings_sources(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let card_st = st_card(mut v, p)
+    let sub_st = st_subhead(mut v, p)
+    let muted_st = st_muted(mut v, p)
+    let mono_st = st_mono_stat(mut v, p)
+    let input_st = st_input_box(mut v, p)
+    let pri_st = st_btn_primary(mut v, p)
+    let ghost_st = st_btn_ghost(mut v, p)
+    let danger_st = st_btn_danger(mut v, p)
+    let row_st = st_table_row(mut v, p)
+
+    // PitchAPI DPAPI Key
+    v.col("src_pitch_card", ui.Box { w: ui.Sizing.fill(), style: card_st, gap: 10.0 }) { mut v =>
+        v.row("sp_hdr", ui.Box { w: ui.Sizing.fill(), justify: .SpaceBetween, align: .Center }) { mut v =>
+            section_header(mut v, "sp_t", "PitchAPI (футбольная статистика и составы)", "Ключ хранится исключительно в зашифрованном Windows DPAPI.", p)
+            pill_badge(mut v, "sp_b", if s.secret_pitch { "Ключ сохранён" } else { "Не задан" }, p, if s.secret_pitch { .Win } else { .Warn })
+        }
+        v.row("sp_in_row", ui.Box { w: ui.Sizing.fill(), align: .Center, gap: 8.0 }) { mut v =>
+            v.field("f_pitch", "Вставьте PitchAPI ключ...", s.input_pitch_api_key, ui.FieldSpec {
+                w: ui.Sizing.fill()
+                h: ui.Sizing.fixed(34.0)
+                style: input_st
+            }) { move next => Msg.SetInputPitchKey(move next) }
+            v.button_box("btn_save_pk", "Сохранить в DPAPI", ui.Sizing.hug(), ui.Sizing.hug(), pri_st, Msg.SavePitchKey)
+            if s.secret_pitch {
+                v.button_box("btn_clr_pk", "Удалить", ui.Sizing.hug(), ui.Sizing.hug(), danger_st, Msg.ClearPitchKey)
+            }
+        }
+    }
+
+    // Live Match Source Selector
+    v.row("src_live_card", ui.Box { w: ui.Sizing.fill(), style: card_st, justify: .SpaceBetween, align: .Center }) { mut v =>
+        v.col("sl_t", ui.Box { w: ui.Sizing.fill(), gap: 2.0 }) { mut v =>
+            v.text("t", "Источник live-матчей", sub_st)
+            v.text("d", "В режиме «Авто» SportsDesk объединяет LiveScore и ESPN с дедупликацией.", muted_st)
+        }
+        v.row("sl_pills", ui.Box { w: ui.Sizing.hug(), gap: 6.0 }) { mut v =>
+            settings_choice_pill(mut v, "ls_auto", "Авто", s.settings.live_source == "auto", p, Msg.SetLiveSource("auto"))
+            settings_choice_pill(mut v, "ls_ls", "LiveScore", s.settings.live_source == "livescore", p, Msg.SetLiveSource("livescore"))
+            settings_choice_pill(mut v, "ls_espn", "ESPN", s.settings.live_source == "espn", p, Msg.SetLiveSource("espn"))
+        }
+    }
+
+    // Live Diagnostics Panel
+    let cache_kb = s.diagnostics.cache_db_bytes / 1024u64
+    let hist_kb = s.diagnostics.history_db_bytes / 1024u64
+    let stat_box_st = v.style(ui.Style {
+        bg: .Some(p.surface2)
+        border: .Some(p.glass_border)
+        border_w: 1.0
+        radius: 10.0
+        pad: ui.Insets.xy(12.0, 9.0)
+    })
+
+    v.col("src_diag_card", ui.Box { w: ui.Sizing.fill(), style: card_st, gap: 12.0 }) { mut v =>
+        v.row("dg_hdr", ui.Box { w: ui.Sizing.fill(), justify: .SpaceBetween, align: .Center }) { mut v =>
+            section_header(mut v, "dg_t", "Диагностика источников и кэша", "Все значения очищены от ключей и токенов.", p)
+            v.row("dg_btns", ui.Box { w: ui.Sizing.hug(), gap: 8.0 }) { mut v =>
+                v.button_box("btn_dg_ref", "Обновить диагностику", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.RefreshDiagnostics)
+                v.button_box("btn_dg_cpy", "Копировать отчёт", ui.Sizing.hug(), ui.Sizing.hug(), pri_st, Msg.CopyDiagnostics)
+            }
+        }
+
+        v.row("dg_metrics", ui.Box { w: ui.Sizing.fill(), gap: 8.0 }) { mut v =>
+            v.col("m1", ui.Box { w: ui.Sizing.fill(), style: stat_box_st, gap: 2.0 }) { mut v =>
+                v.text("l", "Кэш БД", muted_st)
+                v.text("v", "$cache_kb КБ", mono_st)
+            }
+            v.col("m2", ui.Box { w: ui.Sizing.fill(), style: stat_box_st, gap: 2.0 }) { mut v =>
+                v.text("l", "История БД", muted_st)
+                v.text("v", "$hist_kb КБ", mono_st)
+            }
+            v.col("m3", ui.Box { w: ui.Sizing.fill(), style: stat_box_st, gap: 2.0 }) { mut v =>
+                v.text("l", "Матчей", muted_st)
+                v.text("v", "${s.diagnostics.history_matches}", mono_st)
+            }
+            v.col("m4", ui.Box { w: ui.Sizing.fill(), style: stat_box_st, gap: 2.0 }) { mut v =>
+                v.text("l", "Событий", muted_st)
+                v.text("v", "${s.events.len()}", mono_st)
+            }
+        }
+
+        for i in 0u64..s.diagnostics.sources.len() {
+            let src = s.diagnostics.sources[i].clone()
+            let last_t = settings_format_hhmm(src.last_ok_ms, s.settings.timezone)
+            v.col_ix(i, ui.Box { w: ui.Sizing.fill(), style: row_st, gap: 4.0 }) { mut v =>
+                v.row("top", ui.Box { w: ui.Sizing.fill(), justify: .SpaceBetween, align: .Center }) { mut v =>
+                    v.row("l", ui.Box { w: ui.Sizing.hug(), align: .Center, gap: 8.0 }) { mut v =>
+                        pill_badge(mut v, "st", if src.ok { "ОК" } else { "Ошибка" }, p, if src.ok { .Win } else { .Loss })
+                        v.text("nm", src.source, sub_st)
+                    }
+                    v.text_box("meta", "Записей кэша: ${src.cache_entries} · Посл. ОК: $last_t", ui.Sizing.hug(), ui.Sizing.hug(), mono_st)
+                }
+                if !src.last_error.is_empty() {
+                    v.text("err", src.last_error, muted_st)
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 9. About Settings
+// ---------------------------------------------------------------------------
+
+priv fn draw_settings_about(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let hero_st = st_hero_card(mut v, p)
+    let card_st = st_card(mut v, p)
+    let title_st = st_title(mut v, p)
+    let sub_st = st_subhead(mut v, p)
+    let muted_st = st_muted(mut v, p)
+    let mono_st = st_mono_stat(mut v, p)
+    let input_st = st_input_box(mut v, p)
+    let pri_st = st_btn_primary(mut v, p)
+    let row_st = st_table_row(mut v, p)
+
+    v.col("about_hero", ui.Box { w: ui.Sizing.fill(), style: hero_st, gap: 8.0 }) { mut v =>
+        v.row("ab_top", ui.Box { w: ui.Sizing.fill(), justify: .SpaceBetween, align: .Center }) { mut v =>
+            v.text("ab_title", "SportsDesk", title_st)
+            pill_badge(mut v, "ab_ver", "v${sportsdesk.domain.VERSION} — Native Blood + Direct3D 12", p, .Accent)
+        }
+        v.text("ab_desc", "Нативное десктоп-приложение для Windows: футбол (10 турниров), Формула 1 с телеметрией OpenF1, онлайн-ТВ KinoPub, тактическая доска и личный дневник без браузерных движков.", muted_st)
+    }
+
+    // Keyboard Shortcuts Reference Table
+    v.col("about_keys_card", ui.Box { w: ui.Sizing.fill(), style: card_st, gap: 8.0 }) { mut v =>
+        section_header(mut v, "ak_hdr", "Горячие клавиши", "Работают мгновенно по всему приложению.", p)
+        v.row("k1", ui.Box { w: ui.Sizing.fill(), style: row_st, justify: .SpaceBetween, align: .Center }) { mut v =>
+            v.text("d", "Глобальный поиск по матчам, клубам, Ф1 и разделам", sub_st)
+            v.text_box("k", "Ctrl + K", ui.Sizing.hug(), ui.Sizing.hug(), mono_st)
+        }
+        v.row("k2", ui.Box { w: ui.Sizing.fill(), style: row_st, justify: .SpaceBetween, align: .Center }) { mut v =>
+            v.text("d", "Открыть или скрыть мини-окно Live-счёта", sub_st)
+            v.text_box("k", s.settings.global_hotkey, ui.Sizing.hug(), ui.Sizing.hug(), mono_st)
+        }
+        v.row("k3", ui.Box { w: ui.Sizing.fill(), style: row_st, justify: .SpaceBetween, align: .Center }) { mut v =>
+            v.text("d", "Театральный режим плеера (в разделе «Смотреть»)", sub_st)
+            v.text_box("k", "T", ui.Sizing.hug(), ui.Sizing.hug(), mono_st)
+        }
+        v.row("k4", ui.Box { w: ui.Sizing.fill(), style: row_st, justify: .SpaceBetween, align: .Center }) { mut v =>
+            v.text("d", "Закрыть активный поиск, шторку, мастер или карточку матча", sub_st)
+            v.text_box("k", "Esc", ui.Sizing.hug(), ui.Sizing.hug(), mono_st)
+        }
+    }
+
+    // Updates Manifest Checker
+    v.col("about_upd_card", ui.Box { w: ui.Sizing.fill(), style: card_st, gap: 10.0 }) { mut v =>
+        section_header(mut v, "au_hdr", "Проверка обновлений", "Укажите URL JSON-манифеста обновлений или используйте канал по умолчанию.", p)
+        v.row("au_row", ui.Box { w: ui.Sizing.fill(), align: .Center, gap: 8.0 }) { mut v =>
+            v.field("f_upd", "https://example.com/sportsdesk-latest.json", s.input_update_endpoint, ui.FieldSpec {
+                w: ui.Sizing.fill()
+                h: ui.Sizing.fixed(34.0)
+                style: input_st
+            }) { move next => Msg.SetInputUpdateEndpoint(move next) }
+            v.button_box("btn_upd", "Проверить обновления", ui.Sizing.hug(), ui.Sizing.hug(), pri_st, Msg.CheckUpdates)
+        }
+        if !s.update_status.is_empty() {
+            v.text("upd_st", s.update_status, mono_st)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Exported Settings Workspace Entry
+// ---------------------------------------------------------------------------
+
+/// Renders the 9-category Settings workspace (left category rail + right detail cards).
+pub fn draw_settings_view(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let cats: Vec<SettingsCat> = [
+        .General
+        .Favorites
+        .Notifications
+        .Appearance
+        .Modules
+        .Watch
+        .Data
+        .Sources
+        .About
+    ]
+    let rail_card_st = st_card(mut v, p)
+
+    v.row("settings_root", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.hug(), gap: 18.0, align: .Start }) { mut v =>
+        // Left 9-category rail
+        v.col("settings_cat_rail", ui.Box { w: ui.Sizing.fixed(210.0), h: ui.Sizing.hug(), style: rail_card_st, gap: 4.0 }) { mut v =>
+            for i in 0u64..cats.len() {
+                let cat = cats[i]
+                let active = s.settings_cat == cat
+                let item_st = if active { st_nav_item_active(mut v, p) } else { st_nav_item(mut v, p) }
+                v.button_box(
+                    "scat_$i",
+                    settings_cat_label_ru(cat),
+                    ui.Sizing.fill(),
+                    ui.Sizing.hug(),
+                    item_st,
+                    Msg.SetSettingsCat(cat),
+                )
+            }
+        }
+
+        // Right detail column
+        v.col("settings_detail_col", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.hug(), gap: 16.0 }) { mut v =>
+            match s.settings_cat {
+                .General => draw_settings_general(s, p, mut v)
+                .Favorites => draw_settings_favorites(s, p, mut v)
+                .Notifications => draw_settings_notifications(s, p, mut v)
+                .Appearance => draw_settings_appearance(s, p, mut v)
+                .Modules => draw_settings_modules(s, p, mut v)
+                .Watch => draw_settings_watch(s, p, mut v)
+                .Data => draw_settings_data(s, p, mut v)
+                .Sources => draw_settings_sources(s, p, mut v)
+                .About => draw_settings_about(s, p, mut v)
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Exported Ctrl+K Global Search Modal
+// ---------------------------------------------------------------------------
+
+priv fn search_kind_badge(kind: str) -> (str, BadgeTone) {
+    match kind {
+        "section" => ("Раздел", .Accent)
+        "competition" => ("Турнир", .Win)
+        "match" => ("Матч", .Live)
+        "club" => ("Клуб", .Neutral)
+        "player" => ("Игрок", .Neutral)
+        "f1_driver" => ("Ф1", .Warn)
+        "channel" => ("Канал", .Accent)
+        "settings" => ("Настройки", .Neutral)
+        _ => ("Поиск", .Neutral)
+    }
+}
+
+/// Renders the centered Ctrl+K Global Search modal with instant Cyrillic-folded results.
+pub fn draw_global_search_overlay(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let results = s.search_index.query(s.search_query, 12u64)
+
+    let scrim_st = v.style(ui.Style {
+        bg: .Some(p.scrim)
+        overlay: true
+        blocks_input: true
+    })
+    let ov_pass = v.style(ui.Style {
+        overlay: true
+        blocks_input: false
+    })
+    let modal_st = v.style(ui.Style {
+        bg: .Some(p.glass_surface)
+        border: .Some(p.border_strong)
+        border_w: 1.0
+        radius: 16.0
+        squircle: true
+        pad: ui.Insets.all(16.0)
+        shadow_blur: 32.0
+        shadow_dy: 12.0
+        shadow_alpha: 0.45
+        overlay: true
+        blocks_input: true
+    })
+    let input_st = v.style(ui.Style {
+        bg: .Some(p.surface2)
+        border: .Some(p.accent)
+        border_w: 1.0
+        color: .Some(p.text)
+        caret_ink: .Some(p.accent)
+        font: ui.Font.sized(14.0, ui.FACE_REGULAR)
+        radius: 10.0
+        squircle: true
+        pad: ui.Insets.xy(12.0, 9.0)
+        overlay: true
+    })
+    let res_row_st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(ui.Color.over_srgb(p.surface2, p.accent, 0.14))
+        pressed_bg: .Some(ui.Color.over_srgb(p.surface2, p.accent, 0.24))
+        radius: 10.0
+        squircle: true
+        pad: ui.Insets.xy(10.0, 8.0)
+        overlay: true
+    })
+    let title_st = st_subhead(mut v, p)
+    let muted_st = st_muted(mut v, p)
+    let ghost_st = st_btn_ghost(mut v, p)
+    let div_st = st_divider(mut v, p)
+
+    v.stack("global_search_overlay", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.fill() }) { mut v =>
+        // Backdrop click closes modal
+        v.rect("search_scrim", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.fill(), style: scrim_st })
+        v.on_click(Msg.CloseSearch)
+
+        v.col("search_center", ui.Box {
+            w: ui.Sizing.fill()
+            h: ui.Sizing.fill()
+            align: .Center
+            justify: .Start
+            pad: ui.Insets { left: 24.0, right: 24.0, top: 68.0, bottom: 24.0 }
+            style: ov_pass
+        }) { mut v =>
+            v.col("search_modal", ui.Box {
+                w: ui.Sizing.fixed(640.0)
+                h: ui.Sizing.hug()
+                style: modal_st
+                gap: 12.0
+            }) { mut v =>
+                v.row("search_input_row", ui.Box { w: ui.Sizing.fill(), align: .Center, gap: 8.0 }) { mut v =>
+                    v.field(
+                        "search_field",
+                        "Поиск матчей, клубов, турниров, Ф1, каналов, настроек...",
+                        s.search_query,
+                        ui.FieldSpec {
+                            w: ui.Sizing.fill()
+                            h: ui.Sizing.fixed(40.0)
+                            style: input_st
+                        }
+                    ) { move next => Msg.SetSearchQuery(move next) }
+                    v.on_key(ui.KeyIn.Escape, ui.Mods {}, Msg.CloseSearch)
+                    if !results.is_empty() {
+                        v.on_key(ui.KeyIn.Enter, ui.Mods {}, Msg.ActivateSearchItem(results[0u64].clone()))
+                    }
+                    v.button_box("search_close", "Esc", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.CloseSearch)
+                }
+
+                v.rect("search_div", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.fixed(1.0), style: div_st })
+
+                v.scroll("search_results", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.hug(), max_h: 400.0, gap: 4.0 }) { mut v =>
+                    if results.is_empty() {
+                        empty_card(mut v, "sr_empty", "Ничего не найдено", "Попробуйте другое написание клуба, турнира, пилота или раздела.", p)
+                    } else {
+                        for i in 0u64..results.len() {
+                            let item = results[i].clone()
+                            let (badge_lbl, badge_tone) = search_kind_badge(item.kind)
+                            v.row_ix(i, ui.Box {
+                                w: ui.Sizing.fill()
+                                h: ui.Sizing.hug()
+                                style: res_row_st
+                                align: .Center
+                                justify: .SpaceBetween
+                                gap: 10.0
+                            }) { mut v =>
+                                v.on_click(Msg.ActivateSearchItem(item.clone()))
+                                v.col("meta", ui.Box { w: ui.Sizing.fill(), gap: 2.0 }) { mut v =>
+                                    v.text("t", item.title, title_st)
+                                    if !item.subtitle.is_empty() {
+                                        v.text("sub", item.subtitle, muted_st)
+                                    }
+                                }
+                                pill_badge(mut v, "k", badge_lbl, p, badge_tone)
+                            }
+                        }
+                    }
+                }
+
+                v.row("search_footer", ui.Box { w: ui.Sizing.fill(), justify: .SpaceBetween, align: .Center }) { mut v =>
+                    v.text("h1", "Enter — открыть первый результат · Esc — закрыть", muted_st)
+                    v.text("h2", "Найдено: ${results.len()}", muted_st)
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Exported Event Center Slide-Over Drawer
+// ---------------------------------------------------------------------------
+
+/// Renders the right-anchored Event Center slide-over drawer (spoiler-safe).
+pub fn draw_event_center_drawer(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let scrim_st = v.style(ui.Style {
+        bg: .Some(p.scrim)
+        overlay: true
+        blocks_input: true
+    })
+    let ov_pass = v.style(ui.Style {
+        overlay: true
+        blocks_input: false
+    })
+    let drawer_st = v.style(ui.Style {
+        bg: .Some(p.glass_surface)
+        border: .Some(p.border_strong)
+        border_w: 1.0
+        pad: ui.Insets.all(18.0)
+        shadow_blur: 28.0
+        shadow_alpha: 0.42
+        overlay: true
+        blocks_input: true
+    })
+    let item_st = v.style(ui.Style {
+        bg: .Some(p.surface1)
+        hover_bg: .Some(ui.Color.over_srgb(p.surface1, p.text, 0.06))
+        border: .Some(p.glass_border)
+        border_w: 1.0
+        radius: 12.0
+        squircle: true
+        pad: ui.Insets.all(12.0)
+        overlay: true
+    })
+    let dot_st = v.style(ui.Style {
+        bg: .Some(p.accent)
+        radius: 999.0
+        corners: ui.CornerShape.Circle
+    })
+    let head_st = st_heading(mut v, p)
+    let sub_st = st_subhead(mut v, p)
+    let muted_st = st_muted(mut v, p)
+    let mono_st = st_mono_stat(mut v, p)
+    let ghost_st = st_btn_ghost(mut v, p)
+    let div_st = st_divider(mut v, p)
+    let unread = s.unread_events_count()
+
+    v.stack("event_center_overlay", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.fill() }) { mut v =>
+        v.rect("ev_scrim", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.fill(), style: scrim_st })
+        v.on_click(Msg.ToggleEventsDrawer)
+
+        v.row("ev_wrap", ui.Box {
+            w: ui.Sizing.fill()
+            h: ui.Sizing.fill()
+            justify: .End
+            style: ov_pass
+        }) { mut v =>
+            v.col("ev_panel", ui.Box {
+                w: ui.Sizing.fixed(420.0)
+                h: ui.Sizing.fill()
+                style: drawer_st
+                gap: 12.0
+            }) { mut v =>
+                v.row("ev_hdr", ui.Box { w: ui.Sizing.fill(), justify: .SpaceBetween, align: .Center }) { mut v =>
+                    v.row("ev_tl", ui.Box { w: ui.Sizing.hug(), align: .Center, gap: 8.0 }) { mut v =>
+                        v.text("t", "Центр событий", head_st)
+                        if unread > 0u64 {
+                            pill_badge(mut v, "unr", "$unread", p, .Accent)
+                        }
+                    }
+                    v.button_box("ev_close", "Закрыть", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.ToggleEventsDrawer)
+                }
+
+                v.row("ev_acts", ui.Box { w: ui.Sizing.fill(), gap: 8.0 }) { mut v =>
+                    v.button_box("ev_read", "Прочитать все", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.MarkAllEventsRead)
+                    v.button_box("ev_clear", "Очистить", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.ClearEvents)
+                }
+
+                v.rect("ev_div", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.fixed(1.0), style: div_st })
+
+                v.scroll("ev_scroll", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.fill(), gap: 8.0 }) { mut v =>
+                    if s.events.is_empty() {
+                        empty_card(mut v, "ev_empty", "Событий пока нет", "Здесь появятся голы, финальные результаты, итоги Ф1 и напоминания.", p)
+                    } else {
+                        for i in 0u64..s.events.len() {
+                            let ev = s.events[i].clone()
+                            let is_masked = !ev.match_id.is_empty()
+                                && s.spoilers.is_hidden(sportsdesk.domain.football_spoiler_key(ev.match_id), s.now_ms)
+                            let title_txt = if is_masked { "Счёт скрыт (защита от спойлеров)" } else { ev.title.clone() }
+                            let body_txt = if is_masked { "Нажмите, чтобы открыть матч и снять защиту." } else { ev.body.clone() }
+                            let sport_lbl = if ev.sport == "f1" { "Формула 1" } else if ev.sport == "football" { "Футбол" } else { "Событие" }
+                            let sport_tone: BadgeTone = if ev.sport == "f1" { .Warn } else if ev.kind == "goal" { .Live } else { .Accent }
+                            let hhmm = settings_format_hhmm(ev.occurred_at_ms, s.settings.timezone)
+
+                            let click_msg = if !ev.match_id.is_empty() {
+                                Msg.OpenMatch(ev.match_id.clone())
+                            } else if ev.sport == "f1" {
+                                Msg.GoSection(.F1)
+                            } else if ev.sport == "football" {
+                                Msg.GoSection(.Football)
+                            } else {
+                                Msg.ToggleEventsDrawer
+                            }
+
+                            v.col_ix(i, ui.Box { w: ui.Sizing.fill(), style: item_st, gap: 6.0 }) { mut v =>
+                                v.row("meta", ui.Box { w: ui.Sizing.fill(), justify: .SpaceBetween, align: .Center }) { mut v =>
+                                    v.row("l", ui.Box { w: ui.Sizing.hug(), align: .Center, gap: 6.0 }) { mut v =>
+                                        if !ev.read {
+                                            v.rect("dot", ui.Box { w: ui.Sizing.fixed(7.0), h: ui.Sizing.fixed(7.0), style: dot_st })
+                                        }
+                                        pill_badge(mut v, "sp", sport_lbl, p, sport_tone)
+                                    }
+                                    v.text_box("tm", hhmm, ui.Sizing.hug(), ui.Sizing.hug(), mono_st)
+                                }
+                                v.text("title", title_txt, sub_st)
+                                if !body_txt.is_empty() {
+                                    v.text("body", body_txt, muted_st)
+                                }
+                            }
+                            v.on_click(move click_msg)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Exported 8-Step Onboarding Wizard Modal
+// ---------------------------------------------------------------------------
+
+priv fn wizard_step_title_ru(step: u64) -> str {
+    match step {
+        0u64 => "Добро пожаловать в SportsDesk 3.0"
+        1u64 => "Любимые футбольные клубы"
+        2u64 => "Пилоты Формулы 1"
+        3u64 => "Рабочие модули"
+        4u64 => "Часовой пояс и старт"
+        5u64 => "Уведомления и тихие часы"
+        6u64 => "Оформление и анимации"
+        _ => "Источники данных и PitchAPI"
+    }
+}
+
+/// Renders the centered 8-step Onboarding Wizard modal.
+pub fn draw_onboarding_wizard(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let step = if s.wizard_step > 7u64 { 7u64 } else { s.wizard_step }
+    let step_num = step + 1u64
+
+    let scrim_st = v.style(ui.Style {
+        bg: .Some(p.scrim)
+        overlay: true
+        blocks_input: true
+    })
+    let ov_pass = v.style(ui.Style {
+        overlay: true
+        blocks_input: false
+    })
+    let modal_st = v.style(ui.Style {
+        bg: .Some(p.glass_surface)
+        border: .Some(p.border_strong)
+        border_w: 1.0
+        radius: 18.0
+        squircle: true
+        pad: ui.Insets.all(22.0)
+        shadow_blur: 32.0
+        shadow_dy: 12.0
+        shadow_alpha: 0.45
+        overlay: true
+        blocks_input: true
+    })
+    let seg_on = v.style(ui.Style { bg: .Some(p.accent), radius: 999.0 })
+    let seg_off = v.style(ui.Style { bg: .Some(p.surface3), radius: 999.0 })
+    let head_st = st_heading(mut v, p)
+    let sub_st = st_subhead(mut v, p)
+    let body_st = st_body(mut v, p)
+    let muted_st = st_muted(mut v, p)
+    let input_st = v.style(ui.Style {
+        bg: .Some(p.surface2)
+        border: .Some(p.border_strong)
+        hover_border: .Some(p.accent)
+        border_w: 1.0
+        color: .Some(p.text)
+        caret_ink: .Some(p.accent)
+        font: ui.Font.sized(13.0, ui.FACE_REGULAR)
+        radius: 10.0
+        squircle: true
+        pad: ui.Insets.xy(10.0, 7.0)
+        overlay: true
+    })
+    let pri_st = st_btn_primary(mut v, p)
+    let ghost_st = st_btn_ghost(mut v, p)
+    let div_st = st_divider(mut v, p)
+
+    v.stack("wizard_overlay", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.fill() }) { mut v =>
+        v.rect("wiz_scrim", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.fill(), style: scrim_st })
+        v.on_click(Msg.WizardSkip)
+
+        v.col("wiz_center", ui.Box {
+            w: ui.Sizing.fill()
+            h: ui.Sizing.fill()
+            align: .Center
+            justify: .Center
+            pad: ui.Insets.all(24.0)
+            style: ov_pass
+        }) { mut v =>
+            v.col("wiz_card", ui.Box {
+                w: ui.Sizing.fixed(660.0)
+                h: ui.Sizing.hug()
+                style: modal_st
+                gap: 14.0
+            }) { mut v =>
+                // Header + Step indicator
+                v.row("wiz_hdr", ui.Box { w: ui.Sizing.fill(), justify: .SpaceBetween, align: .Center }) { mut v =>
+                    v.text("t", wizard_step_title_ru(step), head_st)
+                    pill_badge(mut v, "st", "Шаг $step_num из 8", p, .Accent)
+                }
+
+                // 8-step progress segments
+                v.row("wiz_prog", ui.Box { w: ui.Sizing.fill(), gap: 5.0 }) { mut v =>
+                    for i in 0u64..8u64 {
+                        v.rect("seg_$i", ui.Box {
+                            w: ui.Sizing.fill()
+                            h: ui.Sizing.fixed(4.0)
+                            style: if i <= step { seg_on } else { seg_off }
+                        })
+                    }
+                }
+
+                // Step content
+                v.col("wiz_body", ui.Box { w: ui.Sizing.fill(), min_h: 220.0, gap: 10.0 }) { mut v =>
+                    match step {
+                        0u64 => {
+                            v.text("w0_1", "Ваш личный спортивный центр на Windows с нативным рендерингом Direct3D 12.", body_st)
+                            v.text("w0_2", "• 10 футбольных турниров: таблицы, сетки, xG-карты ударов, импульс матча и составы.", muted_st)
+                            v.text("w0_3", "• Формула 1: календарь уик-эндов, зачёты пилотов и конструкторов, телеметрия темпа и пит-стопов.", muted_st)
+                            v.text("w0_4", "• Встроенный плеер KinoPub с Mini-PiP, тактическая доска, дневник и 100% локальное хранение ключей в DPAPI.", muted_st)
+                        }
+                        1u64 => {
+                            v.text("w1_d", "Отметьте клубы, за которыми следите — их матчи появятся первыми в «Сегодня» и мини-окне.", muted_st)
+                            v.row("w1_r1", ui.Box { w: ui.Sizing.hug(), gap: 6.0 }) { mut v =>
+                                settings_choice_pill(mut v, "wc_ars", "Arsenal", settings_is_fav_club(s, "t_ars", "Arsenal"), p, Msg.ToggleFavoriteTeam { team_id: "t_ars", team_name: "Arsenal" })
+                                settings_choice_pill(mut v, "wc_liv", "Liverpool", settings_is_fav_club(s, "t_liv", "Liverpool"), p, Msg.ToggleFavoriteTeam { team_id: "t_liv", team_name: "Liverpool" })
+                                settings_choice_pill(mut v, "wc_mci", "Manchester City", settings_is_fav_club(s, "t_mci", "Manchester City"), p, Msg.ToggleFavoriteTeam { team_id: "t_mci", team_name: "Manchester City" })
+                                settings_choice_pill(mut v, "wc_che", "Chelsea", settings_is_fav_club(s, "t_che", "Chelsea"), p, Msg.ToggleFavoriteTeam { team_id: "t_che", team_name: "Chelsea" })
+                            }
+                            v.row("w1_r2", ui.Box { w: ui.Sizing.hug(), gap: 6.0 }) { mut v =>
+                                settings_choice_pill(mut v, "wc_bar", "Barcelona", settings_is_fav_club(s, "t_bar", "Barcelona"), p, Msg.ToggleFavoriteTeam { team_id: "t_bar", team_name: "Barcelona" })
+                                settings_choice_pill(mut v, "wc_rma", "Real Madrid", settings_is_fav_club(s, "t_rma", "Real Madrid"), p, Msg.ToggleFavoriteTeam { team_id: "t_rma", team_name: "Real Madrid" })
+                                settings_choice_pill(mut v, "wc_int", "Inter", settings_is_fav_club(s, "t_int", "Inter"), p, Msg.ToggleFavoriteTeam { team_id: "t_int", team_name: "Inter" })
+                                settings_choice_pill(mut v, "wc_bay", "Bayern München", settings_is_fav_club(s, "t_bay", "Bayern München"), p, Msg.ToggleFavoriteTeam { team_id: "t_bay", team_name: "Bayern München" })
+                            }
+                            v.row("w1_add", ui.Box { w: ui.Sizing.fill(), align: .Center, gap: 8.0 }) { mut v =>
+                                v.field("w1_in", "Или введите свой клуб...", s.input_fav_team, ui.FieldSpec {
+                                    w: ui.Sizing.fill()
+                                    h: ui.Sizing.fixed(34.0)
+                                    style: input_st
+                                }) { move next => Msg.SetInputFavTeam(move next) }
+                                v.button_box("w1_btn", "Добавить", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.AddFavoriteTeamFromInput)
+                            }
+                        }
+                        2u64 => {
+                            v.text("w2_d", "Выберите любимых пилотов Формулы 1 для быстрого сравнения в телеметрии.", muted_st)
+                            v.row("w2_r1", ui.Box { w: ui.Sizing.hug(), gap: 6.0 }) { mut v =>
+                                settings_choice_pill(mut v, "wf_nor", "Ландо Норрис", s.settings.favorite_f1_drivers.contains("norris"), p, Msg.ToggleFavoriteDriver("norris"))
+                                settings_choice_pill(mut v, "wf_lec", "Шарль Леклер", s.settings.favorite_f1_drivers.contains("leclerc"), p, Msg.ToggleFavoriteDriver("leclerc"))
+                                settings_choice_pill(mut v, "wf_ver", "Макс Ферстаппен", s.settings.favorite_f1_drivers.contains("max_verstappen"), p, Msg.ToggleFavoriteDriver("max_verstappen"))
+                                settings_choice_pill(mut v, "wf_ham", "Льюис Хэмилтон", s.settings.favorite_f1_drivers.contains("hamilton"), p, Msg.ToggleFavoriteDriver("hamilton"))
+                            }
+                            v.row("w2_r2", ui.Box { w: ui.Sizing.hug(), gap: 6.0 }) { mut v =>
+                                settings_choice_pill(mut v, "wf_pia", "Оскар Пиастри", s.settings.favorite_f1_drivers.contains("piastri"), p, Msg.ToggleFavoriteDriver("piastri"))
+                                settings_choice_pill(mut v, "wf_rus", "Джордж Расселл", s.settings.favorite_f1_drivers.contains("russell"), p, Msg.ToggleFavoriteDriver("russell"))
+                                settings_choice_pill(mut v, "wf_alo", "Фернандо Алонсо", s.settings.favorite_f1_drivers.contains("alonso"), p, Msg.ToggleFavoriteDriver("alonso"))
+                                settings_choice_pill(mut v, "wf_sai", "Карлос Сайнс", s.settings.favorite_f1_drivers.contains("sainz"), p, Msg.ToggleFavoriteDriver("sainz"))
+                            }
+                        }
+                        3u64 => {
+                            v.text("w3_d", "Оставьте только нужные разделы в боковой панели.", muted_st)
+                            settings_switch_row(mut v, "wm_fb", "Футбол", "Матчи, таблицы, клубы, игроки", s.modules.football, p, Msg.ToggleModule("football"))
+                            settings_switch_row(mut v, "wm_f1", "Формула 1", "Календарь, зачёты и анализ кругов", s.modules.f1, p, Msg.ToggleModule("f1"))
+                            settings_switch_row(mut v, "wm_watch", "Смотреть (KinoPub ТВ)", "Прямые эфиры и Mini-PiP", s.modules.watch, p, Msg.ToggleModule("watch"))
+                            settings_switch_row(mut v, "wm_atm", "Атмосфера", "Фоновый звук стадиона и моторов", s.modules.atmosphere, p, Msg.ToggleModule("atmosphere"))
+                        }
+                        4u64 => {
+                            v.text("w4_d", "Укажите ваш часовой пояс и стартовый экран приложения.", muted_st)
+                            v.row("w4_tz1", ui.Box { w: ui.Sizing.hug(), gap: 6.0 }) { mut v =>
+                                settings_choice_pill(mut v, "wtz_yks", "Asia/Yakutsk", s.settings.timezone == "Asia/Yakutsk", p, Msg.SetTimezone("Asia/Yakutsk"))
+                                settings_choice_pill(mut v, "wtz_msk", "Europe/Moscow", s.settings.timezone == "Europe/Moscow", p, Msg.SetTimezone("Europe/Moscow"))
+                                settings_choice_pill(mut v, "wtz_lon", "Europe/London", s.settings.timezone == "Europe/London", p, Msg.SetTimezone("Europe/London"))
+                            }
+                            v.row("w4_tz2", ui.Box { w: ui.Sizing.hug(), gap: 6.0 }) { mut v =>
+                                settings_choice_pill(mut v, "wtz_utc", "UTC", s.settings.timezone == "UTC", p, Msg.SetTimezone("UTC"))
+                                settings_choice_pill(mut v, "wtz_ala", "Asia/Almaty", s.settings.timezone == "Asia/Almaty", p, Msg.SetTimezone("Asia/Almaty"))
+                                settings_choice_pill(mut v, "wtz_ber", "Europe/Berlin", s.settings.timezone == "Europe/Berlin", p, Msg.SetTimezone("Europe/Berlin"))
+                            }
+                            v.row("w4_start", ui.Box { w: ui.Sizing.hug(), align: .Center, gap: 8.0 }) { mut v =>
+                                v.text("l", "Открывать при старте:", sub_st)
+                                settings_choice_pill(mut v, "ws_h", "Главное", s.settings.start_section == "home", p, Msg.SetStartSection("home"))
+                                settings_choice_pill(mut v, "ws_t", "Сегодня", s.settings.start_section == "today", p, Msg.SetStartSection("today"))
+                            }
+                        }
+                        5u64 => {
+                            v.text("w5_d", "Настройте, о каких событиях сообщать и когда включать тихие часы.", muted_st)
+                            settings_switch_row(mut v, "wn_g", "Голы", "Уведомления о голах избранных клубов", s.policy.goals, p, Msg.ToggleNotifyKind("goals"))
+                            settings_switch_row(mut v, "wn_r", "Напоминания до старта", "Предупреждать за ${s.policy.reminder_minutes} мин", s.policy.reminder, p, Msg.ToggleNotifyKind("reminder"))
+                            settings_switch_row(mut v, "wn_q", "Тихие часы (${s.policy.quiet_start} — ${s.policy.quiet_end})", "Не беспокоить ночью", s.policy.quiet_enabled, p, Msg.ToggleQuietHours)
+                        }
+                        6u64 => {
+                            v.text("w6_d", "Выберите тему оформления и плотность интерфейса.", muted_st)
+                            v.row("w6_sch", ui.Box { w: ui.Sizing.hug(), gap: 8.0 }) { mut v =>
+                                settings_choice_pill(mut v, "wsch_d", "Тёмная тема", s.current_scheme() is .Dark, p, Msg.SetScheme(.Dark))
+                                settings_choice_pill(mut v, "wsch_l", "Светлая тема", s.current_scheme() is .Light, p, Msg.SetScheme(.Light))
+                            }
+                            v.row("w6_den", ui.Box { w: ui.Sizing.hug(), gap: 8.0 }) { mut v =>
+                                settings_choice_pill(mut v, "wden_c", "Обычная плотность", s.settings.density != "compact", p, Msg.SetDensity("comfortable"))
+                                settings_choice_pill(mut v, "wden_k", "Компактная плотность", s.settings.density == "compact", p, Msg.SetDensity("compact"))
+                            }
+                            settings_switch_row(mut v, "w6_mot", "Уменьшенное движение", "Отключает частицы празднований", s.reduced_motion, p, Msg.ToggleReducedMotion)
+                        }
+                        _ => {
+                            v.text("w7_d", "Опционально укажите ключ PitchAPI для расширенной статистики матчей. Без ключа работают LiveScore, ESPN, Jolpica F1 и OpenF1.", muted_st)
+                            v.row("w7_pk", ui.Box { w: ui.Sizing.fill(), align: .Center, gap: 8.0 }) { mut v =>
+                                v.field("w7_in", "Ключ PitchAPI (необязательно)", s.input_pitch_api_key, ui.FieldSpec {
+                                    w: ui.Sizing.fill()
+                                    h: ui.Sizing.fixed(34.0)
+                                    style: input_st
+                                }) { move next => Msg.SetInputPitchKey(move next) }
+                                v.button_box("w7_save", "Сохранить в DPAPI", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.SavePitchKey)
+                            }
+                            v.row("w7_ls", ui.Box { w: ui.Sizing.hug(), align: .Center, gap: 6.0 }) { mut v =>
+                                v.text("l", "Live-источник:", sub_st)
+                                settings_choice_pill(mut v, "wls_a", "Авто", s.settings.live_source == "auto", p, Msg.SetLiveSource("auto"))
+                                settings_choice_pill(mut v, "wls_l", "LiveScore", s.settings.live_source == "livescore", p, Msg.SetLiveSource("livescore"))
+                                settings_choice_pill(mut v, "wls_e", "ESPN", s.settings.live_source == "espn", p, Msg.SetLiveSource("espn"))
+                            }
+                            pill_badge(mut v, "w7_st", if s.secret_pitch { "PitchAPI сохранён в DPAPI" } else { "Готово к запуску без ключа" }, p, .Win)
+                        }
+                    }
+                }
+
+                v.rect("wiz_div", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.fixed(1.0), style: div_st })
+
+                // Footer Controls
+                v.row("wiz_footer", ui.Box { w: ui.Sizing.fill(), justify: .SpaceBetween, align: .Center }) { mut v =>
+                    v.button_box("wiz_skip", "Пропустить", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.WizardSkip)
+                    v.row("wiz_nav", ui.Box { w: ui.Sizing.hug(), gap: 8.0 }) { mut v =>
+                        if step > 0u64 {
+                            v.button_box("wiz_back", "Назад", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.WizardBack)
+                        }
+                        if step < 7u64 {
+                            v.button_box("wiz_next", "Далее", ui.Sizing.hug(), ui.Sizing.hug(), pri_st, Msg.WizardNext)
+                        } else {
+                            v.button_box("wiz_done", "Завершить", ui.Sizing.hug(), ui.Sizing.hug(), pri_st, Msg.WizardFinish)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

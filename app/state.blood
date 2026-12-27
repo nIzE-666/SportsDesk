@@ -152,20 +152,20 @@ pub enum PendingIoAction {
     LoadCompetition { comp_id: str }
     LoadMatchDetail { match_id: str }
     LoadMatchH2H { match_id: str, home_id: str, away_id: str }
+    UnwatchMatch
     LoadF1Season { season: str }
     LoadF1Session { season: str, round: u64 }
-    SaveSettings { settings: sportsdesk.domain.AppSettings }
-    SaveDiary { diary: sportsdesk.domain.DiaryStore }
-    SaveTactics { tactics: sportsdesk.domain.TacticsStore }
-    SavePredictions { predictions: sportsdesk.domain.PredictionsStore }
-    SaveSpoilers { spoilers: sportsdesk.domain.SpoilerStore }
-    SaveStartLights { game: sportsdesk.domain.StartLightsGame }
-    SaveSecret { key: str, value: str }
-    ClearSecret { key: str }
+    SaveProfile
+    SavePitchKey { key: str }
+    ClearPitchKey
+    SaveKinoClient { base_url: str, client_id: str, client_secret: str }
+    ClearKinoClient
     KinoStartDeviceAuth { base_url: str, client_id: str, client_secret: str }
     KinoPollDeviceAuth
     KinoLoadChannels
     KinoLogout
+    MarkEventsRead
+    DismissCatchUp
     VideoPlay { channel_id: u64, url: str, preset: str }
     VideoStop
     VideoSetVolume { volume: f32, muted: bool }
@@ -180,7 +180,9 @@ pub enum PendingIoAction {
     DeleteOfflineSeason { comp_id: str, season: str }
     ClearCache
     CheckUpdates { endpoint: str }
+    RefreshDiagnostics
     CopyDiagnostics
+    OpenExternalUrl { url: str }
     RegisterGlobalHotkey { shortcut: str }
     SetMiniWindowOpen { open: bool }
     ShowNativeNotification { title: str, body: str }
@@ -285,9 +287,20 @@ pub struct AppState {
     pub video_pip: bool = false
     pub video_has_ffmpeg: bool = false
     pub video_error: str = ""
+    pub kino_device_code: str = ""
     pub kino_user_code: str = ""
     pub kino_verify_uri: str = ""
     pub kino_auth_pending: bool = false
+
+    // Persisted auxiliary profile fields preserved across round-trips
+    pub favorite_players: Vec<str> = []
+    pub watch_recents: Vec<u64> = []
+    pub backup_folder: str = ""
+    pub backup_enabled: bool = false
+    pub backup_last_at: i64 = 0
+    pub backup_last_file: str = ""
+    pub raw_extra_keys: Vec<(str, str)> = []
+    pub has_bootstrapped: bool = false
 
     // Tactics interaction state
     pub selected_scheme_id: str = ""
@@ -299,7 +312,7 @@ pub struct AppState {
     pub diary_draft: DiaryDraft = DiaryDraft {}
     pub diary_editor_open: bool = false
 
-    // Settings input drafts (plaintext input cleared immediately after queuing SaveSecret)
+    // Settings input drafts (plaintext input cleared immediately after queuing secret update)
     pub input_pitch_api_key: str = ""
     pub input_kino_base_url: str = "https://api.service-kp.com"
     pub input_kino_client_id: str = ""
@@ -382,9 +395,10 @@ pub enum Msg {
     VideoStateChanged { state: VideoPlaybackState, error: str }
     KinoStartAuth
     KinoPollAuth
-    KinoAuthCodeReceived { user_code: str, verify_uri: str }
+    KinoAuthCodeReceived { device_code: str, user_code: str, verify_uri: str }
     KinoAuthSucceeded
     KinoAuthFailed(str)
+    KinoLoadChannels
     KinoLogout
     ChannelsLoaded(Vec<sportsdesk.domain.KinoChannel>)
 
@@ -403,6 +417,7 @@ pub enum Msg {
     OpenDiaryNew(str)
     OpenDiaryEdit(str)
     CloseDiaryEditor
+    SetDiaryDraftSport(str)
     SetDiaryDraftTitle(str)
     SetDiaryDraftDate(str)
     SetDiaryDraftNote(str)
@@ -489,7 +504,9 @@ pub enum Msg {
     SaveOfflineSeason
     DeleteOfflineSeason { comp_id: str, season: str }
     ClearCache
+    RefreshDiagnostics
     CopyDiagnostics
+    OpenExternalUrl(str)
 
     // Backend data ingestion & keyboard globals
     RefreshNow
@@ -765,7 +782,139 @@ priv fn sync_settings_from_subconfigs(mut s: AppState) {
     s.settings.atmosphere = s.atmosphere.clone()
     s.settings.notifications = s.policy.clone()
     s.settings.onboarding = s.onboarding
-    s.pending_actions.push(PendingIoAction.SaveSettings { settings: s.settings.clone() })
+    s.pending_actions.push(PendingIoAction.SaveProfile)
+}
+
+/// Formats UTC epoch milliseconds into `"YYYY-MM-DD"`.
+pub fn ymd_from_utc_ms(ms: i64) -> str {
+    if ms <= 0 { return "2026-04-14" }
+    let (y, m, d, _, _, _) = sportsdesk.domain.utc_parts_from_ms(ms)
+    let y_c = if y < 0 { 0 } else if y > 9999 { 9999 } else { y }
+    let m_c = if m < 1 { 1 } else if m > 12 { 12 } else { m }
+    let d_c = if d < 1 { 1 } else if d > 31 { 31 } else { d }
+    let out = std.bytes.Bytes.with_capacity(10u64)
+    out.push_byte('0' + ((y_c / 1000) % 10).to_u8())
+    out.push_byte('0' + ((y_c / 100) % 10).to_u8())
+    out.push_byte('0' + ((y_c / 10) % 10).to_u8())
+    out.push_byte('0' + (y_c % 10).to_u8())
+    out.push_byte('-')
+    out.push_byte('0' + (m_c / 10).to_u8())
+    out.push_byte('0' + (m_c % 10).to_u8())
+    out.push_byte('-')
+    out.push_byte('0' + (d_c / 10).to_u8())
+    out.push_byte('0' + (d_c % 10).to_u8())
+    out.into_str() ?? "2026-04-14"
+}
+
+priv fn state_comp_enabled(s: AppState, comp_id: str) -> bool {
+    if !s.modules.football { return false }
+    if comp_id == "l_0bfbkO" || comp_id == "l_38d9HA" || comp_id == "l_2WZ2tt" {
+        return s.modules.ucl
+    }
+    true
+}
+
+/// Builds the complete Viewing Planner event list from loaded `s.matches` and `s.f1_calendar`
+/// merged with `s.planner_priorities` and any seeded `s.planner_events`, sorted chronologically.
+pub fn build_effective_planner_events(s: AppState) -> Vec<sportsdesk.domain.PlanEvent> {
+    let today_ymd = ymd_from_utc_ms(s.now_ms)
+    let base_day_ms = sportsdesk.domain.parse_date_midnight_ms(today_ymd) ?? s.now_ms
+    let window_end_ms = base_day_ms + 7 * sportsdesk.domain.MS_PER_DAY
+
+    let out: Vec<sportsdesk.domain.PlanEvent> = []
+    let seen_ids: Vec<str> = []
+
+    // 1. Football matches within 7-day window, currently live, or explicitly prioritized
+    for m in s.matches {
+        if !state_comp_enabled(s, m.competition_id) { continue }
+        let pid = "football:${m.id}"
+        if seen_ids.contains(pid) { continue }
+        let prio = s.planner_priorities.lookup(pid) ?? sportsdesk.domain.PlanPriority.Normal
+        let has_prio = !(prio is .Normal)
+        let in_window = !(m.phase is .Finished || m.phase is .Cancelled)
+            && m.kickoff_ms > 0
+            && ((m.phase is .Live) || (m.kickoff_ms >= base_day_ms && m.kickoff_ms < window_end_ms))
+        if has_prio || in_window {
+            let sub = if !m.round_name.is_empty() {
+                "${m.competition_name} · ${m.round_name}"
+            } else {
+                m.competition_name.clone()
+            }
+            seen_ids.push(pid.clone())
+            out.push(sportsdesk.domain.PlanEvent {
+                id: pid
+                sport: "football"
+                title: "${m.home.name} — ${m.away.name}"
+                subtitle: sub
+                session_id: ""
+                start_ms: m.kickoff_ms
+                duration_min: 120u64
+                all_day_date: if m.kickoff_ms <= 0 { m.date.clone() } else { "" }
+                priority: prio
+                is_live: m.phase is .Live
+            })
+        }
+    }
+
+    // 2. Formula 1 weekend sessions within 7-day window or explicitly prioritized
+    if s.modules.f1 {
+        for gp in s.f1_calendar {
+            let seas = if !gp.season.is_empty() { gp.season } else { s.selected_f1_season }
+            let gp_title = if !gp.title_ru.is_empty() {
+                gp.title_ru.clone()
+            } else {
+                sportsdesk.domain.translate_gp_name(gp.race_name)
+            }
+            for ses in gp.sessions {
+                let pid = "f1:$seas:${gp.round}:${ses.id}"
+                if seen_ids.contains(pid) { continue }
+                let prio = s.planner_priorities.lookup(pid) ?? sportsdesk.domain.PlanPriority.Normal
+                let has_prio = !(prio is .Normal)
+                let in_window = ses.start_ms >= base_day_ms && ses.start_ms < window_end_ms
+                if has_prio || in_window {
+                    let sub = if !gp.circuit_name.is_empty() {
+                        "Формула 1 · ${gp.circuit_name}"
+                    } else {
+                        "Формула 1"
+                    }
+                    seen_ids.push(pid.clone())
+                    out.push(sportsdesk.domain.PlanEvent {
+                        id: pid
+                        sport: "f1"
+                        title: "$gp_title · ${ses.label_ru}"
+                        subtitle: sub
+                        session_id: ses.id.clone()
+                        start_ms: ses.start_ms
+                        duration_min: sportsdesk.domain.default_event_duration_min("f1", ses.id)
+                        all_day_date: if ses.start_ms <= 0 { ses.date.clone() } else { "" }
+                        priority: prio
+                        is_live: false
+                    })
+                }
+            }
+        }
+    }
+
+    // 3. Merge any seeded/custom planner_events not already covered above
+    for ev in s.planner_events {
+        if seen_ids.contains(ev.id) { continue }
+        let prio = s.planner_priorities.lookup(ev.id) ?? ev.priority
+        seen_ids.push(ev.id.clone())
+        let merged = ev.clone()
+        merged.priority = prio
+        out.push(merged)
+    }
+
+    out.sort_by { a, b =>
+        if a.start_ms < b.start_ms {
+            .Less
+        } else if a.start_ms > b.start_ms {
+            .Greater
+        } else {
+            sportsdesk.domain.cmp_str(a.id, b.id)
+        }
+    }
+    out
 }
 
 priv fn push_toast(mut s: AppState, text: str, is_error: bool) {
@@ -834,9 +983,11 @@ priv fn recompute_live_and_standings(mut s: AppState) {
         }
     }
     s.live_matches = live
-    let calc = sportsdesk.domain.compute_standings(s.matches, s.selected_comp_id, s.standings_filter)
-    if !calc.is_empty() {
-        s.standings = calc
+    if s.standings.is_empty() || s.standings_filter != "all" {
+        let calc = sportsdesk.domain.compute_standings(s.matches, s.selected_comp_id, s.standings_filter)
+        if !calc.is_empty() && s.standings_filter == "all" {
+            s.standings = calc
+        }
     }
     s.bracket = sportsdesk.domain.build_knockout_bracket(s.matches)
 }
@@ -858,14 +1009,19 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
     match msg {
         .GoSection(sec) => {
             s.section = sec
-            if !(sec is .Football) {
+            s.events_open = false
+            if !(sec is .Football) && s.selected_match_id.is_some() {
                 s.selected_match_id = .None
+                s.pending_actions.push(PendingIoAction.UnwatchMatch)
             }
         }
         .SetTodayTab(tab) => { s.today_tab = tab }
         .SetFootballTab(tab) => {
             s.football_tab = tab
-            s.selected_match_id = .None
+            if s.selected_match_id.is_some() {
+                s.selected_match_id = .None
+                s.pending_actions.push(PendingIoAction.UnwatchMatch)
+            }
         }
         .SetMatchDetailTab(tab) => { s.match_detail_tab = tab }
         .SetF1Tab(tab) => { s.f1_tab = tab }
@@ -878,7 +1034,12 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
         .SelectCompetition(comp_id) => {
             s.selected_comp_id = comp_id.clone()
             s.section = .Football
-            s.selected_match_id = .None
+            s.events_open = false
+            if s.selected_match_id.is_some() {
+                s.selected_match_id = .None
+                s.pending_actions.push(PendingIoAction.UnwatchMatch)
+            }
+            s.standings = []
             recompute_live_and_standings(mut s)
             s.pending_actions.push(PendingIoAction.LoadCompetition { comp_id: comp_id.clone() })
         }
@@ -886,6 +1047,7 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
         .OpenMatch(match_id) => {
             s.selected_match_id = .Some(match_id.clone())
             s.section = .Football
+            s.events_open = false
             s.match_detail_tab = .Overview
             s.selected_shot_idx = .None
             s.selected_momentum_min = 0u64
@@ -899,24 +1061,36 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
             }
         }
 
-        .CloseMatch => { s.selected_match_id = .None }
+        .CloseMatch => {
+            s.selected_match_id = .None
+            s.pending_actions.push(PendingIoAction.UnwatchMatch)
+        }
         .SelectClub(club_id) => {
             s.selected_club_id = club_id.clone()
             if club_id.is_some() {
+                if s.selected_match_id.is_some() {
+                    s.selected_match_id = .None
+                    s.pending_actions.push(PendingIoAction.UnwatchMatch)
+                }
                 s.section = .Football
                 s.football_tab = .Clubs
+                s.events_open = false
             }
         }
         .SelectPlayer(pid) => {
             s.selected_player_id = .Some(pid.clone())
+            if s.selected_match_id.is_some() {
+                s.selected_match_id = .None
+                s.pending_actions.push(PendingIoAction.UnwatchMatch)
+            }
             s.section = .Football
             s.football_tab = .Players
+            s.events_open = false
         }
         .SetComparePlayer(pid) => { s.compare_player_id = pid.clone() }
 
         .SetStandingsFilter(filter) => {
             s.standings_filter = filter.clone()
-            s.standings = sportsdesk.domain.compute_standings(s.matches, s.selected_comp_id, s.standings_filter)
         }
         .SetMatchPhaseFilter(filter) => { s.match_phase_filter = filter.clone() }
         .SelectShot(idx) => { s.selected_shot_idx = idx }
@@ -925,7 +1099,7 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
         .ToggleFootballSpoiler(match_id) => {
             let key = sportsdesk.domain.football_spoiler_key(match_id)
             let hidden = s.spoilers.toggle(key, s.now_ms)
-            s.pending_actions.push(PendingIoAction.SaveSpoilers { spoilers: s.spoilers.clone() })
+            s.pending_actions.push(PendingIoAction.SaveProfile)
             push_toast(mut s, if hidden { "Счёт скрыт от спойлеров" } else { "Спойлер снят" }, false)
         }
 
@@ -956,7 +1130,7 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
         .ToggleF1Spoiler { season, round } => {
             let key = sportsdesk.domain.f1_spoiler_key(season, round)
             let hidden = s.spoilers.toggle(key, s.now_ms)
-            s.pending_actions.push(PendingIoAction.SaveSpoilers { spoilers: s.spoilers.clone() })
+            s.pending_actions.push(PendingIoAction.SaveProfile)
             push_toast(mut s, if hidden { "Итоги Гран-при скрыты" } else { "Спойлер Гран-при снят" }, false)
         }
 
@@ -967,11 +1141,13 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
                     s.planner_events[i].priority = priority
                 }
             }
+            s.pending_actions.push(PendingIoAction.SaveProfile)
         }
         .TogglePlannerFavorites => { s.planner_only_favorites = !s.planner_only_favorites }
         .ExportPlannerIcs => {
             let rem = sportsdesk.domain.effective_reminder_minutes(s.policy)
-            let ics = sportsdesk.domain.generate_ics(s.planner_events, rem)
+            let events = build_effective_planner_events(s)
+            let ics = sportsdesk.domain.generate_ics(events, rem)
             s.pending_actions.push(PendingIoAction.ExportIcs { ics_content: ics })
             push_toast(mut s, "Календарь .ics подготовлен к экспорту", false)
         }
@@ -979,6 +1155,13 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
         .SelectChannel(cid) => {
             s.active_channel_id = .Some(cid)
             s.section = .Watch
+            let next_rec: Vec<u64> = [cid]
+            for prev_id in s.watch_recents {
+                if prev_id != cid && next_rec.len() < 10u64 {
+                    next_rec.push(prev_id)
+                }
+            }
+            s.watch_recents = next_rec
             let url = ""
             for ch in s.kino_channels {
                 if ch.id == cid {
@@ -1005,6 +1188,7 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
             }
             if !found { next.push(cid) }
             s.favorite_channel_ids = next
+            s.pending_actions.push(PendingIoAction.SaveProfile)
         }
         .VideoTogglePlay => {
             if s.video_playing {
@@ -1071,13 +1255,15 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
         .KinoPollAuth => {
             s.pending_actions.push(PendingIoAction.KinoPollDeviceAuth)
         }
-        .KinoAuthCodeReceived { user_code, verify_uri } => {
+        .KinoAuthCodeReceived { device_code, user_code, verify_uri } => {
+            s.kino_device_code = device_code.clone()
             s.kino_user_code = user_code.clone()
             s.kino_verify_uri = verify_uri.clone()
             s.kino_auth_pending = true
         }
         .KinoAuthSucceeded => {
             s.kino_auth_pending = false
+            s.kino_device_code = ""
             s.kino_user_code = ""
             s.kino_verify_uri = ""
             s.secret_kino = true
@@ -1088,9 +1274,14 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
             s.kino_auth_pending = false
             push_toast(mut s, "Ошибка KinoPub: $err", true)
         }
+        .KinoLoadChannels => {
+            s.pending_actions.push(PendingIoAction.KinoLoadChannels)
+            push_toast(mut s, "Обновление каналов KinoPub...", false)
+        }
         .KinoLogout => {
             s.secret_kino = false
             s.kino_auth_pending = false
+            s.kino_device_code = ""
             s.kino_user_code = ""
             s.kino_verify_uri = ""
             s.video_playing = false
@@ -1166,12 +1357,50 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
         .SetDiaryFilterTag(tag) => { s.diary_filter.tag = tag.clone() }
         .OpenDiaryNew(sport) => {
             let sp = if sport == "f1" { "f1" } else { "football" }
+            let today_ymd = ymd_from_utc_ms(s.now_ms)
+            let prefill_title = if sp == "football" {
+                if s.selected_match_id is .Some(mid) {
+                    if s.match_detail is .Some(b) && b.fixture.id == mid {
+                        "${b.fixture.home.name} — ${b.fixture.away.name}"
+                    } else if find_match_by_id(s.matches, mid) is .Some(m) {
+                        "${m.home.name} — ${m.away.name}"
+                    } else {
+                        ""
+                    }
+                } else if !(s.section is .My) && s.match_detail is .Some(b) {
+                    "${b.fixture.home.name} — ${b.fixture.away.name}"
+                } else {
+                    ""
+                }
+            } else if !(s.section is .My) {
+                for gp in s.f1_calendar {
+                    if gp.round == s.selected_f1_round {
+                        let gp_nm = if !gp.title_ru.is_empty() {
+                            gp.title_ru.clone()
+                        } else {
+                            sportsdesk.domain.translate_gp_name(gp.race_name)
+                        }
+                        break gp_nm
+                    }
+                } else {
+                    ""
+                }
+            } else {
+                ""
+            }
+            if s.selected_match_id.is_some() {
+                s.selected_match_id = .None
+                s.pending_actions.push(PendingIoAction.UnwatchMatch)
+            }
+            s.section = .My
+            s.my_tab = .Diary
+            s.events_open = false
             s.diary_draft = DiaryDraft {
                 editing_id: ""
                 sport: sp.clone()
-                title: ""
+                title: prefill_title
                 season: if sp == "f1" { s.selected_f1_season.clone() } else { "2025/2026" }
-                watched_on: "2026-04-14"
+                watched_on: today_ymd
                 note: ""
                 tags_text: ""
                 rating: .Some(8u64)
@@ -1197,6 +1426,11 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
             }
         }
         .CloseDiaryEditor => { s.diary_editor_open = false }
+        .SetDiaryDraftSport(sport) => {
+            let sp = if sport == "f1" { "f1" } else { "football" }
+            s.diary_draft.sport = sp.clone()
+            s.diary_draft.season = if sp == "f1" { s.selected_f1_season.clone() } else { "2025/2026" }
+        }
         .SetDiaryDraftTitle(t) => { s.diary_draft.title = t.clone() }
         .SetDiaryDraftDate(d) => { s.diary_draft.watched_on = d.clone() }
         .SetDiaryDraftNote(n) => { s.diary_draft.note = n.clone() }
@@ -1226,7 +1460,7 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
             match res {
                 .Ok(_) => {
                     s.diary_editor_open = false
-                    s.pending_actions.push(PendingIoAction.SaveDiary { diary: s.diary.clone() })
+                    s.pending_actions.push(PendingIoAction.SaveProfile)
                     push_toast(mut s, "Запись в дневнике сохранена", false)
                 }
                 .Err(err) => {
@@ -1245,7 +1479,7 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
             match res {
                 .Ok(removed) => {
                     if removed {
-                        s.pending_actions.push(PendingIoAction.SaveDiary { diary: s.diary.clone() })
+                        s.pending_actions.push(PendingIoAction.SaveProfile)
                         push_toast(mut s, "Запись удалена из дневника", false)
                     }
                 }
@@ -1266,7 +1500,7 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
         .StartLightsPress => {
             let st = s.start_lights.press(s.now_ms)
             if st is .Finished || st is .FalseStart {
-                s.pending_actions.push(PendingIoAction.SaveStartLights { game: s.start_lights.clone() })
+                s.pending_actions.push(PendingIoAction.SaveProfile)
             }
         }
         .StartLightsReset => {
@@ -1301,7 +1535,7 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
                 )
                 match res {
                     .Ok(_) => {
-                        s.pending_actions.push(PendingIoAction.SavePredictions { predictions: s.predictions.clone() })
+                        s.pending_actions.push(PendingIoAction.SaveProfile)
                         push_toast(mut s, "Прогноз ${m.home.name} ${s.pred_draft_home}:${s.pred_draft_away} ${m.away.name} сохранён", false)
                     }
                     .Err(err) => {
@@ -1329,7 +1563,7 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
                 let sid = "scheme_${bundle.fixture.id}_${s.tactics.schemes.len()}"
                 let title = "${bundle.fixture.home.name} — ${bundle.fixture.away.name}"
                 let sc = sportsdesk.domain.scheme_from_lineup(
-                    sid.clone(),
+                    sid,
                     title,
                     bundle.fixture.id,
                     bundle.fixture.home.id,
@@ -1342,9 +1576,13 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
                 match res {
                     .Ok(_) => {
                         s.selected_scheme_id = sid
+                        if s.selected_match_id.is_some() {
+                            s.selected_match_id = .None
+                            s.pending_actions.push(PendingIoAction.UnwatchMatch)
+                        }
                         s.section = .My
                         s.my_tab = .Schemes
-                        s.pending_actions.push(PendingIoAction.SaveTactics { tactics: s.tactics.clone() })
+                        s.pending_actions.push(PendingIoAction.SaveProfile)
                         push_toast(mut s, "Схема создана из составов матча", false)
                     }
                     .Err(_) => {
@@ -1366,7 +1604,7 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
             if find_scheme_idx(s.tactics, s.selected_scheme_id) is .Some(idx) {
                 let moved = sportsdesk.domain.move_player(mut s.tactics.schemes[idx], key, pos)
                 if moved {
-                    s.pending_actions.push(PendingIoAction.SaveTactics { tactics: s.tactics.clone() })
+                    s.pending_actions.push(PendingIoAction.SaveProfile)
                 }
             }
         }
@@ -1383,7 +1621,7 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
                         s.tactic_arrow_start = .None
                         match res {
                             .Ok(_) => {
-                                s.pending_actions.push(PendingIoAction.SaveTactics { tactics: s.tactics.clone() })
+                                s.pending_actions.push(PendingIoAction.SaveProfile)
                             }
                             .Err(.ArrowLimitExceeded) => { push_toast(mut s, "Достигнут лимит 80 стрелок", true) }
                             .Err(.TooShortArrow) => { push_toast(mut s, "Стрелка слишком короткая", true) }
@@ -1395,7 +1633,7 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
                 } else if s.selected_player_key is .Some(pk) {
                     let moved = sportsdesk.domain.move_player(mut s.tactics.schemes[idx], pk, .Some(pt))
                     if moved {
-                        s.pending_actions.push(PendingIoAction.SaveTactics { tactics: s.tactics.clone() })
+                        s.pending_actions.push(PendingIoAction.SaveProfile)
                     }
                 }
             }
@@ -1404,7 +1642,7 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
             if find_scheme_idx(s.tactics, s.selected_scheme_id) is .Some(idx) {
                 let removed = sportsdesk.domain.undo_arrow(mut s.tactics.schemes[idx])
                 if removed {
-                    s.pending_actions.push(PendingIoAction.SaveTactics { tactics: s.tactics.clone() })
+                    s.pending_actions.push(PendingIoAction.SaveProfile)
                 }
             }
         }
@@ -1412,12 +1650,12 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
             if find_scheme_idx(s.tactics, s.selected_scheme_id) is .Some(idx) {
                 sportsdesk.domain.reset_scheme(mut s.tactics.schemes[idx])
                 s.tactic_arrow_start = .None
-                s.pending_actions.push(PendingIoAction.SaveTactics { tactics: s.tactics.clone() })
+                s.pending_actions.push(PendingIoAction.SaveProfile)
                 push_toast(mut s, "Схема сброшена к исходной расстановке", false)
             }
         }
         .SaveTactics => {
-            s.pending_actions.push(PendingIoAction.SaveTactics { tactics: s.tactics.clone() })
+            s.pending_actions.push(PendingIoAction.SaveProfile)
             push_toast(mut s, "Тактические схемы сохранены", false)
         }
 
@@ -1433,6 +1671,13 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
         .ActivateSearchItem(item) => {
             s.search_open = false
             s.search_query = ""
+            if item.kind != "events" && item.target_id != "events" {
+                s.events_open = false
+            }
+            if item.kind != "match" && s.selected_match_id.is_some() {
+                s.selected_match_id = .None
+                s.pending_actions.push(PendingIoAction.UnwatchMatch)
+            }
             match item.kind {
                 "section" => {
                     match item.target_id {
@@ -1506,7 +1751,7 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
                     s.selected_comp_id = item.target_id.clone()
                     s.section = .Football
                     s.football_tab = .Matches
-                    s.selected_match_id = .None
+                    s.standings = []
                     recompute_live_and_standings(mut s)
                     s.pending_actions.push(PendingIoAction.LoadCompetition { comp_id: item.target_id.clone() })
                 }
@@ -1546,9 +1791,16 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
             for i in 0u64..s.events.len() {
                 s.events[i].read = true
             }
+            s.pending_actions.push(PendingIoAction.MarkEventsRead)
         }
-        .ClearEvents => { s.events = [] }
-        .DismissCatchUp => { s.catchup = .None }
+        .ClearEvents => {
+            s.events = []
+            s.pending_actions.push(PendingIoAction.MarkEventsRead)
+        }
+        .DismissCatchUp => {
+            s.catchup = .None
+            s.pending_actions.push(PendingIoAction.DismissCatchUp)
+        }
         .ToggleMiniWindow => {
             s.mini_open = !s.mini_open
             s.pending_actions.push(PendingIoAction.SetMiniWindowOpen { open: s.mini_open })
@@ -1753,30 +2005,33 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
         .SavePitchKey => {
             let key = s.input_pitch_api_key.trim()
             if !key.is_empty() {
-                s.pending_actions.push(PendingIoAction.SaveSecret { key: "pitch_api_key", value: key })
+                s.pending_actions.push(PendingIoAction.SavePitchKey { key })
                 s.input_pitch_api_key = ""
-                s.secret_pitch = true
-                push_toast(mut s, "Ключ PitchAPI зашифрован и сохранён", false)
+                push_toast(mut s, "Сохранение ключа PitchAPI...", false)
+            } else {
+                push_toast(mut s, "Введите ключ PitchAPI", true)
             }
         }
         .ClearPitchKey => {
             s.input_pitch_api_key = ""
-            s.secret_pitch = false
-            s.pending_actions.push(PendingIoAction.ClearSecret { key: "pitch_api_key" })
-            push_toast(mut s, "Ключ PitchAPI удалён", false)
+            s.pending_actions.push(PendingIoAction.ClearPitchKey)
         }
         .SetInputKinoBaseUrl(u) => { s.input_kino_base_url = u.clone() }
         .SetInputKinoClientId(id) => { s.input_kino_client_id = id.clone() }
         .SetInputKinoClientSecret(sec) => { s.input_kino_client_secret = sec.clone() }
         .SaveKinoClient => {
+            let base_raw = s.input_kino_base_url.trim()
+            let base_url = if base_raw.is_empty() { "https://api.service-kp.com" } else { base_raw }
             let cid = s.input_kino_client_id.trim()
             let csec = s.input_kino_client_secret.trim()
             if !cid.is_empty() && !csec.is_empty() {
-                s.pending_actions.push(PendingIoAction.SaveSecret { key: "kino_client_id", value: cid })
-                s.pending_actions.push(PendingIoAction.SaveSecret { key: "kino_client_secret", value: csec })
+                s.pending_actions.push(PendingIoAction.SaveKinoClient {
+                    base_url
+                    client_id: cid
+                    client_secret: csec
+                })
                 s.input_kino_client_secret = ""
-                s.secret_kino_client = true
-                push_toast(mut s, "Данные клиента KinoPub сохранены", false)
+                push_toast(mut s, "Сохранение настроек клиента KinoPub...", false)
             } else {
                 push_toast(mut s, "Укажите Client ID и Client Secret", true)
             }
@@ -1784,10 +2039,7 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
         .ClearKinoClient => {
             s.input_kino_client_id = ""
             s.input_kino_client_secret = ""
-            s.secret_kino_client = false
-            s.pending_actions.push(PendingIoAction.ClearSecret { key: "kino_client_id" })
-            s.pending_actions.push(PendingIoAction.ClearSecret { key: "kino_client_secret" })
-            push_toast(mut s, "Данные клиента KinoPub удалены", false)
+            s.pending_actions.push(PendingIoAction.ClearKinoClient)
         }
         .SetInputShortcut(sc) => { s.input_shortcut = sc.clone() }
         .ApplyGlobalShortcut => {
@@ -1802,6 +2054,7 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
         .SetInputUpdateEndpoint(ep) => { s.input_update_endpoint = ep.clone() }
         .CheckUpdates => {
             s.update_status = "Проверка обновлений..."
+            s.pending_actions.push(PendingIoAction.SaveProfile)
             s.pending_actions.push(PendingIoAction.CheckUpdates { endpoint: s.input_update_endpoint.clone() })
         }
         .ExportProfile => { s.pending_actions.push(PendingIoAction.ExportProfile) }
@@ -1829,11 +2082,19 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
         }
         .ClearCache => {
             s.pending_actions.push(PendingIoAction.ClearCache)
-            push_toast(mut s, "Кэш данных очищен", false)
+            push_toast(mut s, "Очистка кэша данных...", false)
+        }
+        .RefreshDiagnostics => {
+            s.pending_actions.push(PendingIoAction.RefreshDiagnostics)
         }
         .CopyDiagnostics => {
             s.pending_actions.push(PendingIoAction.CopyDiagnostics)
-            push_toast(mut s, "Диагностика скопирована (без секретов)", false)
+        }
+        .OpenExternalUrl(url) => {
+            let trimmed = url.trim()
+            if !trimmed.is_empty() {
+                s.pending_actions.push(PendingIoAction.OpenExternalUrl { url: trimmed })
+            }
         }
 
         .RefreshNow => {
@@ -1901,6 +2162,7 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
                 s.wizard_open = false
             } else if s.selected_match_id.is_some() {
                 s.selected_match_id = .None
+                s.pending_actions.push(PendingIoAction.UnwatchMatch)
             }
         }
         .Noop => ()

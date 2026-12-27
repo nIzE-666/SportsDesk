@@ -134,7 +134,14 @@ test "url scheme allowlist rejects dangerous schemes" {
         assert !DesktopHost.open_url("ftp://example.com/file")
         assert !DesktopHost.open_url("cmd.exe /c calc")
         assert !DesktopHost.open_url("https://example.com/\r\nX-Inject: 1")
+        assert !DesktopHost.open_url("https://example.com/a b")
+        assert !DesktopHost.open_url(" https://example.com/")
         assert !DesktopHost.open_url("")
+
+        let space_bs: Vec<u8> = std.bytes.of_str("https://example.com/a b")
+        let lead_bs: Vec<u8> = std.bytes.of_str(" https://example.com/")
+        assert Win32Sys.open_url(space_bs.view_of()) == 1
+        assert Win32Sys.open_url(lead_bs.view_of()) == 1
 
         let app_dir: str = DesktopHost.app_data_dir()
         let sec_dir: str = DesktopHost.secrets_dir()
@@ -256,6 +263,8 @@ test "memory secret store desktop host audio silent and video stub" {
         assert DesktopHost.secrets_dir() == "C:\\secrets"
         assert DesktopHost.open_url("https://sportsdesk.local")
         assert !DesktopHost.open_url("file:///C:/Windows/calc.exe")
+        assert !DesktopHost.open_url("https://sportsdesk.local/a b")
+        assert !DesktopHost.open_url(" https://sportsdesk.local")
         assert DesktopMemoryControl.opened_urls().len() == 1
         assert DesktopHost.notify("Гол!", "Реал 1:0")
         assert DesktopMemoryControl.notifications().len() == 1
@@ -301,16 +310,35 @@ test "memory secret store desktop host audio silent and video stub" {
 test "video ffmpeg probe and url validation" {
     provide { Win32Sys, VideoHost.Ffmpeg } {
         let has_ff: u32 = Win32Sys.video_has_ffmpeg()
-        assert has_ff == 0 || has_ff == 1
         assert VideoHost.has_ffmpeg() == (has_ff != 0)
-        // Dangerous URL schemes and invalid dimensions always rejected immediately.
+        // Dangerous URL schemes, spaces, quotes, backslashes, and invalid dimensions rejected immediately.
         assert !VideoHost.start("file:///C:/Windows/calc.exe", 640, 360, VIDEO_PRESET_FAST)
         assert !VideoHost.start("javascript:alert(1)", 640, 360, VIDEO_PRESET_FAST)
         assert !VideoHost.start("https://example.com/a b.m3u8", 640, 360, VIDEO_PRESET_FAST)
         assert !VideoHost.start("https://example.com/live.m3u8", 4, 4, VIDEO_PRESET_FAST)
+        assert !VideoHost.start("https://example.com/live\\", 640, 360, VIDEO_PRESET_FAST)
+        assert !VideoHost.start("https://example.com/a\"b.m3u8", 640, 360, VIDEO_PRESET_FAST)
+
+        // Verify raw C validator returns 1 (invalid URL) even when ffmpeg is absent.
+        let trailing_bs: Vec<u8> = std.bytes.of_str("https://example.com/live\\")
+        let quote_bs: Vec<u8> = std.bytes.of_str("https://example.com/a\"b.m3u8")
+        assert Win32Sys.video_start(trailing_bs.view_of(), 640, 360, VIDEO_PRESET_FAST) == 1
+        assert Win32Sys.video_start(quote_bs.view_of(), 640, 360, VIDEO_PRESET_FAST) == 1
+
         let dst: std.bytes.Bytes = std.bytes.Bytes.zeroed(64)
         let p = VideoHost.poll(0, mut dst.slice_mut(0, 64))
         assert !p.updated && p.state == VIDEO_STATE_STOPPED
         VideoHost.stop()
+    }
+}
+
+test "tray rapid init and shutdown cycle" {
+    provide { Win32Sys, DesktopHost.Win32 } {
+        for _i in 0..5 {
+            assert DesktopHost.tray_init(false)
+            assert DesktopHost.tray_poll() == TRAY_ACTION_NONE
+            DesktopHost.tray_shutdown()
+        }
+        DesktopHost.tray_shutdown()
     }
 }

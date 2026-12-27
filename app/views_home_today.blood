@@ -1,0 +1,1158 @@
+/// Native Direct3D 12 views for «Главное» (`draw_home_view`) and «Сегодня» (`draw_today_view`).
+/// All copy is idiomatic Russian (`ru-RU`), spoiler-aware via `SpoilerStore`, and strictly uses
+/// `sportsdesk.app` theme styles and `sportsdesk.domain` helpers without nested full-height scrolls.
+namespace sportsdesk.app
+
+// ---------------------------------------------------------------------------
+// Private Formatting & Domain Helpers (prefixed `ht_` to avoid package collisions)
+// ---------------------------------------------------------------------------
+
+priv fn ht_push_2digits(mut out: std.bytes.Bytes, v: i64) {
+    let n = if v < 0 { 0 } else if v > 99 { 99 } else { v }
+    out.push_byte('0' + (n / 10).to_u8())
+    out.push_byte('0' + (n % 10).to_u8())
+}
+
+priv fn ht_push_4digits(mut out: std.bytes.Bytes, v: i64) {
+    let n = if v < 0 { 0 } else if v > 9999 { 9999 } else { v }
+    out.push_byte('0' + ((n / 1000) % 10).to_u8())
+    out.push_byte('0' + ((n / 100) % 10).to_u8())
+    out.push_byte('0' + ((n / 10) % 10).to_u8())
+    out.push_byte('0' + (n % 10).to_u8())
+}
+
+priv fn ht_ymd_from_ms(ms: i64) -> str {
+    if ms <= 0 { return "" }
+    let (y, m, d, _, _, _) = sportsdesk.domain.utc_parts_from_ms(ms)
+    let out = std.bytes.Bytes.with_capacity(10u64)
+    ht_push_4digits(mut out, y)
+    out.push_byte('-')
+    ht_push_2digits(mut out, m)
+    out.push_byte('-')
+    ht_push_2digits(mut out, d)
+    out.into_str() ?? ""
+}
+
+priv fn ht_hm_from_ms(ms: i64) -> str {
+    if ms <= 0 { return "—:—" }
+    let (_, _, _, h, mi, _) = sportsdesk.domain.utc_parts_from_ms(ms)
+    let out = std.bytes.Bytes.with_capacity(5u64)
+    ht_push_2digits(mut out, h)
+    out.push_byte(':')
+    ht_push_2digits(mut out, mi)
+    out.into_str() ?? "—:—"
+}
+
+priv fn ht_month_short_ru(m: i64) -> str {
+    match m {
+        1 => "янв"
+        2 => "фев"
+        3 => "мар"
+        4 => "апр"
+        5 => "май"
+        6 => "июн"
+        7 => "июл"
+        8 => "авг"
+        9 => "сен"
+        10 => "окт"
+        11 => "ноя"
+        12 => "дек"
+        _ => ""
+    }
+}
+
+priv fn ht_short_date_ru(ymd: str) -> str {
+    let .Some(ms) = sportsdesk.domain.parse_date_midnight_ms(ymd) else {
+        return if ymd.is_empty() { "—" } else { ymd.clone() }
+    }
+    let (_, m, d, _, _, _) = sportsdesk.domain.utc_parts_from_ms(ms)
+    "$d ${ht_month_short_ru(m)}"
+}
+
+priv fn ht_weekday_ru(ms: i64) -> str {
+    let total_sec = if ms >= 0 { ms / 1000 } else { (ms - 999) / 1000 }
+    let days = if total_sec >= 0 { total_sec / 86_400 } else { (total_sec - 86_399) / 86_400 }
+    // 1970-01-01 (days == 0) was Thursday -> index 3 (Mon=0..Sun=6).
+    let idx = ((days % 7) + 10) % 7
+    match idx {
+        0 => "Пн"
+        1 => "Вт"
+        2 => "Ср"
+        3 => "Чт"
+        4 => "Пт"
+        5 => "Сб"
+        _ => "Вс"
+    }
+}
+
+priv fn ht_match_ymd(m: sportsdesk.domain.Match) -> str {
+    if !m.date.is_empty() {
+        m.date.clone()
+    } else if m.kickoff_ms > 0 {
+        ht_ymd_from_ms(m.kickoff_ms)
+    } else {
+        ""
+    }
+}
+
+priv fn ht_comp_enabled(s: AppState, comp_id: str) -> bool {
+    if !s.modules.football { return false }
+    if comp_id == "l_0bfbkO" || comp_id == "l_38d9HA" || comp_id == "l_2WZ2tt" {
+        return s.modules.ucl
+    }
+    true
+}
+
+priv fn ht_comp_short_ru(comp_id: str, fallback: str) -> str {
+    if sportsdesk.domain.find_competition(comp_id) is .Some(c) {
+        c.short_ru.clone()
+    } else if !fallback.is_empty() {
+        fallback.clone()
+    } else {
+        "Футбол"
+    }
+}
+
+priv fn ht_is_favorite_team(s: AppState, team: sportsdesk.domain.TeamRef) -> bool {
+    if !team.id.is_empty() && s.settings.favorite_team_ids.contains(team.id) {
+        return true
+    }
+    for fnm in s.settings.favorite_team_names {
+        if sportsdesk.domain.team_matches_favorite(team.name, fnm) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn ht_is_favorite_match(s: AppState, m: sportsdesk.domain.Match) -> bool {
+    ht_is_favorite_team(s, m.home) || ht_is_favorite_team(s, m.away)
+}
+
+priv fn ht_standing_pos(s: AppState, team_id: str) -> u64 {
+    for row in s.standings {
+        if row.team_id == team_id { return row.position }
+    }
+    0u64
+}
+
+priv fn ht_match_interest(
+    s: AppState,
+    m: sportsdesk.domain.Match,
+    hidden: bool,
+) -> sportsdesk.domain.InterestRating {
+    let hpos = ht_standing_pos(s, m.home.id)
+    let apos = ht_standing_pos(s, m.away.id)
+    let r = sportsdesk.domain.normalize_knockout_round(m.round_name)
+    let is_ko = !r.is_empty()
+    let is_fin = r == "final"
+    sportsdesk.domain.rate_match_interest(m, hpos, apos, is_ko, is_fin, hidden)
+}
+
+priv fn ht_match_score_text(m: sportsdesk.domain.Match, hidden: bool) -> str {
+    if m.phase is .Scheduled {
+        ht_hm_from_ms(m.kickoff_ms)
+    } else {
+        sportsdesk.domain.mask_score(m.score_home, m.score_away, hidden)
+    }
+}
+
+priv fn ht_phase_badge(m: sportsdesk.domain.Match, hidden: bool) -> (str, BadgeTone) {
+    match m.phase {
+        .Live => {
+            let lbl = if m.minute.is_empty() { "LIVE" } else { "LIVE · ${m.minute}" }
+            (lbl, .Live)
+        }
+        .Finished => {
+            if hidden { ("Спойлер", .Warn) } else { ("Завершён", .Neutral) }
+        }
+        .Scheduled => (ht_short_date_ru(ht_match_ymd(m)), .Accent)
+        .Postponed => ("Перенесён", .Warn)
+        .Cancelled => ("Отменён", .Loss)
+        .Unknown => ("Скоро", .Neutral)
+    }
+}
+
+priv fn ht_hero_score(s: AppState, m: sportsdesk.domain.Match) -> u64 {
+    let hidden = s.spoilers.is_hidden(sportsdesk.domain.football_spoiler_key(m.id), s.now_ms)
+    let rating = ht_match_interest(s, m, hidden)
+    let score: u64 = rating.level * 10u64 + rating.points * 2u64
+    if m.phase is .Live { score += 50u64 }
+    if ht_is_favorite_match(s, m) { score += 18u64 }
+    if sportsdesk.domain.is_derby(m.home.name, m.away.name) { score += 14u64 }
+    score
+}
+
+priv fn ht_pick_hero_match(s: AppState) -> Option<sportsdesk.domain.Match> {
+    let best: Option<sportsdesk.domain.Match> = .None
+    let best_sc: u64 = 0u64
+    for m in s.matches {
+        if !ht_comp_enabled(s, m.competition_id) { continue }
+        let sc = ht_hero_score(s, m)
+        if best.is_none() || sc > best_sc {
+            best = .Some(m.clone())
+            best_sc = sc
+        }
+    }
+    best
+}
+
+priv fn ht_pick_showcase_matches(s: AppState, hero_id: str) -> Vec<sportsdesk.domain.Match> {
+    let pool: Vec<sportsdesk.domain.Match> = []
+    for m in s.matches {
+        if m.id == hero_id { continue }
+        if !ht_comp_enabled(s, m.competition_id) { continue }
+        pool.push(m.clone())
+    }
+    let out: Vec<sportsdesk.domain.Match> = []
+    let used: Vec<str> = []
+    for _ in 0u64..6u64 {
+        let best_idx: Option<u64> = .None
+        let best_sc: u64 = 0u64
+        for i in 0u64..pool.len() {
+            if used.contains(pool[i].id) { continue }
+            let sc = ht_hero_score(s, pool[i])
+            if best_idx.is_none() || sc > best_sc {
+                best_idx = .Some(i)
+                best_sc = sc
+            }
+        }
+        let .Some(idx) = best_idx else { break }
+        used.push(pool[idx].id.clone())
+        out.push(pool[idx].clone())
+    }
+    out
+}
+
+priv fn ht_next_f1_weekend(s: AppState) -> Option<sportsdesk.domain.F1RaceWeekend> {
+    for gp in s.f1_calendar {
+        if gp.race_start_ms >= s.now_ms {
+            return .Some(gp.clone())
+        }
+    }
+    if !s.f1_calendar.is_empty() {
+        .Some(s.f1_calendar[s.f1_calendar.len() - 1u64].clone())
+    } else {
+        .None
+    }
+}
+
+priv fn ht_latest_finished_f1(s: AppState) -> Option<sportsdesk.domain.F1RaceWeekend> {
+    let best: Option<sportsdesk.domain.F1RaceWeekend> = .None
+    for gp in s.f1_calendar {
+        if gp.race_start_ms > 0 && gp.race_start_ms <= s.now_ms {
+            best = .Some(gp.clone())
+        }
+    }
+    if best.is_some() {
+        best
+    } else if !s.f1_calendar.is_empty() {
+        .Some(s.f1_calendar[0u64].clone())
+    } else {
+        .None
+    }
+}
+
+priv fn ht_countdown_ru(target_ms: i64, now_ms: i64) -> str {
+    if target_ms <= 0 { return "Дата уточняется" }
+    if target_ms <= now_ms { return "Этап проходит сейчас" }
+    let diff = target_ms - now_ms
+    let days = (diff / sportsdesk.domain.MS_PER_DAY).to_u64()
+    let rem_h = ((diff % sportsdesk.domain.MS_PER_DAY) / sportsdesk.domain.MS_PER_HOUR).to_u64()
+    let rem_m = ((diff % sportsdesk.domain.MS_PER_HOUR) / sportsdesk.domain.MS_PER_MINUTE).to_u64()
+    if days > 0u64 {
+        "Через ${sportsdesk.domain.count_ru(days, "день", "дня", "дней")} и ${rem_h} ч."
+    } else if rem_h > 0u64 {
+        "Через ${rem_h} ч. ${rem_m} мин."
+    } else {
+        "Через ${rem_m} мин."
+    }
+}
+
+priv fn ht_effective_priority(s: AppState, ev: sportsdesk.domain.PlanEvent) -> sportsdesk.domain.PlanPriority {
+    s.planner_priorities.lookup(ev.id) ?? ev.priority
+}
+
+priv fn ht_next_priority(pr: sportsdesk.domain.PlanPriority) -> sportsdesk.domain.PlanPriority {
+    match pr {
+        .Normal => .Planned
+        .Planned => .MustWatch
+        .MustWatch => .Normal
+    }
+}
+
+priv fn ht_priority_meta(pr: sportsdesk.domain.PlanPriority) -> (str, BadgeTone) {
+    match pr {
+        .Normal => ("Обычно", .Neutral)
+        .Planned => ("В плане", .Accent)
+        .MustWatch => ("Обязательно", .Warn)
+    }
+}
+
+priv fn ht_is_favorite_plan_event(s: AppState, ev: sportsdesk.domain.PlanEvent) -> bool {
+    if ev.sport == "football" {
+        for fnm in s.settings.favorite_team_names {
+            if sportsdesk.domain.fold_text(ev.title).contains(sportsdesk.domain.fold_text(fnm)) {
+                return true
+            }
+        }
+        false
+    } else {
+        !s.settings.favorite_f1_drivers.is_empty()
+    }
+}
+
+priv fn ht_event_in_conflict(conflicts: [sportsdesk.domain.PlanConflict], ev_id: str) -> bool {
+    for c in conflicts {
+        if c.event_ids.contains(ev_id) { return true }
+    }
+    false
+}
+
+priv fn ht_find_plan_event_title(events: [sportsdesk.domain.PlanEvent], ev_id: str) -> str {
+    for ev in events {
+        if ev.id == ev_id { return ev.title.clone() }
+    }
+    ev_id.clone()
+}
+
+priv fn ht_jump_to_plan_msg() -> Msg {
+    Msg.ActivateSearchItem(sportsdesk.domain.SearchItem {
+        key: "section:today.plan"
+        kind: "section"
+        title: "Мой план"
+        target_id: "today.plan"
+    })
+}
+
+priv fn ht_base_day_ms(now_ms: i64) -> i64 {
+    let ymd = ht_ymd_from_ms(now_ms)
+    sportsdesk.domain.parse_date_midnight_ms(ymd) ?? now_ms
+}
+
+priv fn ht_count_day_football(s: AppState, ymd: str) -> u64 {
+    let n: u64 = 0u64
+    for m in s.matches {
+        if !ht_comp_enabled(s, m.competition_id) { continue }
+        if ht_match_ymd(m) == ymd { n += 1u64 }
+    }
+    n
+}
+
+priv fn ht_count_day_f1(s: AppState, ymd: str) -> u64 {
+    if !s.modules.f1 { return 0u64 }
+    let n: u64 = 0u64
+    for gp in s.f1_calendar {
+        for ses in gp.sessions {
+            if ses.date == ymd { n += 1u64 }
+        }
+    }
+    n
+}
+
+// ---------------------------------------------------------------------------
+// Exported View 1: «Главное» (Home Showcase)
+// ---------------------------------------------------------------------------
+
+/// Renders the «Главное» showcase view: hero match card, 2-column featured matches grid,
+/// 7-day week rhythm track, and spoiler-aware Formula 1 highlight card.
+pub fn draw_home_view(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let title_st = st_title(mut v, p)
+    let heading_st = st_heading(mut v, p)
+    let sub_st = st_subhead(mut v, p)
+    let body_st = st_body(mut v, p)
+    let muted_st = st_muted(mut v, p)
+    let mono_st = st_mono_stat(mut v, p)
+    let btn_pri = st_btn_primary(mut v, p)
+    let btn_gho = st_btn_ghost(mut v, p)
+    let card_st = st_card(mut v, p)
+    let card_click = st_card_clickable(mut v, p)
+    let card_raised = st_card_raised(mut v, p)
+    let hero_st = st_hero_card(mut v, p)
+    let score_big_box_st = v.style(ui.Style {
+        bg: .Some(p.surface2)
+        border: .Some(p.border_strong)
+        border_w: 1.0
+        radius: 12.0
+        squircle: true
+        pad: ui.Insets.xy(18.0, 8.0)
+    })
+    let score_big_txt_st = v.style(ui.Style {
+        color: .Some(p.text)
+        font: ui.Font.aligned(28.0, ui.FACE_TABULAR_MONO, ui.TextAlign.Center)
+    })
+    let score_mid_st = v.style(ui.Style {
+        color: .Some(p.text)
+        font: ui.Font.aligned(19.0, ui.FACE_TABULAR_MONO, ui.TextAlign.Center)
+    })
+    let today_ymd = ht_ymd_from_ms(s.now_ms)
+    let today_label = ht_short_date_ru(today_ymd)
+
+    v.col("home_view", ui.Box { gap: 18.0, pad: ui.Insets.xy(20.0, 16.0) }) { mut v =>
+        // Page header
+        v.row("home_hdr", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
+            v.col("hdr_left", ui.Box { w: ui.Sizing.hug(), gap: 4.0 }) { mut v =>
+                v.row("hdr_title_row", ui.Box { w: ui.Sizing.hug(), gap: 10.0, align: .Center }) { mut v =>
+                    v.text_box("title", "Главное", ui.Sizing.hug(), ui.Sizing.hug(), title_st)
+                    if !s.live_matches.is_empty() {
+                        pill_badge(mut v, "live_cnt", "LIVE · ${s.live_matches.len()}", p, .Live)
+                    }
+                }
+                v.text("sub", "Обзор спортивной недели · ${ht_weekday_ru(s.now_ms)}, $today_label", muted_st)
+            }
+            v.row("hdr_actions", ui.Box { w: ui.Sizing.hug(), gap: 8.0, align: .Center }) { mut v =>
+                v.button_box("go_today", "Сегодня", ui.Sizing.hug(), ui.Sizing.hug(), btn_gho, Msg.GoSection(.Today))
+                v.button_box("refresh", "Обновить", ui.Sizing.hug(), ui.Sizing.hug(), btn_gho, Msg.RefreshNow)
+            }
+        }
+
+        // 1. Showcase Hero Match Card
+        let hero_opt = ht_pick_hero_match(s)
+        let hero_id = if hero_opt is .Some(hm) { hm.id.clone() } else { "" }
+        if hero_opt is .Some(hero) {
+            let hidden = s.spoilers.is_hidden(sportsdesk.domain.football_spoiler_key(hero.id), s.now_ms)
+            let rating = ht_match_interest(s, hero, hidden)
+            let (phase_lbl, phase_tone) = ht_phase_badge(hero, hidden)
+            let score_txt = ht_match_score_text(hero, hidden)
+            let comp_lbl = ht_comp_short_ru(hero.competition_id, hero.competition_name)
+            let is_fav = ht_is_favorite_match(s, hero)
+
+            v.col("hero_card", ui.Box { style: hero_st, gap: 14.0 }) { mut v =>
+                // Top metadata strip
+                v.row("hero_meta", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
+                    v.row("hero_badges", ui.Box { w: ui.Sizing.hug(), gap: 8.0, align: .Center }) { mut v =>
+                        pill_badge(mut v, "comp", comp_lbl, p, .Accent)
+                        pill_badge(mut v, "phase", phase_lbl, p, phase_tone)
+                        if !hero.round_name.is_empty() {
+                            v.text_box("round", hero.round_name, ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
+                        }
+                        if is_fav {
+                            pill_badge(mut v, "fav", "★ Избранное", p, .Warn)
+                        }
+                        if hidden {
+                            pill_badge(mut v, "sp_badge", "СПОЙЛЕР", p, .Warn)
+                        }
+                    }
+                    v.row("hero_interest", ui.Box { w: ui.Sizing.hug(), gap: 8.0, align: .Center }) { mut v =>
+                        v.text_box("int_lbl", "Интрига ${rating.level}/5", ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
+                        interest_meter_dots(mut v, "hero_dots", rating.level, p)
+                    }
+                }
+
+                // Main scoreboard row
+                v.row("hero_board", ui.Box { justify: .SpaceBetween, align: .Center, gap: 16.0, pad: ui.Insets.xy(6.0, 6.0) }) { mut v =>
+                    v.col("home_col", ui.Box { gap: 3.0, align: .Start }) { mut v =>
+                        v.text("home_name", hero.home.name, title_st)
+                        v.text("home_role", "Хозяева", muted_st)
+                    }
+                    v.col("score_col", ui.Box { w: ui.Sizing.hug(), gap: 5.0, align: .Center }) { mut v =>
+                        v.row("hero_score_box", ui.Box { w: ui.Sizing.fixed(136.0), h: ui.Sizing.hug(), align: .Center, justify: .Center, style: score_big_box_st }) { mut v =>
+                            v.text_box("hero_score", score_txt, ui.Sizing.hug(), ui.Sizing.hug(), score_big_txt_st)
+                        }
+                        let sub_info = if !hero.stadium.is_empty() {
+                            hero.stadium.clone()
+                        } else {
+                            "${ht_short_date_ru(ht_match_ymd(hero))} · ${ht_hm_from_ms(hero.kickoff_ms)} UTC"
+                        }
+                        v.text_box("hero_sub", sub_info, ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
+                    }
+                    v.col("away_col", ui.Box { gap: 3.0, align: .End }) { mut v =>
+                        v.text("away_name", hero.away.name, title_st)
+                        v.text("away_role", "Гости", muted_st)
+                    }
+                }
+
+                // Interest reasons chips (spoiler-safe automatically via rate_match_interest)
+                v.row("hero_reasons", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    let rlim = if rating.reasons.len() > 5u64 { 5u64 } else { rating.reasons.len() }
+                    for ri in 0u64..rlim {
+                        let r_tone: BadgeTone = if rating.reasons[ri].is_spoiler { .Win } else { .Neutral }
+                        pill_badge(mut v, "hr_$ri", rating.reasons[ri].text, p, r_tone)
+                    }
+                    if hidden {
+                        v.text_box("sp_hint", "Счёт и ключевые события скрыты от спойлеров", ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
+                    }
+                }
+
+                // Quick action row
+                v.row("hero_actions", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                    v.button_box("open_hero", "Открыть матч", ui.Sizing.hug(), ui.Sizing.hug(), btn_pri, Msg.OpenMatch(hero.id.clone()))
+                    let sp_lbl = if hidden { "Показать счёт" } else { "Скрыть счёт" }
+                    v.button_box("toggle_sp", sp_lbl, ui.Sizing.hug(), ui.Sizing.hug(), btn_gho, Msg.ToggleFootballSpoiler(hero.id.clone()))
+                    v.button_box("open_football", "Все турниры", ui.Sizing.hug(), ui.Sizing.hug(), btn_gho, Msg.GoSection(.Football))
+                }
+            }
+        } else {
+            empty_card(mut v, "hero_empty", "Нет активных матчей", "Включите футбольные турниры в настройках или нажмите «Обновить».", p)
+        }
+
+        // 2. Showcase Cards 2-Column Grid
+        section_header(mut v, "showcase_hdr", "Ближайшие и главные матчи", "Топ-встречи по уровню интриги и ваши избранные клубы", p)
+        let showcase = ht_pick_showcase_matches(s, hero_id)
+        if showcase.is_empty() {
+            empty_card(mut v, "showcase_empty", "Список витрины пуст", "После синхронизации календаря здесь появятся ключевые матчи недели.", p)
+        } else {
+            let two_cols: [ui.GridTrack; 2] = [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }]
+            v.grid("showcase_grid", ui.Box { gap: 12.0 }, two_cols) { mut v =>
+                for i in 0u64..showcase.len() {
+                    let m = showcase[i].clone()
+                    let m_hidden = s.spoilers.is_hidden(sportsdesk.domain.football_spoiler_key(m.id), s.now_ms)
+                    let m_rating = ht_match_interest(s, m, m_hidden)
+                    let (p_lbl, p_tone) = ht_phase_badge(m, m_hidden)
+                    let m_score = ht_match_score_text(m, m_hidden)
+                    let c_lbl = ht_comp_short_ru(m.competition_id, m.competition_name)
+                    let m_fav = ht_is_favorite_match(s, m)
+
+                    v.col_ix(i, ui.Box { style: card_click, gap: 10.0 }) { mut v =>
+                        v.on_click(Msg.OpenMatch(m.id.clone()))
+                        v.row("top", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
+                            v.row("tl", ui.Box { w: ui.Sizing.hug(), gap: 6.0, align: .Center }) { mut v =>
+                                pill_badge(mut v, "c", c_lbl, p, .Neutral)
+                                pill_badge(mut v, "ph", p_lbl, p, p_tone)
+                                if m_fav {
+                                    pill_badge(mut v, "fv", "★", p, .Warn)
+                                }
+                            }
+                            interest_meter_dots(mut v, "dots", m_rating.level, p)
+                        }
+
+                        v.row("mid", ui.Box { justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
+                            v.col("teams", ui.Box { gap: 3.0 }) { mut v =>
+                                v.text("h", m.home.name, sub_st)
+                                v.text("a", m.away.name, sub_st)
+                            }
+                            v.text_box("sc", m_score, ui.Sizing.fixed(78.0), ui.Sizing.hug(), score_mid_st)
+                        }
+
+                        v.row("bot", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
+                            let foot = if !m_rating.reasons.is_empty() {
+                                m_rating.reasons[0u64].text.clone()
+                            } else if !m.round_name.is_empty() {
+                                m.round_name.clone()
+                            } else {
+                                ht_short_date_ru(ht_match_ymd(m))
+                            }
+                            v.text_box("reason", foot, ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
+                            v.text_box("go", "Открыть →", ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Week Rhythm Track (7-day strip)
+        v.row("week_hdr_row", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
+            section_header(mut v, "week_hdr", "Ритм недели", "Плотность матчей и сессий Формулы 1 на 7 дней вперёд", p)
+            v.row("week_btns", ui.Box { w: ui.Sizing.hug(), gap: 8.0, align: .Center }) { mut v =>
+                v.button_box("jump_today", "Сегодня", ui.Sizing.hug(), ui.Sizing.hug(), btn_gho, Msg.GoSection(.Today))
+                v.button_box("jump_plan", "Мой план", ui.Sizing.hug(), ui.Sizing.hug(), btn_gho, ht_jump_to_plan_msg())
+            }
+        }
+
+        let base_day_ms = ht_base_day_ms(s.now_ms)
+        let today_card_st = v.style(ui.Style {
+            bg: .Some(p.accent_soft)
+            border: .Some(p.accent)
+            border_w: 1.5
+            radius: 14.0
+            squircle: true
+            pad: ui.Insets.all(12.0)
+        })
+        let bar_track_st = v.style(ui.Style { bg: .Some(p.surface2), radius: 4.0 })
+        let bar_fill_st = v.style(ui.Style { bg: .Some(p.accent), radius: 4.0 })
+        let seven_cols: [ui.GridTrack; 7] = [
+            ui.GridTrack.Fr { n: 1.0 }
+            ui.GridTrack.Fr { n: 1.0 }
+            ui.GridTrack.Fr { n: 1.0 }
+            ui.GridTrack.Fr { n: 1.0 }
+            ui.GridTrack.Fr { n: 1.0 }
+            ui.GridTrack.Fr { n: 1.0 }
+            ui.GridTrack.Fr { n: 1.0 }
+        ]
+        v.grid("week_track", ui.Box { gap: 10.0 }, seven_cols) { mut v =>
+            for d in 0u64..7u64 {
+                let day_ms = base_day_ms + d.to_i64() * sportsdesk.domain.MS_PER_DAY
+                let ymd = ht_ymd_from_ms(day_ms)
+                let fb_cnt = ht_count_day_football(s, ymd)
+                let f1_cnt = ht_count_day_f1(s, ymd)
+                let total = fb_cnt + f1_cnt
+                let is_today = d == 0u64
+                let tile_st = if is_today { today_card_st } else { card_st }
+                let fill_w: f32 = std.f32.clamp(total.to_f32() * 18.0, if total > 0u64 { 14.0 } else { 0.0 }, 96.0)
+
+                v.col_ix(d, ui.Box { style: tile_st, gap: 6.0 }) { mut v =>
+                    v.on_click(Msg.GoSection(.Today))
+                    v.row("d_top", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
+                        v.text_box("wd", ht_weekday_ru(day_ms), ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
+                        v.text_box("dt", ht_short_date_ru(ymd), ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
+                    }
+                    v.text("tot", sportsdesk.domain.count_ru(total, "событие", "события", "событий"), mono_st)
+                    v.text("det", "Фут: $fb_cnt · Ф1: $f1_cnt", muted_st)
+                    v.row("bar_tr", ui.Box { w: ui.Sizing.fixed(96.0), h: ui.Sizing.fixed(5.0), style: bar_track_st }) { mut v =>
+                        if fill_w > 0.0 {
+                            v.rect("bar_fl", ui.Box { w: ui.Sizing.fixed(fill_w), h: ui.Sizing.fixed(5.0), style: bar_fill_st })
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. Formula 1 Highlight Card
+        if s.modules.f1 {
+            section_header(mut v, "f1_home_hdr", "Формула 1 — главное", "Ближайший Гран-при, расписание уик-энда и последний подиум", p)
+            let f1_accent = color_hex(0xff615bu32, 1.0)
+            let f1_stripe_st = v.style(ui.Style { bg: .Some(f1_accent), radius: 999.0 })
+            let next_gp_opt = ht_next_f1_weekend(s)
+            let last_gp_opt = ht_latest_finished_f1(s)
+
+            v.col("f1_highlight", ui.Box { style: card_raised, gap: 14.0 }) { mut v =>
+                v.rect("f1_bar", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.fixed(3.0), style: f1_stripe_st })
+                let f1_cols: [ui.GridTrack; 2] = [ui.GridTrack.Fr { n: 1.15 }, ui.GridTrack.Fr { n: 1.0 }]
+                v.grid("f1_split", ui.Box { gap: 18.0 }, f1_cols) { mut v =>
+                    // Left: Next GP + Sessions
+                    v.col("next_gp", ui.Box { gap: 10.0 }) { mut v =>
+                        if next_gp_opt is .Some(gp) {
+                            v.row("gp_tags", ui.Box { w: ui.Sizing.hug(), gap: 8.0, align: .Center }) { mut v =>
+                                pill_badge(mut v, "f1_rnd", "Этап ${gp.round} · ${gp.season}", p, .Live)
+                                pill_badge(mut v, "f1_cd", ht_countdown_ru(gp.race_start_ms, s.now_ms), p, .Accent)
+                            }
+                            v.text("gp_title", gp.title_ru, heading_st)
+                            v.text("gp_loc", "${gp.circuit_name} · ${gp.locality}, ${gp.country}", muted_st)
+
+                            v.col("gp_sessions", ui.Box { gap: 5.0 }) { mut v =>
+                                for si in 0u64..gp.sessions.len() {
+                                    let ses = gp.sessions[si].clone()
+                                    v.row_ix(si, ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
+                                        v.text_box("sl", ses.label_ru, ui.Sizing.hug(), ui.Sizing.hug(), body_st)
+                                        v.text_box(
+                                            "st",
+                                            "${ht_short_date_ru(ses.date)} · ${ht_hm_from_ms(ses.start_ms)} UTC",
+                                            ui.Sizing.hug(),
+                                            ui.Sizing.hug(),
+                                            mono_st,
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            v.text("no_gp", "Календарь Формулы 1 загружается...", muted_st)
+                        }
+                        v.row("f1_jump_row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                            v.button_box("go_f1", "Перейти в Формулу 1 →", ui.Sizing.hug(), ui.Sizing.hug(), btn_pri, Msg.GoSection(.F1))
+                        }
+                    }
+
+                    // Right: Latest Podium (spoiler-protected via f1_spoiler_key!)
+                    v.col("latest_podium", ui.Box { style: card_st, gap: 10.0 }) { mut v =>
+                        let pod_season = if last_gp_opt is .Some(lg) { lg.season.clone() } else { s.selected_f1_season.clone() }
+                        let pod_round = if last_gp_opt is .Some(lg) { lg.round } else { s.selected_f1_round }
+                        let pod_title = if last_gp_opt is .Some(lg) { lg.title_ru.clone() } else { "Последний этап" }
+                        let f1_hidden = s.spoilers.is_hidden(sportsdesk.domain.f1_spoiler_key(pod_season, pod_round), s.now_ms)
+
+                        v.row("pod_hdr", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
+                            v.col("pt", ui.Box { w: ui.Sizing.hug(), gap: 2.0 }) { mut v =>
+                                v.text("p_lbl", "Подиум: $pod_title", sub_st)
+                                v.text("p_sub", "Сезон $pod_season · Этап $pod_round", muted_st)
+                            }
+                            let sp_txt = if f1_hidden { "Показать" } else { "Скрыть" }
+                            v.button_box(
+                                "f1_sp_btn",
+                                sp_txt,
+                                ui.Sizing.hug(),
+                                ui.Sizing.hug(),
+                                btn_gho,
+                                Msg.ToggleF1Spoiler { season: pod_season.clone(), round: pod_round },
+                            )
+                        }
+
+                        if f1_hidden {
+                            v.col("f1_sp_mask", ui.Box { gap: 6.0, pad: ui.Insets.xy(4.0, 12.0), align: .Center }) { mut v =>
+                                pill_badge(mut v, "sp_f1", "СПОЙЛЕР СКРЫТ", p, .Warn)
+                                v.text("sp_f1_txt", "Результаты подиума скрыты до просмотра гонки", muted_st)
+                            }
+                        } else if s.f1_results.is_empty() {
+                            v.text("no_pod", "Итоги гонки ещё не опубликованы", muted_st)
+                        } else {
+                            let plim = if s.f1_results.len() > 3u64 { 3u64 } else { s.f1_results.len() }
+                            for pi in 0u64..plim {
+                                let row = s.f1_results[pi].clone()
+                                let team_c = color_hex(sportsdesk.domain.f1_team_color_hex(row.constructor_id), 1.0)
+                                let dot_st = v.style(ui.Style { bg: .Some(team_c), radius: 3.0 })
+                                v.row_ix(pi, ui.Box { justify: .SpaceBetween, align: .Center, gap: 8.0 }) { mut v =>
+                                    v.row("pl", ui.Box { w: ui.Sizing.hug(), gap: 8.0, align: .Center }) { mut v =>
+                                        v.rect("tc", ui.Box { w: ui.Sizing.fixed(4.0), h: ui.Sizing.fixed(18.0), style: dot_st })
+                                        v.text_box("pos", "P${row.position}", ui.Sizing.fixed(28.0), ui.Sizing.hug(), mono_st)
+                                        v.text_box("drv", row.driver_name, ui.Sizing.hug(), ui.Sizing.hug(), body_st)
+                                    }
+                                    v.row("pr", ui.Box { w: ui.Sizing.hug(), gap: 8.0, align: .Center }) { mut v =>
+                                        v.text_box("con", row.constructor_name, ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
+                                        v.text_box("tm", row.time_text, ui.Sizing.hug(), ui.Sizing.hug(), mono_st)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Exported View 2: «Сегодня» (Today / Week / Viewing Planner)
+// ---------------------------------------------------------------------------
+
+priv fn ht_draw_today_tab(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let sub_st = st_subhead(mut v, p)
+    let body_st = st_body(mut v, p)
+    let mono_st = st_mono_stat(mut v, p)
+    let card_st = st_card(mut v, p)
+    let card_click = st_card_clickable(mut v, p)
+    let btn_gho = st_btn_ghost(mut v, p)
+    let score_st = v.style(ui.Style {
+        color: .Some(p.text)
+        font: ui.Font.aligned(17.0, ui.FACE_TABULAR_MONO, ui.TextAlign.Center)
+    })
+
+    // 1. Live matches strip
+    let live_list: Vec<sportsdesk.domain.Match> = []
+    for m in s.matches {
+        if (m.phase is .Live) && ht_comp_enabled(s, m.competition_id) {
+            live_list.push(m.clone())
+        }
+    }
+    if !live_list.is_empty() {
+        v.row("live_hdr", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+            pill_badge(mut v, "live_pill", "LIVE", p, .Live)
+            v.text_box("live_title", "Сейчас идут (${live_list.len()})", ui.Sizing.hug(), ui.Sizing.hug(), st_heading(mut v, p))
+        }
+        let two_cols: [ui.GridTrack; 2] = [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }]
+        v.grid("live_grid", ui.Box { gap: 12.0 }, two_cols) { mut v =>
+            for i in 0u64..live_list.len() {
+                let m = live_list[i].clone()
+                let hidden = s.spoilers.is_hidden(sportsdesk.domain.football_spoiler_key(m.id), s.now_ms)
+                let score_txt = ht_match_score_text(m, hidden)
+                let min_lbl = if m.minute.is_empty() { "LIVE" } else { "LIVE · ${m.minute}" }
+                let comp_lbl = ht_comp_short_ru(m.competition_id, m.competition_name)
+                let is_fav = ht_is_favorite_match(s, m)
+
+                v.col_ix(i, ui.Box { style: card_click, gap: 10.0 }) { mut v =>
+                    v.row("lt", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
+                        v.row("ltl", ui.Box { w: ui.Sizing.hug(), gap: 6.0, align: .Center }) { mut v =>
+                            pill_badge(mut v, "lp", min_lbl, p, .Live)
+                            pill_badge(mut v, "lc", comp_lbl, p, .Neutral)
+                            if is_fav { pill_badge(mut v, "lf", "★ Избранное", p, .Warn) }
+                        }
+                        let sp_btn = if hidden { "Показать" } else { "Скрыть" }
+                        v.button_box("lsp", sp_btn, ui.Sizing.hug(), ui.Sizing.hug(), btn_gho, Msg.ToggleFootballSpoiler(m.id.clone()))
+                    }
+                    v.row("lm", ui.Box { justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
+                        v.on_click(Msg.OpenMatch(m.id.clone()))
+                        v.col("teams", ui.Box { gap: 3.0 }) { mut v =>
+                            v.text("h", m.home.name, sub_st)
+                            v.text("a", m.away.name, sub_st)
+                        }
+                        v.text_box("sc", score_txt, ui.Sizing.fixed(82.0), ui.Sizing.hug(), score_st)
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Today's fixtures across enabled leagues (or nearest if strictly today is empty)
+    let today_ymd = ht_ymd_from_ms(s.now_ms)
+    let day_matches: Vec<sportsdesk.domain.Match> = []
+    for m in s.matches {
+        if !ht_comp_enabled(s, m.competition_id) { continue }
+        if ht_match_ymd(m) == today_ymd {
+            day_matches.push(m.clone())
+        }
+    }
+    let showing_fallback = day_matches.is_empty()
+    if showing_fallback {
+        for m in s.matches {
+            if !ht_comp_enabled(s, m.competition_id) { continue }
+            day_matches.push(m.clone())
+            if day_matches.len() >= 8u64 { break }
+        }
+    }
+
+    let sec_title = if showing_fallback { "Ближайшие матчи по турнирам" } else { "Матчи сегодня · ${ht_short_date_ru(today_ymd)}" }
+    section_header(mut v, "today_fb_hdr", sec_title, "Клик по матчу открывает подробную аналитику, глаз скрывает счёт", p)
+
+    if day_matches.is_empty() {
+        empty_card(mut v, "no_today_fb", "На сегодня матчей нет", "Переключитесь на вкладку «Неделя», чтобы посмотреть календарь на 7 дней.", p)
+    } else {
+        v.col("today_fb_list", ui.Box { gap: 8.0 }) { mut v =>
+            for i in 0u64..day_matches.len() {
+                let m = day_matches[i].clone()
+                let hidden = s.spoilers.is_hidden(sportsdesk.domain.football_spoiler_key(m.id), s.now_ms)
+                let (p_lbl, p_tone) = ht_phase_badge(m, hidden)
+                let score_txt = ht_match_score_text(m, hidden)
+                let comp_lbl = ht_comp_short_ru(m.competition_id, m.competition_name)
+                let is_fav = ht_is_favorite_match(s, m)
+
+                v.row_ix(i, ui.Box { style: card_st, justify: .SpaceBetween, align: .Center, gap: 12.0 }) { mut v =>
+                    v.row("open_area", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+                        v.on_click(Msg.OpenMatch(m.id.clone()))
+                        v.row("meta", ui.Box { w: ui.Sizing.fixed(168.0), gap: 6.0, align: .Center }) { mut v =>
+                            pill_badge(mut v, "c", comp_lbl, p, .Neutral)
+                            pill_badge(mut v, "st", p_lbl, p, p_tone)
+                        }
+                        v.row("matchup", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+                            let h_lbl = if ht_is_favorite_team(s, m.home) { "★ ${m.home.name}" } else { m.home.name.clone() }
+                            let a_lbl = if ht_is_favorite_team(s, m.away) { "${m.away.name} ★" } else { m.away.name.clone() }
+                            v.text_box("hn", h_lbl, ui.Sizing.fill(), ui.Sizing.hug(), sub_st)
+                            v.text_box("sc", score_txt, ui.Sizing.fixed(78.0), ui.Sizing.hug(), score_st)
+                            v.text_box("an", a_lbl, ui.Sizing.fill(), ui.Sizing.hug(), sub_st)
+                        }
+                    }
+                    v.row("acts", ui.Box { w: ui.Sizing.hug(), gap: 6.0, align: .Center }) { mut v =>
+                        if is_fav {
+                            pill_badge(mut v, "fav_tag", "★", p, .Warn)
+                        }
+                        let sp_lbl = if hidden { "Показать" } else { "Спойлер" }
+                        v.button_box("sp", sp_lbl, ui.Sizing.hug(), ui.Sizing.hug(), btn_gho, Msg.ToggleFootballSpoiler(m.id.clone()))
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Today's F1 Sessions (or next upcoming weekend sessions)
+    if s.modules.f1 {
+        section_header(mut v, "today_f1_hdr", "Формула 1", "Сессии дня и ближайший гоночный уик-энд", p)
+        let today_f1_count: u64 = 0u64
+        v.col("today_f1_list", ui.Box { gap: 8.0 }) { mut v =>
+            for gi in 0u64..s.f1_calendar.len() {
+                let gp = s.f1_calendar[gi].clone()
+                for si in 0u64..gp.sessions.len() {
+                    let ses = gp.sessions[si].clone()
+                    if ses.date == today_ymd {
+                        today_f1_count += 1u64
+                        v.row("f1t_${gi}_${si}", ui.Box { style: card_click, justify: .SpaceBetween, align: .Center }) { mut v =>
+                            v.on_click(Msg.GoSection(.F1))
+                            v.row("l", ui.Box { w: ui.Sizing.hug(), gap: 8.0, align: .Center }) { mut v =>
+                                pill_badge(mut v, "b", "Ф1 · Этап ${gp.round}", p, .Live)
+                                v.text_box("t", "${gp.title_ru} · ${ses.label_ru}", ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
+                            }
+                            v.text_box("tm", "${ht_hm_from_ms(ses.start_ms)} UTC", ui.Sizing.hug(), ui.Sizing.hug(), mono_st)
+                        }
+                    }
+                }
+            }
+            if today_f1_count == 0u64 {
+                if ht_next_f1_weekend(s) is .Some(next_gp) {
+                    v.col("next_f1_card", ui.Box { style: card_st, gap: 8.0 }) { mut v =>
+                        v.row("nh", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
+                            v.row("nl", ui.Box { w: ui.Sizing.hug(), gap: 8.0, align: .Center }) { mut v =>
+                                pill_badge(mut v, "nb", "Ближайший этап · ${next_gp.round}", p, .Live)
+                                v.text_box("nt", next_gp.title_ru, ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
+                            }
+                            v.button_box("ngo", "Открыть Ф1", ui.Sizing.hug(), ui.Sizing.hug(), btn_gho, Msg.GoSection(.F1))
+                        }
+                        for si in 0u64..next_gp.sessions.len() {
+                            let ses = next_gp.sessions[si].clone()
+                            v.row_ix(si, ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
+                                v.text_box("sl", ses.label_ru, ui.Sizing.hug(), ui.Sizing.hug(), body_st)
+                                v.text_box("sd", "${ht_short_date_ru(ses.date)} · ${ht_hm_from_ms(ses.start_ms)} UTC", ui.Sizing.hug(), ui.Sizing.hug(), mono_st)
+                            }
+                        }
+                    }
+                } else {
+                    empty_card(mut v, "no_f1_today", "Сегодня сессий Формулы 1 нет", "Календарь этапов доступен в разделе «Формула 1».", p)
+                }
+            }
+        }
+    }
+}
+
+priv struct HtDayF1Item {
+    season: str
+    round: u64
+    gp_title: str
+    session: sportsdesk.domain.F1Session
+}
+
+priv fn ht_draw_week_tab(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let heading_st = st_heading(mut v, p)
+    let sub_st = st_subhead(mut v, p)
+    let muted_st = st_muted(mut v, p)
+    let mono_st = st_mono_stat(mut v, p)
+    let card_st = st_card(mut v, p)
+    let btn_gho = st_btn_ghost(mut v, p)
+    let base_day_ms = ht_base_day_ms(s.now_ms)
+    let any_event = false
+
+    section_header(mut v, "wk_hdr", "Расписание на 7 дней", "Единая лента футбольных матчей и сессий Формулы 1 с быстрым приоритетом", p)
+
+    v.col("week_days", ui.Box { gap: 14.0 }) { mut v =>
+        for d in 0u64..7u64 {
+            let day_ms = base_day_ms + d.to_i64() * sportsdesk.domain.MS_PER_DAY
+            let ymd = ht_ymd_from_ms(day_ms)
+            let day_matches: Vec<sportsdesk.domain.Match> = []
+            for m in s.matches {
+                if ht_comp_enabled(s, m.competition_id) && ht_match_ymd(m) == ymd {
+                    day_matches.push(m.clone())
+                }
+            }
+            let day_f1: Vec<HtDayF1Item> = []
+            if s.modules.f1 {
+                for gp in s.f1_calendar {
+                    let gp_season = if !gp.season.is_empty() { gp.season.clone() } else { s.selected_f1_season.clone() }
+                    for ses in gp.sessions {
+                        if ses.date == ymd {
+                            day_f1.push(HtDayF1Item {
+                                season: gp_season.clone()
+                                round: gp.round
+                                gp_title: gp.title_ru.clone()
+                                session: ses.clone()
+                            })
+                        }
+                    }
+                }
+            }
+            let total = day_matches.len() + day_f1.len()
+            if total > 0u64 { any_event = true }
+
+            v.col_ix(d, ui.Box { style: card_st, gap: 10.0 }) { mut v =>
+                v.row("dh", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
+                    v.row("dhl", ui.Box { w: ui.Sizing.hug(), gap: 8.0, align: .Center }) { mut v =>
+                        let day_tag = if d == 0u64 { "Сегодня · ${ht_weekday_ru(day_ms)}, ${ht_short_date_ru(ymd)}" } else { "${ht_weekday_ru(day_ms)}, ${ht_short_date_ru(ymd)}" }
+                        v.text_box("dt", day_tag, ui.Sizing.hug(), ui.Sizing.hug(), heading_st)
+                        if d == 0u64 {
+                            pill_badge(mut v, "td", "Текущий день", p, .Accent)
+                        }
+                    }
+                    pill_badge(mut v, "cnt", sportsdesk.domain.count_ru(total, "событие", "события", "событий"), p, if total > 0u64 { .Accent } else { .Neutral })
+                }
+
+                if total == 0u64 {
+                    v.text("empty_d", "Нет запланированных трансляций", muted_st)
+                } else {
+                    for mi in 0u64..day_matches.len() {
+                        let m = day_matches[mi].clone()
+                        let hidden = s.spoilers.is_hidden(sportsdesk.domain.football_spoiler_key(m.id), s.now_ms)
+                        let comp_lbl = ht_comp_short_ru(m.competition_id, m.competition_name)
+                        let score_txt = ht_match_score_text(m, hidden)
+                        let plan_id = "football:${m.id}"
+                        let cur_pr = s.planner_priorities.lookup(plan_id) ?? sportsdesk.domain.PlanPriority.Normal
+                        let (pr_lbl, _) = ht_priority_meta(cur_pr)
+
+                        v.row("wm_$mi", ui.Box { justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
+                            v.row("wml", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+                                v.on_click(Msg.OpenMatch(m.id.clone()))
+                                v.text_box("tm", ht_hm_from_ms(m.kickoff_ms), ui.Sizing.fixed(52.0), ui.Sizing.hug(), mono_st)
+                                pill_badge(mut v, "cp", comp_lbl, p, .Accent)
+                                v.text_box("nm", "${m.home.name} — ${m.away.name}", ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
+                                if !(m.phase is .Scheduled) {
+                                    v.text_box("sc", score_txt, ui.Sizing.hug(), ui.Sizing.hug(), mono_st)
+                                }
+                            }
+                            v.button_box(
+                                "wmp",
+                                pr_lbl,
+                                ui.Sizing.hug(),
+                                ui.Sizing.hug(),
+                                btn_gho,
+                                Msg.SetPlanPriority { event_id: plan_id, priority: ht_next_priority(cur_pr) },
+                            )
+                        }
+                    }
+
+                    for fi in 0u64..day_f1.len() {
+                        let seas = day_f1[fi].season.clone()
+                        let rnd = day_f1[fi].round
+                        let gp_title = day_f1[fi].gp_title.clone()
+                        let ses = day_f1[fi].session.clone()
+                        let plan_id = "f1:$seas:$rnd:${ses.id}"
+                        let cur_pr = s.planner_priorities.lookup(plan_id) ?? sportsdesk.domain.PlanPriority.Normal
+                        let (pr_lbl, _) = ht_priority_meta(cur_pr)
+
+                        v.row("wf_$fi", ui.Box { justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
+                            v.row("wfl", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+                                v.on_click(Msg.GoSection(.F1))
+                                v.text_box("tm", ht_hm_from_ms(ses.start_ms), ui.Sizing.fixed(52.0), ui.Sizing.hug(), mono_st)
+                                pill_badge(mut v, "cp", "Ф1", p, .Live)
+                                v.text_box("nm", "$gp_title · ${ses.label_ru}", ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
+                            }
+                            v.button_box(
+                                "wfp",
+                                pr_lbl,
+                                ui.Sizing.hug(),
+                                ui.Sizing.hug(),
+                                btn_gho,
+                                Msg.SetPlanPriority { event_id: plan_id, priority: ht_next_priority(cur_pr) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if !any_event {
+        empty_card(mut v, "wk_none", "На ближайшие 7 дней событий нет", "Нажмите «Обновить», чтобы синхронизировать расписание.", p)
+    }
+}
+
+priv fn ht_draw_plan_tab(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let sub_st = st_subhead(mut v, p)
+    let body_st = st_body(mut v, p)
+    let muted_st = st_muted(mut v, p)
+    let mono_st = st_mono_stat(mut v, p)
+    let card_st = st_card(mut v, p)
+    let btn_pri = st_btn_primary(mut v, p)
+    let pill_idle = st_pill(mut v, p)
+    let pill_sel = st_pill_active(mut v, p)
+    let warn_card_st = v.style(ui.Style {
+        bg: .Some(ui.Color.over_srgb(p.surface1, p.warning, 0.14))
+        border: .Some(ui.Color.with_alpha(p.warning, 0.52))
+        border_w: 1.5
+        radius: 14.0
+        squircle: true
+        pad: ui.Insets.all(14.0)
+    })
+
+    // Derive planner events from loaded matches + F1 calendar merged with planner_priorities
+    let all_plan = build_effective_planner_events(s)
+    let visible: Vec<sportsdesk.domain.PlanEvent> = []
+    let must_cnt: u64 = 0u64
+    let planned_cnt: u64 = 0u64
+    for ev in all_plan {
+        if s.planner_only_favorites && !ht_is_favorite_plan_event(s, ev) { continue }
+        let eff_pr = ht_effective_priority(s, ev)
+        if eff_pr is .MustWatch { must_cnt += 1u64 } else if eff_pr is .Planned { planned_cnt += 1u64 }
+        visible.push(ev.clone())
+    }
+
+    let conflicts = sportsdesk.domain.detect_conflicts(visible)
+
+    // Summary & Action Toolbar
+    v.row("plan_bar", ui.Box { style: card_st, justify: .SpaceBetween, align: .Center, gap: 12.0 }) { mut v =>
+        v.row("plan_stats", ui.Box { w: ui.Sizing.hug(), gap: 10.0, align: .Center }) { mut v =>
+            pill_badge(mut v, "ps_tot", "Событий: ${visible.len()}", p, .Neutral)
+            pill_badge(mut v, "ps_must", "Обязательно: $must_cnt", p, .Warn)
+            pill_badge(mut v, "ps_pl", "В плане: $planned_cnt", p, .Accent)
+            if !conflicts.is_empty() {
+                pill_badge(mut v, "ps_cf", "Накладок: ${conflicts.len()}", p, .Loss)
+            }
+        }
+        v.row("plan_acts", ui.Box { w: ui.Sizing.hug(), gap: 8.0, align: .Center }) { mut v =>
+            let fav_st = if s.planner_only_favorites { pill_sel } else { pill_idle }
+            v.button_box("pl_fav", "Только избранное", ui.Sizing.hug(), ui.Sizing.hug(), fav_st, Msg.TogglePlannerFavorites)
+            v.button_box("pl_ics", "Экспорт в календарь (.ics)", ui.Sizing.hug(), ui.Sizing.hug(), btn_pri, Msg.ExportPlannerIcs)
+        }
+    }
+
+    // Overlap Conflict Alert Cards
+    if !conflicts.is_empty() {
+        v.col("conflicts_box", ui.Box { gap: 10.0 }) { mut v =>
+            for ci in 0u64..conflicts.len() {
+                let c = conflicts[ci].clone()
+                let c_date = ht_short_date_ru(ht_ymd_from_ms(c.start_ms))
+                let c_span = "${ht_hm_from_ms(c.start_ms)} — ${ht_hm_from_ms(c.end_ms)} UTC"
+                v.col_ix(ci, ui.Box { style: warn_card_st, gap: 8.0 }) { mut v =>
+                    v.row("ch", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
+                        v.row("chl", ui.Box { w: ui.Sizing.hug(), gap: 8.0, align: .Center }) { mut v =>
+                            pill_badge(mut v, "cb", "НАКЛАДКА ПО ВРЕМЕНИ", p, .Warn)
+                            v.text_box("ct", "Пересекаются ${c.event_ids.len()} события", ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
+                        }
+                        v.text_box("cw", "$c_date · $c_span", ui.Sizing.hug(), ui.Sizing.hug(), mono_st)
+                    }
+                    for ei in 0u64..c.event_ids.len() {
+                        let ev_title = ht_find_plan_event_title(visible, c.event_ids[ei])
+                        v.text("ce_$ei", "• $ev_title", body_st)
+                    }
+                    v.text("chint", "Отметьте главный эфир статусом «Обязательно», а второй — для просмотра в записи.", muted_st)
+                }
+            }
+        }
+    }
+
+    // Planned Events List
+    if visible.is_empty() {
+        empty_card(mut v, "plan_empty", "В плане пока нет событий", "Отключите фильтр «Только избранное» или добавьте приоритеты на вкладке «Неделя».", p)
+    } else {
+        v.col("plan_events", ui.Box { gap: 10.0 }) { mut v =>
+            for i in 0u64..visible.len() {
+                let ev = visible[i].clone()
+                let pr = ht_effective_priority(s, ev)
+                let (pr_lbl, pr_tone) = ht_priority_meta(pr)
+                let is_conflict = ht_event_in_conflict(conflicts, ev.id)
+                let end_ms = sportsdesk.domain.event_end_ms(ev)
+                let dur = sportsdesk.domain.event_duration_min(ev)
+                let date_lbl = ht_short_date_ru(ht_ymd_from_ms(ev.start_ms))
+                let time_lbl = "${ht_hm_from_ms(ev.start_ms)}–${ht_hm_from_ms(end_ms)} UTC · ${dur} мин"
+                let sp_lbl = if ev.sport == "f1" { "Формула 1" } else { "Футбол" }
+                let sp_tone: BadgeTone = if ev.sport == "f1" { .Live } else { .Accent }
+
+                v.col_ix(i, ui.Box { style: card_st, gap: 8.0 }) { mut v =>
+                    v.row("ptop", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
+                        v.row("pl", ui.Box { w: ui.Sizing.hug(), gap: 8.0, align: .Center }) { mut v =>
+                            pill_badge(mut v, "sp", sp_lbl, p, sp_tone)
+                            pill_badge(mut v, "pr", pr_lbl, p, pr_tone)
+                            if is_conflict {
+                                pill_badge(mut v, "cf", "Накладка", p, .Warn)
+                            }
+                        }
+                        v.text_box("tm", "$date_lbl · $time_lbl", ui.Sizing.hug(), ui.Sizing.hug(), mono_st)
+                    }
+
+                    v.row("pmid", ui.Box { justify: .SpaceBetween, align: .Center, gap: 12.0 }) { mut v =>
+                        v.col("info", ui.Box { gap: 3.0 }) { mut v =>
+                            v.text("t", ev.title, sub_st)
+                            if !ev.subtitle.is_empty() {
+                                v.text("s", ev.subtitle, muted_st)
+                            }
+                        }
+                        v.row("p_pills", ui.Box { w: ui.Sizing.hug(), gap: 6.0, align: .Center }) { mut v =>
+                            let st_n = if pr is .Normal { pill_sel } else { pill_idle }
+                            let st_p = if pr is .Planned { pill_sel } else { pill_idle }
+                            let st_m = if pr is .MustWatch { pill_sel } else { pill_idle }
+                            v.button_box("pn", "Обычно", ui.Sizing.hug(), ui.Sizing.hug(), st_n, Msg.SetPlanPriority { event_id: ev.id.clone(), priority: .Normal })
+                            v.button_box("pp", "В плане", ui.Sizing.hug(), ui.Sizing.hug(), st_p, Msg.SetPlanPriority { event_id: ev.id.clone(), priority: .Planned })
+                            v.button_box("pm", "Обязательно", ui.Sizing.hug(), ui.Sizing.hug(), st_m, Msg.SetPlanPriority { event_id: ev.id.clone(), priority: .MustWatch })
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Renders the «Сегодня» section with sub-tabs: `Сегодня`, `Неделя`, and `План` (Viewing Planner).
+pub fn draw_today_view(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let title_st = st_title(mut v, p)
+    let muted_st = st_muted(mut v, p)
+    let pill_idle = st_pill(mut v, p)
+    let pill_sel = st_pill_active(mut v, p)
+    let btn_gho = st_btn_ghost(mut v, p)
+    let today_ymd = ht_ymd_from_ms(s.now_ms)
+
+    v.col("today_view", ui.Box { gap: 16.0, pad: ui.Insets.xy(20.0, 16.0) }) { mut v =>
+        v.row("today_hdr", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
+            v.col("tl", ui.Box { w: ui.Sizing.hug(), gap: 4.0 }) { mut v =>
+                v.text("title", "Сегодня", title_st)
+                v.text("sub", "${ht_weekday_ru(s.now_ms)}, ${ht_short_date_ru(today_ymd)} · прямые эфиры, расписание и мой план", muted_st)
+            }
+            v.button_box("ref", "Обновить", ui.Sizing.hug(), ui.Sizing.hug(), btn_gho, Msg.RefreshNow)
+        }
+
+        // Sub-tab bar
+        v.row("today_tabs", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            let st_td = if s.today_tab is .Today { pill_sel } else { pill_idle }
+            let st_wk = if s.today_tab is .Week { pill_sel } else { pill_idle }
+            let st_pl = if s.today_tab is .Plan { pill_sel } else { pill_idle }
+            v.button_box("tab_today", "Сегодня", ui.Sizing.hug(), ui.Sizing.hug(), st_td, Msg.SetTodayTab(.Today))
+            v.button_box("tab_week", "Неделя", ui.Sizing.hug(), ui.Sizing.hug(), st_wk, Msg.SetTodayTab(.Week))
+            v.button_box("tab_plan", "План", ui.Sizing.hug(), ui.Sizing.hug(), st_pl, Msg.SetTodayTab(.Plan))
+        }
+
+        match s.today_tab {
+            .Today => ht_draw_today_tab(s, p, mut v)
+            .Week => ht_draw_week_tab(s, p, mut v)
+            .Plan => ht_draw_plan_tab(s, p, mut v)
+        }
+    }
+}

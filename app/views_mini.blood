@@ -1,0 +1,306 @@
+/// Compact floating Live Scoreboard Mini-Window (`330x460`) for SportsDesk 3.0.
+/// Shows live and upcoming matches with tabular monospace scores, spoiler masking,
+/// favorites filtering, and one-click jump into the main window Match Detail view.
+namespace sportsdesk.app
+
+priv fn mini_tz_offset_hours(tz: str) -> i64 {
+    match tz.trim() {
+        "Asia/Yakutsk" => 9
+        "Europe/Moscow" => 3
+        "Asia/Almaty" => 5
+        "Europe/Berlin" => 2
+        "Europe/London" => 1
+        _ => 0
+    }
+}
+
+priv fn mini_pad2(n: i64) -> str {
+    if n < 10 { "0$n" } else { "$n" }
+}
+
+priv fn mini_format_kickoff(m: sportsdesk.domain.Match, tz: str) -> str {
+    if m.kickoff_ms > 0 {
+        let off = mini_tz_offset_hours(tz)
+        let (_, _, _, hh, mm, _) = sportsdesk.domain.utc_parts_from_ms(m.kickoff_ms + off * sportsdesk.domain.MS_PER_HOUR)
+        return "${mini_pad2(hh)}:${mini_pad2(mm)}"
+    }
+    if !m.date.is_empty() { m.date.clone() } else { "Скоро" }
+}
+
+priv fn mini_is_favorite_team(s: AppState, team: sportsdesk.domain.TeamRef) -> bool {
+    for fid in s.settings.favorite_team_ids {
+        if !team.id.is_empty() && fid == team.id { return true }
+    }
+    for fnm in s.settings.favorite_team_names {
+        if sportsdesk.domain.team_matches_favorite(team.name, fnm) { return true }
+    }
+    false
+}
+
+priv fn mini_is_favorite_match(s: AppState, m: sportsdesk.domain.Match) -> bool {
+    mini_is_favorite_team(s, m.home) || mini_is_favorite_team(s, m.away)
+}
+
+priv fn mini_comp_short(m: sportsdesk.domain.Match) -> str {
+    if sportsdesk.domain.find_competition(m.competition_id) is .Some(c) {
+        c.short_ru
+    } else if !m.competition_name.is_empty() {
+        m.competition_name.clone()
+    } else {
+        "Футбол"
+    }
+}
+
+priv fn draw_mini_match_card(
+    s: AppState,
+    m: sportsdesk.domain.Match,
+    idx: u64,
+    p: Palette,
+    mut v: ui.View<Msg>,
+) {
+    let hidden = s.spoilers.is_hidden(sportsdesk.domain.football_spoiler_key(m.id), s.now_ms)
+    let is_live = m.phase is .Live
+    let home_fav = mini_is_favorite_team(s, m.home)
+    let away_fav = mini_is_favorite_team(s, m.away)
+
+    let card_st = v.style(ui.Style {
+        bg: .Some(p.surface1)
+        hover_bg: .Some(ui.Color.over_srgb(p.surface1, p.text, 0.06))
+        pressed_bg: .Some(ui.Color.over_srgb(p.surface1, p.text, 0.12))
+        border: .Some(if is_live { ui.Color.with_alpha(p.live, 0.42) } else { p.glass_border })
+        border_w: 1.0
+        radius: 12.0
+        squircle: true
+        pad: ui.Insets.xy(10.0, 8.0)
+    })
+    let comp_st = v.style(ui.Style {
+        color: .Some(p.text_tertiary)
+        font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD)
+    })
+    let team_st = v.style(ui.Style {
+        color: .Some(p.text)
+        font: ui.Font.sized(12.5, ui.FACE_MEDIUM)
+    })
+    let team_fav_st = v.style(ui.Style {
+        color: .Some(p.accent)
+        font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD)
+    })
+    let score_col = if hidden {
+        p.warning
+    } else if is_live {
+        p.live
+    } else {
+        p.text
+    }
+    let score_st = v.style(ui.Style {
+        color: .Some(score_col)
+        font: ui.Font.sized(16.0, ui.FACE_TABULAR_MONO)
+    })
+    let time_st = v.style(ui.Style {
+        color: .Some(p.text_secondary)
+        font: ui.Font.sized(11.0, ui.FACE_TABULAR_MONO)
+    })
+
+    let score_txt = if m.phase is .Scheduled && !hidden {
+        "— : —"
+    } else {
+        sportsdesk.domain.mask_score(m.score_home, m.score_away, hidden)
+    }
+
+    let minute_txt = if is_live {
+        if !m.minute.is_empty() { m.minute.clone() } else { "LIVE" }
+    } else if m.phase is .Scheduled {
+        mini_format_kickoff(m, s.settings.timezone)
+    } else {
+        sportsdesk.domain.match_phase_label_ru(m.phase)
+    }
+
+    let home_lbl = if home_fav { "★ ${m.home.name}" } else { m.home.name.clone() }
+    let away_lbl = if away_fav { "★ ${m.away.name}" } else { m.away.name.clone() }
+
+    v.col_ix(idx, ui.Box { w: ui.Sizing.fill(), style: card_st, gap: 6.0 }) { mut v =>
+        v.on_click(Msg.OpenMatch(m.id.clone()))
+
+        v.row("meta", ui.Box { w: ui.Sizing.fill(), justify: .SpaceBetween, align: .Center }) { mut v =>
+            v.text_box("comp", mini_comp_short(m), ui.Sizing.hug(), ui.Sizing.hug(), comp_st)
+            if is_live {
+                pill_badge(mut v, "min", minute_txt, p, .Live)
+            } else {
+                v.text_box("tm", minute_txt, ui.Sizing.hug(), ui.Sizing.hug(), time_st)
+            }
+        }
+
+        v.row("body", ui.Box { w: ui.Sizing.fill(), justify: .SpaceBetween, align: .Center, gap: 8.0 }) { mut v =>
+            v.col("teams", ui.Box { w: ui.Sizing.fill(), gap: 3.0 }) { mut v =>
+                v.text_box("h", home_lbl, ui.Sizing.fill(), ui.Sizing.hug(), if home_fav { team_fav_st } else { team_st })
+                v.text_box("a", away_lbl, ui.Sizing.fill(), ui.Sizing.hug(), if away_fav { team_fav_st } else { team_st })
+            }
+            v.text_box("score", score_txt, ui.Sizing.hug(), ui.Sizing.hug(), score_st)
+        }
+    }
+}
+
+/// Root draw entry for the compact `330x460` floating SportsDesk Mini live scoreboard window.
+pub fn draw_mini_window(s: AppState, mut v: ui.View<Msg>) {
+    let p = s.current_palette()
+    let bg_st = v.style(ui.Style { bg: .Some(p.bg) })
+    let hdr_st = v.style(ui.Style {
+        bg: .Some(p.glass_surface)
+        pad: ui.Insets.xy(12.0, 8.0)
+    })
+    let ftr_st = v.style(ui.Style {
+        bg: .Some(p.surface1)
+        pad: ui.Insets.xy(12.0, 6.0)
+    })
+    let div_st = st_divider(mut v, p)
+    let title_st = st_subhead(mut v, p)
+    let sec_lbl_st = v.style(ui.Style {
+        color: .Some(p.text_tertiary)
+        font: ui.Font.sized(10.5, ui.FACE_BOLD)
+    })
+    let muted_st = st_muted(mut v, p)
+    let pill_st = st_pill(mut v, p)
+    let pill_act_st = st_pill_active(mut v, p)
+    let live_dot_st = v.style(ui.Style {
+        bg: .Some(if s.live_matches.is_empty() { p.accent } else { p.live })
+        radius: 999.0
+        corners: ui.CornerShape.Circle
+    })
+    let conn_dot_st = v.style(ui.Style {
+        bg: .Some(if s.live_connected && !s.is_stale { p.win } else if s.is_stale { p.warning } else { p.text_tertiary })
+        radius: 999.0
+        corners: ui.CornerShape.Circle
+    })
+
+    // Partition matches into Live, Upcoming, and Finished (respecting favorites filter)
+    let fav_only = s.planner_only_favorites
+    let live_list: Vec<sportsdesk.domain.Match> = []
+    let seen_live_ids: Vec<str> = []
+    let upcoming_list: Vec<sportsdesk.domain.Match> = []
+    let finished_list: Vec<sportsdesk.domain.Match> = []
+
+    for m in s.live_matches {
+        if fav_only && !mini_is_favorite_match(s, m) { continue }
+        if !seen_live_ids.contains(m.id) {
+            seen_live_ids.push(m.id.clone())
+            live_list.push(m.clone())
+        }
+    }
+
+    for m in s.matches {
+        if fav_only && !mini_is_favorite_match(s, m) { continue }
+        match m.phase {
+            .Live => {
+                if !seen_live_ids.contains(m.id) {
+                    seen_live_ids.push(m.id.clone())
+                    live_list.push(m.clone())
+                }
+            }
+            .Scheduled => upcoming_list.push(m.clone())
+            .Finished => finished_list.push(m.clone())
+            _ => ()
+        }
+    }
+
+    let conn_lbl = if s.is_stale {
+        "Из кэша"
+    } else if s.live_connected {
+        "В сети"
+    } else {
+        "Офлайн"
+    }
+
+    v.col("mini_root", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.fill(), style: bg_st, gap: 0.0 }) { mut v =>
+        // Close mini-window with Esc or Ctrl+Shift+L (Windows Ctrl = cmd: true)
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.ToggleMiniWindow)
+        v.key(ui.KeyIn.Char { ch: 108u32 }, ui.Mods { cmd: true, shift: true }, Msg.ToggleMiniWindow)
+
+        // Compact Top Bar
+        v.row("mini_hdr", ui.Box {
+            w: ui.Sizing.fill()
+            h: ui.Sizing.fixed(44.0)
+            style: hdr_st
+            justify: .SpaceBetween
+            align: .Center
+            gap: 6.0
+        }) { mut v =>
+            v.row("mh_l", ui.Box { w: ui.Sizing.hug(), align: .Center, gap: 7.0 }) { mut v =>
+                v.rect("live_dot", ui.Box { w: ui.Sizing.fixed(8.0), h: ui.Sizing.fixed(8.0), style: live_dot_st })
+                v.text_box("title", "SportsDesk Mini", ui.Sizing.hug(), ui.Sizing.hug(), title_st)
+                if !live_list.is_empty() {
+                    pill_badge(mut v, "lcnt", "LIVE", p, .Live)
+                }
+            }
+            v.row("mh_r", ui.Box { w: ui.Sizing.hug(), align: .Center, gap: 4.0 }) { mut v =>
+                v.button_box("btn_fav", "★", ui.Sizing.hug(), ui.Sizing.hug(), if fav_only { pill_act_st } else { pill_st }, Msg.TogglePlannerFavorites)
+                v.button_box("btn_ref", "↻", ui.Sizing.hug(), ui.Sizing.hug(), pill_st, Msg.RefreshNow)
+                v.button_box("btn_cls", "×", ui.Sizing.hug(), ui.Sizing.hug(), pill_st, Msg.ToggleMiniWindow)
+            }
+        }
+
+        v.rect("mini_top_div", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.fixed(1.0), style: div_st })
+
+        // Compact Scrollable Match List
+        v.scroll("mini_scroll", ui.Box {
+            w: ui.Sizing.fill()
+            h: ui.Sizing.fill()
+            pad: ui.Insets.all(10.0)
+            gap: 8.0
+        }) { mut v =>
+            let has_any = !live_list.is_empty() || !upcoming_list.is_empty() || !finished_list.is_empty()
+            if !has_any {
+                empty_card(
+                    mut v,
+                    "mini_empty",
+                    if fav_only { "Нет матчей избранных клубов" } else { "Матчей пока нет" },
+                    if fav_only { "Отключите фильтр ★, чтобы увидеть все встречи дня." } else { "Нажмите ↻ для обновления ленты." },
+                    p,
+                )
+            } else {
+                let row_idx: u64 = 0u64
+
+                if !live_list.is_empty() {
+                    v.text("sec_live", "СЕЙЧАС В ЭФИРЕ (${live_list.len()})", sec_lbl_st)
+                    for i in 0u64..live_list.len() {
+                        draw_mini_match_card(s, live_list[i], row_idx, p, mut v)
+                        row_idx += 1u64
+                    }
+                }
+
+                if !upcoming_list.is_empty() {
+                    v.text("sec_up", "БЛИЖАЙШИЕ (${upcoming_list.len()})", sec_lbl_st)
+                    let max_up = if upcoming_list.len() > 8u64 { 8u64 } else { upcoming_list.len() }
+                    for i in 0u64..max_up {
+                        draw_mini_match_card(s, upcoming_list[i], row_idx, p, mut v)
+                        row_idx += 1u64
+                    }
+                }
+
+                if live_list.is_empty() && upcoming_list.is_empty() && !finished_list.is_empty() {
+                    v.text("sec_fin", "НЕДАВНИЕ РЕЗУЛЬТАТЫ", sec_lbl_st)
+                    let max_fin = if finished_list.len() > 6u64 { 6u64 } else { finished_list.len() }
+                    for i in 0u64..max_fin {
+                        draw_mini_match_card(s, finished_list[i], row_idx, p, mut v)
+                        row_idx += 1u64
+                    }
+                }
+            }
+        }
+
+        // Compact Footer Strip
+        v.rect("mini_bot_div", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.fixed(1.0), style: div_st })
+        v.row("mini_ftr", ui.Box {
+            w: ui.Sizing.fill()
+            h: ui.Sizing.fixed(28.0)
+            style: ftr_st
+            justify: .SpaceBetween
+            align: .Center
+        }) { mut v =>
+            v.row("mf_l", ui.Box { w: ui.Sizing.hug(), align: .Center, gap: 6.0 }) { mut v =>
+                v.rect("cdot", ui.Box { w: ui.Sizing.fixed(6.0), h: ui.Sizing.fixed(6.0), style: conn_dot_st })
+                v.text_box("clbl", conn_lbl, ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
+            }
+            v.text_box("hk", s.settings.global_hotkey, ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
+        }
+    }
+}

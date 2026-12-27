@@ -205,18 +205,22 @@ pub fn validate_api_path(source: ApiSource, path: str) -> bool {
             return false
         }
     }
-    // Reject colon before the first `/` (scheme smuggling like `http:foo` or `file:bar`).
-    if (try path.find(":")).ok() is .Some(colon_idx) {
-        let prefix_v: view str = path[0..colon_idx]
+    // Restrict scheme-smuggling (`:` before `/`) and percent-encoded traversal checks
+    // to the path segment BEFORE `?` so query values such as ISO timestamps (`15:00:00Z`)
+    // and `season=2026%2F2027` remain valid!
+    let q_idx = (try path.find("?")).ok() ?? path.len()
+    let path_only_v: view str = path[0..q_idx]
+    let path_only = path_only_v.to_owned()
+
+    // Reject colon before the first `/` in the path prefix (scheme smuggling like `http:foo` or `file:bar`).
+    if (try path_only.find(":")).ok() is .Some(colon_idx) {
+        let prefix_v: view str = path_only[0..colon_idx]
         if !prefix_v.to_owned().contains("/") {
             return false
         }
     }
 
-    // Check percent-encoded traversal ONLY in the path segment BEFORE `?`.
-    let q_idx = (try path.find("?")).ok() ?? path.len()
-    let path_only_v: view str = path[0..q_idx]
-    let lower_path = sportsdesk.domain.ascii_lower(path_only_v.to_owned())
+    let lower_path = sportsdesk.domain.ascii_lower(path_only)
     if lower_path.contains("%2e")
         || lower_path.contains("%2f")
         || lower_path.contains("%5c")
@@ -433,6 +437,16 @@ pub fn ApiBridge.source_health_list(
     out
 }
 
+priv fn is_complete_json(text: str) -> bool {
+    let trimmed = text.trim()
+    if trimmed.is_empty() { return false }
+    let cur = std.json.Cursor.new(trimmed)
+    if (try cur.skip_value()).is_err() {
+        return false
+    }
+    cur.at_end()
+}
+
 priv fn should_fallback_stale(kind: ApiFailureKind) -> bool {
     match kind {
         .Timeout | .Network | .Upstream | .RateLimited | .ParseError => true
@@ -548,8 +562,7 @@ pub fn ApiBridge.fetch(
             if resp.status >= 200 && resp.status <= 299 {
                 let text_res = try std.text.from_utf8(resp.body)
                 if text_res is .Ok(text) {
-                    let cur = std.json.Cursor.new(text)
-                    if (try cur.kind()).is_ok() {
+                    if is_complete_json(text) {
                         let ttl = cache_ttl_ms(source, path)
                         let cached_ok = (try cache.put_cache(src_name, path, text, now_ms, ttl)).is_ok()
                         let _ = cached_ok

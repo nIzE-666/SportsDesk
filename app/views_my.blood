@@ -1,0 +1,1151 @@
+/// Personal workspace view («Моё») for SportsDesk 3.0:
+/// `Избранное`, `Дневник`, `Игры` (`Стартовые огни` + `Прогнозы`), and `Схемы` (Tactical Board).
+namespace sportsdesk.app
+
+// ---------------------------------------------------------------------------
+// Favorites Tab (`Избранное`)
+// ---------------------------------------------------------------------------
+
+priv fn my_has_favorite_team(s: AppState, team_name: str) -> bool {
+    for nm in s.settings.favorite_team_names {
+        if sportsdesk.domain.team_matches_favorite(nm, team_name) { return true }
+    }
+    false
+}
+
+priv fn my_has_favorite_driver(s: AppState, driver_id: str) -> bool {
+    let want = sportsdesk.domain.ascii_lower(driver_id.trim())
+    for d in s.settings.favorite_f1_drivers {
+        if sportsdesk.domain.ascii_lower(d.trim()) == want { return true }
+    }
+    false
+}
+
+priv fn draw_my_favorites(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let card_st = st_card(mut v, p)
+    let head_st = st_heading(mut v, p)
+    let sub_st = st_subhead(mut v, p)
+    let muted_st = st_muted(mut v, p)
+    let mono_st = st_mono_stat(mut v, p)
+    let input_st = st_input_box(mut v, p)
+    let prim_st = st_btn_primary(mut v, p)
+    let ghost_st = st_btn_ghost(mut v, p)
+    let pill_idle = st_pill(mut v, p)
+    let pill_act = st_pill_active(mut v, p)
+    let row_st = st_table_row(mut v, p)
+
+    v.grid("fav_grid", ui.Box { gap: 14.0 }, [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }]) { mut v =>
+        // 1. Favorite Football Clubs
+        v.col("fav_clubs", ui.Box { style: card_st, gap: 10.0 }) { mut v =>
+            v.row("hdr", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
+                v.text_box("t", "Любимые клубы", ui.Sizing.hug(), ui.Sizing.hug(), head_st)
+                pill_badge(mut v, "cnt", "${s.settings.favorite_team_ids.len()}", p, .Accent)
+            }
+
+            if s.settings.favorite_team_ids.is_empty() {
+                v.text("empty", "Добавьте любимые клубы, чтобы выделять их матчи и события.", muted_st)
+            } else {
+                v.row("chips", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                    for i in 0u64..s.settings.favorite_team_ids.len() {
+                        let tid = s.settings.favorite_team_ids[i].clone()
+                        let tnm = if i < s.settings.favorite_team_names.len() {
+                            s.settings.favorite_team_names[i].clone()
+                        } else {
+                            tid.clone()
+                        }
+                        v.button_box(
+                            "rm_club_$i",
+                            "★ $tnm ×",
+                            ui.Sizing.hug(),
+                            ui.Sizing.hug(),
+                            pill_act,
+                            Msg.ToggleFavoriteTeam { team_id: tid, team_name: tnm },
+                        )
+                    }
+                }
+            }
+
+            v.row("add_club_row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.field(
+                    "fav_team_input",
+                    "Название клуба (например Arsenal)",
+                    s.input_fav_team,
+                    ui.FieldSpec { w: ui.Sizing.fill(), h: ui.Sizing.fixed(34.0), style: input_st },
+                ) { move val => Msg.SetInputFavTeam(val) }
+                v.button_box("add_club_btn", "+ Добавить", ui.Sizing.hug(), ui.Sizing.hug(), prim_st, Msg.AddFavoriteTeamFromInput)
+            }
+
+            v.col("quick_clubs", ui.Box { gap: 6.0 }) { mut v =>
+                v.text("ql", "Быстрый выбор:", muted_st)
+                v.row("qrow", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                    let quick_ids: Vec<str> = ["t_ars", "t_bar", "t_rma", "t_liv", "t_mci"]
+                    let quick_nms: Vec<str> = ["Arsenal", "Barcelona", "Real Madrid", "Liverpool", "Manchester City"]
+                    for qi in 0u64..quick_ids.len() {
+                        let on = my_has_favorite_team(s, quick_nms[qi])
+                        v.button_box(
+                            "qc$qi",
+                            if on { "✓ ${quick_nms[qi]}" } else { "+ ${quick_nms[qi]}" },
+                            ui.Sizing.hug(),
+                            ui.Sizing.hug(),
+                            if on { pill_act } else { pill_idle },
+                            Msg.ToggleFavoriteTeam { team_id: quick_ids[qi].clone(), team_name: quick_nms[qi].clone() },
+                        )
+                    }
+                }
+            }
+        }
+
+        // 2. Favorite / Followed Players
+        v.col("fav_players", ui.Box { style: card_st, gap: 10.0 }) { mut v =>
+            v.row("hdr", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
+                v.text_box("t", "Любимые игроки", ui.Sizing.hug(), ui.Sizing.hug(), head_st)
+                v.button_box("all_pl", "Все игроки →", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.GoSection(.Football))
+            }
+
+            if s.players.is_empty() {
+                v.text("empty", "Список игроков загрузится вместе с данными турниров.", muted_st)
+            } else {
+                let lim = if s.players.len() > 6u64 { 6u64 } else { s.players.len() }
+                for i in 0u64..lim {
+                    let is_fav_club = my_has_favorite_team(s, s.players[i].team_name)
+                    v.row_ix(i, ui.Box { style: row_st, gap: 8.0, align: .Center, justify: .SpaceBetween }) { mut v =>
+                        v.col("info", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 2.0 }) { mut v =>
+                            v.row("nm", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 6.0, align: .Center }) { mut v =>
+                                v.text_box("n", s.players[i].name, ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
+                                if is_fav_club {
+                                    pill_badge(mut v, "fc", "Ваш клуб", p, .Accent)
+                                }
+                            }
+                            v.text_box("st", "${s.players[i].team_name} · ${s.players[i].goals}Г ${s.players[i].assists}П", ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
+                        }
+                        v.row("acts", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 8.0, align: .Center }) { mut v =>
+                            v.text_box("rt", fmt_f64_fixed(s.players[i].rating_avg, 2u64), ui.Sizing.hug(), ui.Sizing.hug(), mono_st)
+                            v.button_box(
+                                "open_pl",
+                                "Профиль",
+                                ui.Sizing.hug(),
+                                ui.Sizing.hug(),
+                                ghost_st,
+                                Msg.SelectPlayer(s.players[i].player_id.clone()),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Favorite F1 Drivers
+        v.col("fav_f1_drivers", ui.Box { style: card_st, gap: 10.0 }) { mut v =>
+            v.row("hdr", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
+                v.text_box("t", "Пилоты Формулы 1", ui.Sizing.hug(), ui.Sizing.hug(), head_st)
+                pill_badge(mut v, "cnt", "${s.settings.favorite_f1_drivers.len()}", p, .Warn)
+            }
+
+            if s.settings.favorite_f1_drivers.is_empty() {
+                v.text("empty", "Отметьте пилотов Ф1, чтобы следить за их финишами и подиумами.", muted_st)
+            } else {
+                v.row("drv_chips", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                    for i in 0u64..s.settings.favorite_f1_drivers.len() {
+                        let did = s.settings.favorite_f1_drivers[i].clone()
+                        let dname = sportsdesk.domain.f1_driver_name_ru(did)
+                        v.button_box(
+                            "rm_drv_$i",
+                            "★ $dname ×",
+                            ui.Sizing.hug(),
+                            ui.Sizing.hug(),
+                            pill_act,
+                            Msg.ToggleFavoriteDriver(did),
+                        )
+                    }
+                }
+            }
+
+            v.row("add_drv_row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.field(
+                    "fav_drv_input",
+                    "ID пилота (norris, leclerc, max_verstappen)",
+                    s.input_fav_driver,
+                    ui.FieldSpec { w: ui.Sizing.fill(), h: ui.Sizing.fixed(34.0), style: input_st },
+                ) { move val => Msg.SetInputFavDriver(val) }
+                v.button_box("add_drv_btn", "+ Добавить", ui.Sizing.hug(), ui.Sizing.hug(), prim_st, Msg.AddFavoriteDriverFromInput)
+            }
+
+            if !s.f1_drivers.is_empty() {
+                v.col("quick_drvs", ui.Box { gap: 6.0 }) { mut v =>
+                    v.text("ql", "Лидеры сезона:", muted_st)
+                    v.row("qrow", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                        let dlim = if s.f1_drivers.len() > 5u64 { 5u64 } else { s.f1_drivers.len() }
+                        for i in 0u64..dlim {
+                            let did = s.f1_drivers[i].driver_id.clone()
+                            let on = my_has_favorite_driver(s, did)
+                            let lbl = if !s.f1_drivers[i].code.is_empty() { s.f1_drivers[i].code.clone() } else { s.f1_drivers[i].full_name.clone() }
+                            v.button_box(
+                                "qd$i",
+                                if on { "✓ $lbl" } else { "+ $lbl" },
+                                ui.Sizing.hug(),
+                                ui.Sizing.hug(),
+                                if on { pill_act } else { pill_idle },
+                                Msg.ToggleFavoriteDriver(did),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. F1 Constructors
+        v.col("fav_f1_teams", ui.Box { style: card_st, gap: 10.0 }) { mut v =>
+            v.row("hdr", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
+                v.text_box("t", "Команды Формулы 1", ui.Sizing.hug(), ui.Sizing.hug(), head_st)
+                v.button_box("go_f1", "Зачёты Ф1 →", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.GoSection(.F1))
+            }
+
+            if s.f1_constructors.is_empty() {
+                v.text("empty", "Данные о командах Формулы 1 не загружены.", muted_st)
+            } else {
+                let clim = if s.f1_constructors.len() > 5u64 { 5u64 } else { s.f1_constructors.len() }
+                for i in 0u64..clim {
+                    let cid = s.f1_constructors[i].constructor_id.clone()
+                    let tcol = color_hex(sportsdesk.domain.f1_team_color_hex(cid), 1.0)
+                    let strip_st = v.style(ui.Style { bg: .Some(tcol), radius: 2.0 })
+                    let has_fav_drv = for d in s.f1_drivers {
+                        if d.constructor_id == cid && my_has_favorite_driver(s, d.driver_id) {
+                            break true
+                        }
+                    } else {
+                        false
+                    }
+                    v.row_ix(i, ui.Box { style: row_st, gap: 10.0, align: .Center, justify: .SpaceBetween }) { mut v =>
+                        v.row("l", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 8.0, align: .Center }) { mut v =>
+                            v.rect("tb", ui.Box { w: ui.Sizing.fixed(4.0), h: ui.Sizing.fixed(22.0), style: strip_st })
+                            v.text_box("nm", s.f1_constructors[i].name, ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
+                            if has_fav_drv {
+                                pill_badge(mut v, "f", "Ваш пилот", p, .Warn)
+                            }
+                        }
+                        v.text_box("pts", "${fmt_f64_fixed(s.f1_constructors[i].points, 0u64)} очк.", ui.Sizing.hug(), ui.Sizing.hug(), mono_st)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Diary Tab (`Дневник`)
+// ---------------------------------------------------------------------------
+
+priv fn diary_entry_is_masked(e: sportsdesk.domain.DiaryEntry, s: AppState) -> bool {
+    if e.sport == "football" && !e.ref_match_id.is_empty() {
+        return s.spoilers.is_hidden(sportsdesk.domain.football_spoiler_key(e.ref_match_id), s.now_ms)
+    }
+    if e.sport == "f1" && !e.season.is_empty() && e.ref_f1_round > 0u64 {
+        return s.spoilers.is_hidden(sportsdesk.domain.f1_spoiler_key(e.season, e.ref_f1_round), s.now_ms)
+    }
+    false
+}
+
+priv fn draw_my_diary(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let card_st = st_card(mut v, p)
+    let raised_st = st_card_raised(mut v, p)
+    let head_st = st_heading(mut v, p)
+    let sub_st = st_subhead(mut v, p)
+    let body_st = st_body(mut v, p)
+    let muted_st = st_muted(mut v, p)
+    let mono_st = st_mono_stat(mut v, p)
+    let score_st = st_mono_score(mut v, p)
+    let input_st = st_input_box(mut v, p)
+    let prim_st = st_btn_primary(mut v, p)
+    let ghost_st = st_btn_ghost(mut v, p)
+    let danger_st = st_btn_danger(mut v, p)
+    let pill_idle = st_pill(mut v, p)
+    let pill_act = st_pill_active(mut v, p)
+
+    // 1. Spoiler-excluding summary tiles
+    let summary = s.diary.summarize(s.spoilers, s.now_ms)
+    let avg_txt = if summary.average_rating is .Some(avg) {
+        "${fmt_f64_fixed(avg, 1u64)} / 10"
+    } else {
+        "—"
+    }
+    v.grid("diary_summary", ui.Box { gap: 12.0 }, [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }]) { mut v =>
+        v.col("s_tot", ui.Box { style: card_st, gap: 4.0 }) { mut v =>
+            v.text("l", "Всего записей", muted_st)
+            v.text("v", "${summary.total}", score_st)
+        }
+        v.col("s_fb", ui.Box { style: card_st, gap: 4.0 }) { mut v =>
+            v.text("l", "Футбол", muted_st)
+            v.text("v", "${summary.football}", score_st)
+        }
+        v.col("s_f1", ui.Box { style: card_st, gap: 4.0 }) { mut v =>
+            v.text("l", "Формула 1", muted_st)
+            v.text("v", "${summary.f1}", score_st)
+        }
+        v.col("s_avg", ui.Box { style: card_st, gap: 4.0 }) { mut v =>
+            v.text("l", "Средняя оценка (без спойлеров)", muted_st)
+            v.text("v", avg_txt, score_st)
+        }
+    }
+
+    if s.diary.read_only {
+        pill_badge(mut v, "ro_warn", "Дневник в режиме чтения (версия ${s.diary.version})", p, .Warn)
+    }
+
+    // 2. Filter & Actions Bar
+    v.col("diary_bar", ui.Box { style: card_st, gap: 10.0 }) { mut v =>
+        v.row("top", ui.Box { justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
+            v.row("sport_pills", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 6.0, align: .Center }) { mut v =>
+                v.button_box("df_all", "Все", ui.Sizing.hug(), ui.Sizing.hug(), if s.diary_filter.sport == "all" || s.diary_filter.sport.is_empty() { pill_act } else { pill_idle }, Msg.SetDiaryFilterSport("all"))
+                v.button_box("df_fb", "Футбол", ui.Sizing.hug(), ui.Sizing.hug(), if s.diary_filter.sport == "football" { pill_act } else { pill_idle }, Msg.SetDiaryFilterSport("football"))
+                v.button_box("df_f1", "Формула 1", ui.Sizing.hug(), ui.Sizing.hug(), if s.diary_filter.sport == "f1" { pill_act } else { pill_idle }, Msg.SetDiaryFilterSport("f1"))
+                if !s.diary_filter.tag.is_empty() {
+                    v.button_box("df_clr_tag", "#${s.diary_filter.tag} ×", ui.Sizing.hug(), ui.Sizing.hug(), pill_act, Msg.SetDiaryFilterTag(""))
+                }
+            }
+            v.row("acts", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 8.0, align: .Center }) { mut v =>
+                let def_sp = if s.diary_filter.sport == "f1" { "f1" } else { "football" }
+                v.button_box("new_entry", "+ Новая запись", ui.Sizing.hug(), ui.Sizing.hug(), prim_st, Msg.OpenDiaryNew(def_sp))
+                v.button_box("exp_json", "Экспорт JSON", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.ExportProfile)
+                v.button_box("imp_json", "Импорт JSON", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.ImportProfile)
+            }
+        }
+        v.field(
+            "diary_search",
+            "Поиск по названию, заметке и тегам...",
+            s.diary_filter.query,
+            ui.FieldSpec { w: ui.Sizing.fill(), h: ui.Sizing.fixed(34.0), style: input_st },
+        ) { move q => Msg.SetDiaryFilterQuery(q) }
+    }
+
+    // 3. Inline Diary Editor Card
+    if s.diary_editor_open {
+        let is_new = s.diary_draft.editing_id.is_empty()
+        v.col("diary_editor", ui.Box { style: raised_st, gap: 12.0 }) { mut v =>
+            v.row("ed_hdr", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
+                v.text_box("t", if is_new { "Новая запись в дневнике" } else { "Редактирование записи" }, ui.Sizing.hug(), ui.Sizing.hug(), head_st)
+                v.button_box("close", "Закрыть", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.CloseDiaryEditor)
+            }
+
+            // Sport switch (on new) or badge (on edit)
+            v.row("ed_sport", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.text_box("sl", "Вид спорта:", ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
+                if is_new {
+                    v.button_box("sp_fb", "Футбол", ui.Sizing.hug(), ui.Sizing.hug(), if s.diary_draft.sport == "football" { pill_act } else { pill_idle }, Msg.SetDiaryDraftSport("football"))
+                    v.button_box("sp_f1", "Формула 1", ui.Sizing.hug(), ui.Sizing.hug(), if s.diary_draft.sport == "f1" { pill_act } else { pill_idle }, Msg.SetDiaryDraftSport("f1"))
+                } else {
+                    pill_badge(mut v, "sp_b", if s.diary_draft.sport == "f1" { "Формула 1" } else { "Футбол" }, p, .Accent)
+                }
+            }
+
+            v.grid("ed_fields", ui.Box { gap: 10.0 }, [ui.GridTrack.Fr { n: 2.0 }, ui.GridTrack.Fr { n: 1.0 }]) { mut v =>
+                v.col("f_title", ui.Box { gap: 4.0 }) { mut v =>
+                    v.text("l", "Название события", muted_st)
+                    v.field(
+                        "ed_title",
+                        "Например: Arsenal — Liverpool или Гран-при Монако",
+                        s.diary_draft.title,
+                        ui.FieldSpec { w: ui.Sizing.fill(), h: ui.Sizing.fixed(34.0), style: input_st },
+                    ) { move t => Msg.SetDiaryDraftTitle(t) }
+                }
+                v.col("f_date", ui.Box { gap: 4.0 }) { mut v =>
+                    v.text("l", "Дата просмотра (ГГГГ-ММ-ДД)", muted_st)
+                    v.field(
+                        "ed_date",
+                        "2026-04-14",
+                        s.diary_draft.watched_on,
+                        ui.FieldSpec { w: ui.Sizing.fill(), h: ui.Sizing.fixed(34.0), style: input_st },
+                    ) { move d => Msg.SetDiaryDraftDate(d) }
+                }
+            }
+
+            // 1..10 Rating buttons
+            v.col("ed_rating", ui.Box { gap: 6.0 }) { mut v =>
+                v.text("rl", "Оценка (1–10):", muted_st)
+                v.row("r_btns", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                    let no_rate = s.diary_draft.rating.is_none()
+                    v.button_box("r_none", "Без", ui.Sizing.hug(), ui.Sizing.hug(), if no_rate { pill_act } else { pill_idle }, Msg.SetDiaryDraftRating(.None))
+                    for r in 1u64..=10u64 {
+                        let is_r = if s.diary_draft.rating is .Some(cur) { cur == r } else { false }
+                        v.button_box("r_$r", "$r", ui.Sizing.fixed(32.0), ui.Sizing.hug(), if is_r { pill_act } else { pill_idle }, Msg.SetDiaryDraftRating(.Some(r)))
+                    }
+                }
+            }
+
+            v.col("f_tags", ui.Box { gap: 4.0 }) { mut v =>
+                v.text("l", "Теги (через запятую, до 8)", muted_st)
+                v.field(
+                    "ed_tags",
+                    "АПЛ, камбэк, дерби",
+                    s.diary_draft.tags_text,
+                    ui.FieldSpec { w: ui.Sizing.fill(), h: ui.Sizing.fixed(34.0), style: input_st },
+                ) { move tg => Msg.SetDiaryDraftTags(tg) }
+            }
+
+            v.col("f_note", ui.Box { gap: 4.0 }) { mut v =>
+                v.text("l", "Заметка", muted_st)
+                v.field(
+                    "ed_note",
+                    "Ключевые моменты, тактика, атмосфера...",
+                    s.diary_draft.note,
+                    ui.FieldSpec { w: ui.Sizing.fill(), h: ui.Sizing.fixed(38.0), style: input_st },
+                ) { move nt => Msg.SetDiaryDraftNote(nt) }
+            }
+
+            v.row("ed_acts", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                v.button_box("save", "Сохранить", ui.Sizing.hug(), ui.Sizing.hug(), prim_st, Msg.SaveDiaryDraft)
+                v.button_box("cancel", "Отмена", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.CloseDiaryEditor)
+            }
+        }
+    }
+
+    // 4. Filtered Diary Entry Cards
+    let filtered = s.diary.filter(s.diary_filter)
+    if filtered.is_empty() {
+        empty_card(mut v, "diary_empty", "Записей по фильтру не найдено", "Нажмите «+ Новая запись», чтобы сохранить впечатления от матча или Гран-при.", p)
+    } else {
+        v.col("diary_list", ui.Box { gap: 10.0 }) { mut v =>
+            for i in 0u64..filtered.len() {
+                let masked = diary_entry_is_masked(filtered[i], s)
+                let is_f1 = filtered[i].sport == "f1"
+                let entry_id = filtered[i].id.clone()
+                v.col_ix(i, ui.Box { style: card_st, gap: 8.0 }) { mut v =>
+                    v.row("top", ui.Box { justify: .SpaceBetween, align: .Center, gap: 8.0 }) { mut v =>
+                        v.row("l", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 8.0, align: .Center }) { mut v =>
+                            pill_badge(mut v, "sp", if is_f1 { "Формула 1" } else { "Футбол" }, p, if is_f1 { .Warn } else { .Accent })
+                            v.text_box("dt", filtered[i].watched_on, ui.Sizing.hug(), ui.Sizing.hug(), mono_st)
+                            v.text_box("ti", filtered[i].title, ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
+                        }
+                        if masked {
+                            pill_badge(mut v, "rate", "Оценка скрыта", p, .Neutral)
+                        } else if filtered[i].rating is .Some(r) {
+                            let rtone: BadgeTone = if r >= 8u64 { .Win } else if r >= 5u64 { .Accent } else { .Neutral }
+                            pill_badge(mut v, "rate", "$r/10", p, rtone)
+                        }
+                    }
+
+                    if !filtered[i].note.is_empty() {
+                        v.text("note", if masked { "Заметка скрыта защитой от спойлеров." } else { filtered[i].note.clone() }, body_st)
+                    }
+
+                    v.row("bot", ui.Box { justify: .SpaceBetween, align: .Center, gap: 8.0 }) { mut v =>
+                        v.row("tags", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 6.0, align: .Center }) { mut v =>
+                            for ti in 0u64..filtered[i].tags.len() {
+                                let tval = filtered[i].tags[ti].clone()
+                                v.button_box("tg_$ti", "#$tval", ui.Sizing.hug(), ui.Sizing.hug(), pill_idle, Msg.SetDiaryFilterTag(tval))
+                            }
+                        }
+                        v.row("btns", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 6.0, align: .Center }) { mut v =>
+                            v.button_box("edit", "Изменить", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.OpenDiaryEdit(entry_id.clone()))
+                            v.button_box("del", "Удалить", ui.Sizing.hug(), ui.Sizing.hug(), danger_st, Msg.DeleteDiaryEntry(entry_id))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Games Tab (`Стартовые огни` + `Прогнозы`)
+// ---------------------------------------------------------------------------
+
+priv fn draw_my_start_lights(g: sportsdesk.domain.StartLightsGame, p: Palette, mut v: ui.View<Msg>) {
+    let hero_st = st_hero_card(mut v, p)
+    let card_st = st_card(mut v, p)
+    let head_st = st_heading(mut v, p)
+    let sub_st = st_subhead(mut v, p)
+    let muted_st = st_muted(mut v, p)
+    let score_st = st_mono_score(mut v, p)
+    let ghost_st = st_btn_ghost(mut v, p)
+
+    let is_active = g.state is .Countdown || g.state is .Hold || g.state is .Go
+
+    let crimson = color_hex(0xff3b30u32, 1.0)
+    let gantry_st = v.style(ui.Style {
+        bg: .Some(color_hex(0x0b0c0fu32, 1.0))
+        border: .Some(p.border_strong)
+        border_w: 1.5
+        radius: 18.0
+        squircle: true
+        pad: ui.Insets.xy(24.0, 20.0)
+    })
+    let pod_st = v.style(ui.Style {
+        bg: .Some(color_hex(0x16181eu32, 1.0))
+        border: .Some(color_hex(0x2d313bu32, 1.0))
+        border_w: 1.5
+        radius: 14.0
+        squircle: true
+        pad: ui.Insets.xy(12.0, 14.0)
+    })
+    let lamp_off_st = v.style(ui.Style {
+        bg: .Some(color_hex(0x231719u32, 1.0))
+        border: .Some(color_hex(0x3a2629u32, 1.0))
+        border_w: 1.5
+        radius: 999.0
+        corners: ui.CornerShape.Circle
+    })
+    let lamp_on_st = v.style(ui.Style {
+        bg: .Some(crimson)
+        border: .Some(color_hex(0xff9b95u32, 1.0))
+        border_w: 2.0
+        radius: 999.0
+        corners: ui.CornerShape.Circle
+        shadow_blur: 18.0
+        shadow_alpha: 0.65
+    })
+    let lamp_dim_st = v.style(ui.Style {
+        bg: .Some(color_hex(0x1c1e24u32, 1.0))
+        border: .Some(color_hex(0x2e313au32, 1.0))
+        border_w: 1.0
+        radius: 999.0
+        corners: ui.CornerShape.Circle
+    })
+
+    let readout_col = match g.state {
+        .Go => p.win
+        .FalseStart => crimson
+        .Finished => if g.last_timeout { p.warning } else { p.accent }
+        _ => p.text
+    }
+    let readout_st = v.style(ui.Style {
+        color: .Some(readout_col)
+        font: ui.Font.aligned(34.0, ui.FACE_TABULAR_MONO, ui.TextAlign.Center)
+    })
+
+    let pad_bg = match g.state {
+        .Go => p.win
+        .Countdown | .Hold => ui.Color.over_srgb(p.surface2, crimson, 0.28)
+        .FalseStart => ui.Color.over_srgb(p.surface2, crimson, 0.20)
+        _ => p.accent
+    }
+    let pad_fg = match g.state {
+        .Go => color_hex(0x0a0f0cu32, 1.0)
+        .Countdown | .Hold | .FalseStart => p.text
+        _ => p.on_accent
+    }
+    let pad_st = v.style(ui.Style {
+        bg: .Some(pad_bg)
+        hover_bg: .Some(ui.Color.over_srgb(pad_bg, pad_fg, 0.08))
+        pressed_bg: .Some(ui.Color.over_srgb(pad_bg, pad_fg, 0.16))
+        border: .Some(ui.Color.with_alpha(pad_bg, 0.8))
+        border_w: 1.5
+        color: .Some(pad_fg)
+        font: ui.Font.aligned(17.0, ui.FACE_BOLD, ui.TextAlign.Center)
+        radius: 16.0
+        squircle: true
+        pad: ui.Insets.xy(20.0, 26.0)
+    })
+
+    // 1. Gantry & Reaction Pad Hero Card
+    v.col("lights_hero", ui.Box { style: hero_st, gap: 16.0, align: .Center }) { mut v =>
+        // Spacebar starts or triggers reaction press
+        v.key(ui.KeyIn.Space, ui.Mods {}, if is_active { Msg.StartLightsPress } else { Msg.StartLightsBegin })
+        v.row("lh_hdr", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
+            v.col("lt", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 2.0 }) { mut v =>
+                v.text_box("h", "Стартовые огни Ф1", ui.Sizing.hug(), ui.Sizing.hug(), head_st)
+                v.text_box("s", "Реагируйте кликом или клавишей Пробел в момент погасания всех 5 красных огней", ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
+            }
+            v.button_box("reset_lights", "Сбросить", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.StartLightsReset)
+        }
+
+        // 5-light F1 starting gantry
+        v.row("gantry_beam", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), style: gantry_st, gap: 18.0, align: .Center, justify: .Center }) { mut v =>
+            for i in 0u64..5u64 {
+                let lit = (g.state is .Countdown || g.state is .Hold) && i < g.lit_lights
+                v.col_ix(i, ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), style: pod_st, gap: 10.0, align: .Center }) { mut v =>
+                    v.rect("top_led", ui.Box { w: ui.Sizing.fixed(18.0), h: ui.Sizing.fixed(18.0), style: lamp_dim_st })
+                    v.rect("mid_led", ui.Box { w: ui.Sizing.fixed(48.0), h: ui.Sizing.fixed(48.0), style: if lit { lamp_on_st } else { lamp_off_st } })
+                    v.rect("bot_led", ui.Box { w: ui.Sizing.fixed(48.0), h: ui.Sizing.fixed(48.0), style: if lit { lamp_on_st } else { lamp_off_st } })
+                }
+            }
+        }
+
+        // Instant reaction readout
+        let big_txt = match g.state {
+            .Idle => "ГОТОВ К СТАРТУ"
+            .Countdown => "ОГНИ ${g.lit_lights} / 5"
+            .Hold => "ВСЕ 5 ОГНЕЙ!"
+            .Go => "СТАРТ! ЖМИТЕ!"
+            .FalseStart => "ФАЛЬСТАРТ!"
+            .Finished => {
+                if g.last_timeout {
+                    "СЛИШКОМ МЕДЛЕННО"
+                } else if g.last_reaction_ms is .Some(ms) {
+                    "$ms мс"
+                } else {
+                    "ФИНИШ"
+                }
+            }
+        }
+        v.text_box("readout", big_txt, ui.Sizing.fill(), ui.Sizing.hug(), readout_st)
+
+        // Giant click / Space reaction pad
+        let pad_lbl = match g.state {
+            .Go => "ЖМИТЕ СЕЙЧАС! (Клик / Пробел)"
+            .Countdown | .Hold => "ЖДИТЕ ПОГАСАНИЯ ОГНЕЙ..."
+            .FalseStart => "Фальстарт — попробовать снова (Пробел)"
+            .Finished => "Новый заезд (Клик / Пробел)"
+            .Idle => "Начать старт (Клик / Пробел)"
+        }
+        v.button_box(
+            "reaction_pad",
+            pad_lbl,
+            ui.Sizing.fill(),
+            ui.Sizing.fixed(82.0),
+            pad_st,
+            if is_active { Msg.StartLightsPress } else { Msg.StartLightsBegin },
+        )
+    }
+
+    // 2. Personal Best + Last-5 Avg + Attempts + False Starts
+    let best_txt = if g.personal_best_ms is .Some(b) { "$b мс" } else { "—" }
+    let avg5_txt = if g.last5_avg_ms() is .Some(a) { "$a мс" } else { "—" }
+    v.grid("lights_stats", ui.Box { gap: 12.0 }, [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }]) { mut v =>
+        v.col("pb", ui.Box { style: card_st, gap: 4.0 }) { mut v =>
+            v.text("l", "Личный рекорд", muted_st)
+            v.text("v", best_txt, score_st)
+        }
+        v.col("a5", ui.Box { style: card_st, gap: 4.0 }) { mut v =>
+            v.text("l", "Среднее (посл. 5)", muted_st)
+            v.text("v", avg5_txt, score_st)
+        }
+        v.col("rd", ui.Box { style: card_st, gap: 4.0 }) { mut v =>
+            v.text("l", "Попыток", muted_st)
+            v.text("v", "${g.rounds}", score_st)
+        }
+        v.col("fs", ui.Box { style: card_st, gap: 4.0 }) { mut v =>
+            v.text("l", "Фальстартов", muted_st)
+            v.text("v", "${g.false_starts}", score_st)
+        }
+    }
+
+    // 3. Rolling Attempt History Pills
+    v.col("lights_hist", ui.Box { style: card_st, gap: 8.0 }) { mut v =>
+        v.text("h", "История попыток (последние ${g.history_ms.len()})", sub_st)
+        if g.history_ms.is_empty() {
+            v.text("empty", "Завершите первый заезд, чтобы записать время реакции.", muted_st)
+        } else {
+            v.row("hist_pills", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                let lim = if g.history_ms.len() > 10u64 { 10u64 } else { g.history_ms.len() }
+                let start = g.history_ms.len() - lim
+                for i in start..g.history_ms.len() {
+                    let ms = g.history_ms[i]
+                    let is_pb = if g.personal_best_ms is .Some(b) { ms == b } else { false }
+                    pill_badge(mut v, "hp_$i", "#${i + 1u64} · $ms мс", p, if is_pb { .Win } else { .Neutral })
+                }
+            }
+        }
+    }
+}
+
+priv fn find_saved_prediction(
+    entries: [sportsdesk.domain.PredictionEntry],
+    match_id: str,
+) -> Option<(u64, u64)> {
+    for e in entries {
+        if e.match_id == match_id {
+            return .Some((e.guess_home, e.guess_away))
+        }
+    }
+    .None
+}
+
+priv fn draw_my_predictions(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let card_st = st_card(mut v, p)
+    let raised_st = st_card_raised(mut v, p)
+    let head_st = st_heading(mut v, p)
+    let sub_st = st_subhead(mut v, p)
+    let muted_st = st_muted(mut v, p)
+    let mono_st = st_mono_stat(mut v, p)
+    let score_st = st_mono_score(mut v, p)
+    let prim_st = st_btn_primary(mut v, p)
+    let ghost_st = st_btn_ghost(mut v, p)
+    let row_st = st_table_row(mut v, p)
+
+    // 1. Spoiler-safe Stats Bar
+    let stats = s.predictions.stats(s.spoilers, s.now_ms)
+    v.grid("pred_stats", ui.Box { gap: 12.0 }, [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }]) { mut v =>
+        v.col("ps_pts", ui.Box { style: card_st, gap: 4.0 }) { mut v =>
+            v.text("l", "Всего очков", muted_st)
+            v.text("v", "${stats.points}", score_st)
+        }
+        v.col("ps_ex", ui.Box { style: card_st, gap: 4.0 }) { mut v =>
+            v.text("l", "Точных счетов (×3)", muted_st)
+            v.text("v", "${stats.exact}", score_st)
+        }
+        v.col("ps_oc", ui.Box { style: card_st, gap: 4.0 }) { mut v =>
+            v.text("l", "Угаданных исходов (×1)", muted_st)
+            v.text("v", "${stats.outcome}", score_st)
+        }
+        v.col("ps_pd", ui.Box { style: card_st, gap: 4.0 }) { mut v =>
+            v.text("l", "В ожидании / Скрыто", muted_st)
+            v.text("v", "${stats.pending} / ${stats.hidden}", score_st)
+        }
+    }
+
+    // 2. Upcoming Eligible 5-League Matches with Inline Score Picker
+    let eligible: Vec<sportsdesk.domain.Match> = []
+    for m in s.matches {
+        let ph = if m.phase is .Unknown {
+            sportsdesk.domain.classify_status(m.status, m.status_text)
+        } else {
+            m.phase
+        }
+        if sportsdesk.domain.is_prediction_eligible_league(m.competition_id)
+            && ph is .Scheduled
+            && m.kickoff_ms > s.now_ms
+        {
+            eligible.push(m.clone())
+        }
+    }
+
+    v.col("pred_upcoming", ui.Box { style: card_st, gap: 10.0 }) { mut v =>
+        v.text("h", "Ближайшие матчи топ-5 лиг (до стартового свистка)", head_st)
+        if eligible.is_empty() {
+            v.text("empty", "Сейчас нет открытых матчей топ-5 европейских лиг для прогноза.", muted_st)
+        } else {
+            for i in 0u64..eligible.len() {
+                let mid = eligible[i].id.clone()
+                let is_sel = mid == s.pred_selected_match_id
+                let saved = find_saved_prediction(s.predictions.entries, mid)
+                let box_st = if is_sel { raised_st } else { row_st }
+
+                v.col_ix(i, ui.Box { style: box_st, gap: 10.0 }) { mut v =>
+                    v.row("top", ui.Box { justify: .SpaceBetween, align: .Center, gap: 8.0 }) { mut v =>
+                        v.row("l", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 8.0, align: .Center }) { mut v =>
+                            pill_badge(mut v, "lg", eligible[i].competition_name, p, .Accent)
+                            v.text_box("dt", eligible[i].date, ui.Sizing.hug(), ui.Sizing.hug(), mono_st)
+                            v.text_box("vs", "${eligible[i].home.name} — ${eligible[i].away.name}", ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
+                        }
+                        v.row("r", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 8.0, align: .Center }) { mut v =>
+                            if saved is .Some(pair) {
+                                let (gh, ga) = pair
+                                pill_badge(mut v, "sv", "Ваш: $gh:$ga", p, .Win)
+                            }
+                            if !is_sel {
+                                v.button_box("pick", "Выбрать", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.SelectPredictionMatch(mid.clone()))
+                            }
+                        }
+                    }
+
+                    if is_sel {
+                        let dec_h = if s.pred_draft_home > 0u64 { s.pred_draft_home - 1u64 } else { 0u64 }
+                        let inc_h = if s.pred_draft_home < sportsdesk.domain.MAX_PREDICTION_GOALS { s.pred_draft_home + 1u64 } else { sportsdesk.domain.MAX_PREDICTION_GOALS }
+                        let dec_a = if s.pred_draft_away > 0u64 { s.pred_draft_away - 1u64 } else { 0u64 }
+                        let inc_a = if s.pred_draft_away < sportsdesk.domain.MAX_PREDICTION_GOALS { s.pred_draft_away + 1u64 } else { sportsdesk.domain.MAX_PREDICTION_GOALS }
+
+                        v.row("picker", ui.Box { justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
+                            v.row("scores", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 8.0, align: .Center }) { mut v =>
+                                v.text_box("hn", eligible[i].home.name, ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
+                                v.button_box("h_dn", "−", ui.Sizing.fixed(30.0), ui.Sizing.hug(), ghost_st, Msg.SetPredictionDraft { home: dec_h, away: s.pred_draft_away })
+                                v.text_box("h_v", "${s.pred_draft_home}", ui.Sizing.fixed(28.0), ui.Sizing.hug(), score_st)
+                                v.button_box("h_up", "+", ui.Sizing.fixed(30.0), ui.Sizing.hug(), ghost_st, Msg.SetPredictionDraft { home: inc_h, away: s.pred_draft_away })
+                                v.text_box("col", ":", ui.Sizing.hug(), ui.Sizing.hug(), score_st)
+                                v.button_box("a_dn", "−", ui.Sizing.fixed(30.0), ui.Sizing.hug(), ghost_st, Msg.SetPredictionDraft { home: s.pred_draft_home, away: dec_a })
+                                v.text_box("a_v", "${s.pred_draft_away}", ui.Sizing.fixed(28.0), ui.Sizing.hug(), score_st)
+                                v.button_box("a_up", "+", ui.Sizing.fixed(30.0), ui.Sizing.hug(), ghost_st, Msg.SetPredictionDraft { home: s.pred_draft_home, away: inc_a })
+                                v.text_box("an", eligible[i].away.name, ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
+                            }
+                            v.button_box("save_pred", "Сохранить прогноз", ui.Sizing.hug(), ui.Sizing.hug(), prim_st, Msg.PlacePrediction)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Settled & Pending Predictions History
+    v.col("pred_history", ui.Box { style: card_st, gap: 10.0 }) { mut v =>
+        v.text("h", "Мои прогнозы (${s.predictions.entries.len()})", head_st)
+        if s.predictions.entries.is_empty() {
+            v.text("empty", "Сделайте первый прогноз на матч выше — точный счёт приносит 3 очка, исход — 1 очко.", muted_st)
+        } else {
+            for i in 0u64..s.predictions.entries.len() {
+                let (pst, pts) = sportsdesk.domain.settle_prediction(s.predictions.entries[i])
+                let skey = sportsdesk.domain.football_spoiler_key(s.predictions.entries[i].match_id)
+                let masked = s.spoilers.is_hidden(skey, s.now_ms)
+                let actual_txt = sportsdesk.domain.mask_score(
+                    s.predictions.entries[i].actual_home,
+                    s.predictions.entries[i].actual_away,
+                    masked,
+                )
+                let (res_lbl, res_tone) = if masked && !(pst is .Pending) {
+                    ("Скрыто спойлером", BadgeTone.Neutral)
+                } else {
+                    match pst {
+                        .Exact => ("Точный счёт +$pts", BadgeTone.Win)
+                        .Outcome => ("Исход +$pts", BadgeTone.Accent)
+                        .Miss => ("Мимо 0", BadgeTone.Loss)
+                        .Pending => ("Ожидание", BadgeTone.Warn)
+                        .VoidCancelled => ("Отменён", BadgeTone.Neutral)
+                        .VoidExtraTime => ("Доп. время (0)", BadgeTone.Neutral)
+                        .VoidLate => ("После старта (0)", BadgeTone.Neutral)
+                    }
+                }
+
+                v.row_ix(i, ui.Box { style: row_st, gap: 10.0, align: .Center, justify: .SpaceBetween }) { mut v =>
+                    v.col("m", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 2.0 }) { mut v =>
+                        v.text_box("vs", "${s.predictions.entries[i].home_team} — ${s.predictions.entries[i].away_team}", ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
+                        v.text_box("sc", "Прогноз: ${s.predictions.entries[i].guess_home}:${s.predictions.entries[i].guess_away} · Итог: $actual_txt", ui.Sizing.hug(), ui.Sizing.hug(), mono_st)
+                    }
+                    pill_badge(mut v, "st", res_lbl, p, res_tone)
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_my_games(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let pill_idle = st_pill(mut v, p)
+    let pill_act = st_pill_active(mut v, p)
+
+    v.row("games_subtabs", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        v.button_box(
+            "gt_lights",
+            "Стартовые огни",
+            ui.Sizing.hug(),
+            ui.Sizing.hug(),
+            if s.games_tab is .StartLights { pill_act } else { pill_idle },
+            Msg.SetGamesTab(.StartLights),
+        )
+        v.button_box(
+            "gt_pred",
+            "Прогнозы",
+            ui.Sizing.hug(),
+            ui.Sizing.hug(),
+            if s.games_tab is .Predictions { pill_act } else { pill_idle },
+            Msg.SetGamesTab(.Predictions),
+        )
+    }
+
+    match s.games_tab {
+        .StartLights => draw_my_start_lights(s.start_lights, p, mut v)
+        .Predictions => draw_my_predictions(s, p, mut v)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Schemes Tab (`Схемы` — Interactive Tactical Board)
+// ---------------------------------------------------------------------------
+
+priv fn my_find_active_scheme_idx(tactics: sportsdesk.domain.TacticsStore, selected_id: str) -> Option<u64> {
+    if tactics.schemes.is_empty() { return .None }
+    for i in 0u64..tactics.schemes.len() {
+        if tactics.schemes[i].id == selected_id { return .Some(i) }
+    }
+    .Some(0u64)
+}
+
+priv fn nudge_point(pt: sportsdesk.domain.PitchPoint, dx: f64, dy: f64) -> sportsdesk.domain.PitchPoint {
+    sportsdesk.domain.PitchPoint {
+        x: std.f64.clamp(pt.x + dx, 0.03, 0.97)
+        y: std.f64.clamp(pt.y + dy, 0.04, 0.96)
+    }
+}
+
+priv fn draw_my_schemes(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let card_st = st_card(mut v, p)
+    let head_st = st_heading(mut v, p)
+    let sub_st = st_subhead(mut v, p)
+    let muted_st = st_muted(mut v, p)
+    let mono_st = st_mono_stat(mut v, p)
+    let prim_st = st_btn_primary(mut v, p)
+    let ghost_st = st_btn_ghost(mut v, p)
+    let pill_idle = st_pill(mut v, p)
+    let pill_act = st_pill_active(mut v, p)
+
+    // 1. Scheme Selector & Action Toolbar
+    v.col("schemes_bar", ui.Box { style: card_st, gap: 10.0 }) { mut v =>
+        v.row("top", ui.Box { justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
+            v.row("sel_pills", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 6.0, align: .Center }) { mut v =>
+                for i in 0u64..s.tactics.schemes.len() {
+                    let sid = s.tactics.schemes[i].id.clone()
+                    let is_sel = sid == s.selected_scheme_id || (s.selected_scheme_id.is_empty() && i == 0u64)
+                    v.button_box("sc_$i", s.tactics.schemes[i].title, ui.Sizing.hug(), ui.Sizing.hug(), if is_sel { pill_act } else { pill_idle }, Msg.SelectTacticScheme(sid))
+                }
+            }
+            v.button_box("new_scheme", "+ Новая схема", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.CreateSchemeFromCurrentMatch)
+        }
+
+        v.row("tools", ui.Box { justify: .SpaceBetween, align: .Center, gap: 8.0 }) { mut v =>
+            v.row("modes", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 6.0, align: .Center }) { mut v =>
+                v.button_box(
+                    "mode_move",
+                    "Перемещать игроков",
+                    ui.Sizing.hug(),
+                    ui.Sizing.hug(),
+                    if !s.tactic_arrow_mode { pill_act } else { pill_idle },
+                    if s.tactic_arrow_mode { Msg.ToggleTacticArrowMode } else { Msg.Noop },
+                )
+                v.button_box(
+                    "mode_arrow",
+                    "Рисовать стрелки",
+                    ui.Sizing.hug(),
+                    ui.Sizing.hug(),
+                    if s.tactic_arrow_mode { pill_act } else { pill_idle },
+                    if !s.tactic_arrow_mode { Msg.ToggleTacticArrowMode } else { Msg.Noop },
+                )
+            }
+            v.row("acts", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 6.0, align: .Center }) { mut v =>
+                v.button_box("undo_arr", "Отменить стрелку", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.UndoTacticArrow)
+                v.button_box("reset_sc", "Сброс", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.ResetTacticScheme)
+                v.button_box("save_sc", "Сохранить", ui.Sizing.hug(), ui.Sizing.hug(), prim_st, Msg.SaveTactics)
+            }
+        }
+    }
+
+    let .Some(sidx) = my_find_active_scheme_idx(s.tactics, s.selected_scheme_id) else {
+        empty_card(mut v, "no_schemes", "Нет сохранённых тактических схем", "Нажмите «+ Новая схема», чтобы создать расстановку из составов матча.", p)
+        return
+    }
+
+    // 2. Native Direct3D 12 Tactical Board Canvas
+    let pitch_w = std.f32.clamp(v.vp().w - 320.0, 520.0, 860.0)
+    let pitch_h = std.f64.round(pitch_w.to_f64() * 0.62).to_f32()
+    draw_tactics_board(
+        mut v,
+        "my_tactics_board",
+        pitch_w,
+        pitch_h,
+        p,
+        s.tactics.schemes[sidx],
+        s.selected_player_key,
+        s.tactic_arrow_mode,
+        s.tactic_arrow_start,
+    )
+
+    // 3. Interactive Player Positioning & Arrow Controls Panel
+    let home_tid = if !s.tactics.schemes[sidx].players.is_empty() {
+        s.tactics.schemes[sidx].players[0u64].team_id.clone()
+    } else {
+        ""
+    }
+    let sel_player_idx: Option<u64> = if s.selected_player_key is .Some(sk) {
+        for i in 0u64..s.tactics.schemes[sidx].players.len() {
+            if s.tactics.schemes[sidx].players[i].key == sk {
+                break .Some(i)
+            }
+        } else {
+            .None
+        }
+    } else {
+        .None
+    }
+
+    v.grid("tactic_controls", ui.Box { gap: 14.0 }, [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }]) { mut v =>
+        // Left: Nudge pad OR Arrow zone pad
+        v.col("ctrl_pad", ui.Box { style: card_st, gap: 10.0 }) { mut v =>
+            if s.tactic_arrow_mode {
+                v.text("h", "Рисование тактических стрелок", head_st)
+                let hint = if s.tactic_arrow_start is .Some(af) {
+                    let ax = std.f64.round(af.x * 105.0).to_u64()
+                    let ay = std.f64.round(af.y * 68.0).to_u64()
+                    "Старт (${ax}м, ${ay}м) выбран — выберите зону назначения стрелки:"
+                } else {
+                    "Выберите стартовую зону поля, затем точку назначения стрелки:"
+                }
+                v.text("ah", hint, muted_st)
+
+                // 3x3 interactive pitch zone grid
+                let z_labels: Vec<str> = [
+                    "Защита · Лев."
+                    "Центр · Лев."
+                    "Атака · Лев."
+                    "Защита · Центр"
+                    "Центр поля"
+                    "Атака · Центр"
+                    "Защита · Прав."
+                    "Центр · Прав."
+                    "Атака · Прав."
+                ]
+                let z_xs: Vec<f64> = [0.22, 0.50, 0.78, 0.22, 0.50, 0.78, 0.22, 0.50, 0.78]
+                let z_ys: Vec<f64> = [0.20, 0.20, 0.20, 0.50, 0.50, 0.50, 0.80, 0.80, 0.80]
+                v.grid("zone_grid", ui.Box { gap: 6.0 }, [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }]) { mut v =>
+                    for zi in 0u64..z_labels.len() {
+                        v.button_box(
+                            "zn_$zi",
+                            z_labels[zi],
+                            ui.Sizing.fill(),
+                            ui.Sizing.hug(),
+                            ghost_st,
+                            Msg.TapTacticPitch(sportsdesk.domain.PitchPoint { x: z_xs[zi], y: z_ys[zi] }),
+                        )
+                    }
+                }
+            } else {
+                v.text("h", "Управление позицией игрока", head_st)
+                if sel_player_idx is .Some(pi) {
+                    let pkey = s.tactics.schemes[sidx].players[pi].key.clone()
+                    let pnm = s.tactics.schemes[sidx].players[pi].name.clone()
+                    let psh = s.tactics.schemes[sidx].players[pi].shirt.clone()
+                    let ppos = s.tactics.schemes[sidx].players[pi].position
+
+                    v.row("sel_hdr", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
+                        v.text_box("nm", "#$psh $pnm", ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
+                        v.button_box("desel", "Снять выбор", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.SelectTacticPlayer(.None))
+                    }
+
+                    if ppos is .Some(pt) {
+                        let mx = std.f64.round(pt.x * 105.0).to_u64()
+                        let my = std.f64.round(pt.y * 68.0).to_u64()
+                        v.text("coord", "Текущая точка: ${mx}м × ${my}м", mono_st)
+
+                        // Fine step (0.03)
+                        v.row("nudge_fine", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                            v.text_box("fl", "Точно:", ui.Sizing.fixed(56.0), ui.Sizing.hug(), muted_st)
+                            v.button_box("f_up", "↑", ui.Sizing.fixed(36.0), ui.Sizing.hug(), ghost_st, Msg.MoveTacticPlayer { key: pkey.clone(), pos: .Some(nudge_point(pt, 0.0, -0.03)) })
+                            v.button_box("f_dn", "↓", ui.Sizing.fixed(36.0), ui.Sizing.hug(), ghost_st, Msg.MoveTacticPlayer { key: pkey.clone(), pos: .Some(nudge_point(pt, 0.0, 0.03)) })
+                            v.button_box("f_lt", "←", ui.Sizing.fixed(36.0), ui.Sizing.hug(), ghost_st, Msg.MoveTacticPlayer { key: pkey.clone(), pos: .Some(nudge_point(pt, -0.03, 0.0)) })
+                            v.button_box("f_rt", "→", ui.Sizing.fixed(36.0), ui.Sizing.hug(), ghost_st, Msg.MoveTacticPlayer { key: pkey.clone(), pos: .Some(nudge_point(pt, 0.03, 0.0)) })
+                        }
+
+                        // Coarse step (0.08)
+                        v.row("nudge_coarse", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                            v.text_box("cl", "Быстро:", ui.Sizing.fixed(56.0), ui.Sizing.hug(), muted_st)
+                            v.button_box("c_up", "⇈", ui.Sizing.fixed(36.0), ui.Sizing.hug(), ghost_st, Msg.MoveTacticPlayer { key: pkey.clone(), pos: .Some(nudge_point(pt, 0.0, -0.08)) })
+                            v.button_box("c_dn", "⇊", ui.Sizing.fixed(36.0), ui.Sizing.hug(), ghost_st, Msg.MoveTacticPlayer { key: pkey.clone(), pos: .Some(nudge_point(pt, 0.0, 0.08)) })
+                            v.button_box("c_lt", "⇇", ui.Sizing.fixed(36.0), ui.Sizing.hug(), ghost_st, Msg.MoveTacticPlayer { key: pkey.clone(), pos: .Some(nudge_point(pt, -0.08, 0.0)) })
+                            v.button_box("c_rt", "⇉", ui.Sizing.fixed(36.0), ui.Sizing.hug(), ghost_st, Msg.MoveTacticPlayer { key: pkey.clone(), pos: .Some(nudge_point(pt, 0.08, 0.0)) })
+                        }
+
+                        v.button_box("to_bench", "Убрать на скамейку", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.MoveTacticPlayer { key: pkey, pos: .None })
+                    } else {
+                        v.text("on_b", "Игрок сейчас на скамейке запасных.", muted_st)
+                        v.row("put_on", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                            v.button_box("put_def", "В защиту", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.MoveTacticPlayer { key: pkey.clone(), pos: .Some(sportsdesk.domain.PitchPoint { x: 0.25, y: 0.50 }) })
+                            v.button_box("put_mid", "В центр", ui.Sizing.hug(), ui.Sizing.hug(), prim_st, Msg.MoveTacticPlayer { key: pkey.clone(), pos: .Some(sportsdesk.domain.PitchPoint { x: 0.50, y: 0.50 }) })
+                            v.button_box("put_att", "В атаку", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.MoveTacticPlayer { key: pkey, pos: .Some(sportsdesk.domain.PitchPoint { x: 0.72, y: 0.50 }) })
+                        }
+                    }
+                } else {
+                    v.text("no_sel", "Выберите любого игрока из состава справа, чтобы сдвигать его по полю кнопками ↑ ↓ ← → или заменить со скамейкой.", muted_st)
+                }
+            }
+        }
+
+        // Right: Clickable Roster Chips & Bench Swap
+        v.col("roster_pad", ui.Box { style: card_st, gap: 10.0 }) { mut v =>
+            v.text("h", "Состав и скамейка", head_st)
+
+            // On-pitch players grid (3 columns)
+            v.text("on_p_lbl", "Игроки на поле (${s.tactics.schemes[sidx].home_team} / ${s.tactics.schemes[sidx].away_team}):", muted_st)
+            v.grid("on_pitch_chips", ui.Box { gap: 6.0 }, [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }]) { mut v =>
+                for i in 0u64..s.tactics.schemes[sidx].players.len() {
+                    if s.tactics.schemes[sidx].players[i].position.is_none() { continue }
+                    let pk = s.tactics.schemes[sidx].players[i].key.clone()
+                    let is_sel = if s.selected_player_key is .Some(sk) { sk == pk } else { false }
+                    let is_home = s.tactics.schemes[sidx].players[i].team_id == home_tid
+                    let tag = if is_home { "●" } else { "○" }
+                    let lbl = "$tag #${s.tactics.schemes[sidx].players[i].shirt} ${s.tactics.schemes[sidx].players[i].name}"
+                    v.button_box(
+                        "pl_$i",
+                        lbl,
+                        ui.Sizing.fill(),
+                        ui.Sizing.hug(),
+                        if is_sel { pill_act } else { pill_idle },
+                        Msg.SelectTacticPlayer(.Some(pk)),
+                    )
+                }
+            }
+
+            // Bench section with quick swap onto selected player's coordinates
+            v.text("bench_lbl", "Скамейка запасных:", muted_st)
+            v.col("bench_list", ui.Box { gap: 6.0 }) { mut v =>
+                let has_bench = false
+                for i in 0u64..s.tactics.schemes[sidx].players.len() {
+                    if s.tactics.schemes[sidx].players[i].position.is_some() { continue }
+                    has_bench = true
+                    let pk = s.tactics.schemes[sidx].players[i].key.clone()
+                    let is_sel = if s.selected_player_key is .Some(sk) { sk == pk } else { false }
+                    let drop_pos = if sel_player_idx is .Some(spi) {
+                        s.tactics.schemes[sidx].players[spi].position ?? sportsdesk.domain.PitchPoint { x: 0.48, y: 0.50 }
+                    } else {
+                        sportsdesk.domain.PitchPoint { x: 0.48, y: 0.50 }
+                    }
+                    v.row_ix(i, ui.Box { justify: .SpaceBetween, align: .Center, gap: 6.0 }) { mut v =>
+                        v.button_box(
+                            "bn_sel",
+                            "#${s.tactics.schemes[sidx].players[i].shirt} ${s.tactics.schemes[sidx].players[i].name}",
+                            ui.Sizing.hug(),
+                            ui.Sizing.hug(),
+                            if is_sel { pill_act } else { pill_idle },
+                            Msg.SelectTacticPlayer(.Some(pk.clone())),
+                        )
+                        v.button_box(
+                            "bn_in",
+                            "Выпустить на поле",
+                            ui.Sizing.hug(),
+                            ui.Sizing.hug(),
+                            ghost_st,
+                            Msg.MoveTacticPlayer { key: pk, pos: .Some(drop_pos) },
+                        )
+                    }
+                }
+                if !has_bench {
+                    v.text("no_bn", "Все игроки схемы находятся на поле.", muted_st)
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Public Entry Point
+// ---------------------------------------------------------------------------
+
+/// Renders the personal workspace view («Моё»: Избранное, Дневник, Игры, Схемы).
+pub fn draw_my_view(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let title_st = st_title(mut v, p)
+    let muted_st = st_muted(mut v, p)
+    let pill_idle = st_pill(mut v, p)
+    let pill_act = st_pill_active(mut v, p)
+
+    v.col("my_view", ui.Box { gap: 16.0 }) { mut v =>
+        v.col("my_hdr", ui.Box { gap: 3.0 }) { mut v =>
+            v.text("t", "Моё", title_st)
+            v.text("sub", "Избранные клубы и пилоты, дневник просмотров, стартовые огни, прогнозы и тактика", muted_st)
+        }
+
+        v.row("my_subtabs", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            v.button_box(
+                "mt_fav",
+                "Избранное",
+                ui.Sizing.hug(),
+                ui.Sizing.hug(),
+                if s.my_tab is .Favorites { pill_act } else { pill_idle },
+                Msg.SetMyTab(.Favorites),
+            )
+            v.button_box(
+                "mt_diary",
+                "Дневник",
+                ui.Sizing.hug(),
+                ui.Sizing.hug(),
+                if s.my_tab is .Diary { pill_act } else { pill_idle },
+                Msg.SetMyTab(.Diary),
+            )
+            v.button_box(
+                "mt_games",
+                "Игры",
+                ui.Sizing.hug(),
+                ui.Sizing.hug(),
+                if s.my_tab is .Games { pill_act } else { pill_idle },
+                Msg.SetMyTab(.Games),
+            )
+            v.button_box(
+                "mt_schemes",
+                "Схемы",
+                ui.Sizing.hug(),
+                ui.Sizing.hug(),
+                if s.my_tab is .Schemes { pill_act } else { pill_idle },
+                Msg.SetMyTab(.Schemes),
+            )
+        }
+
+        match s.my_tab {
+            .Favorites => draw_my_favorites(s, p, mut v)
+            .Diary => draw_my_diary(s, p, mut v)
+            .Games => draw_my_games(s, p, mut v)
+            .Schemes => draw_my_schemes(s, p, mut v)
+        }
+    }
+}

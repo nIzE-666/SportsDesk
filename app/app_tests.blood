@@ -1,0 +1,298 @@
+/// Headless UI & State Integration Tests for SportsDesk 3.0 (`ui.FakeShell` + `ui.OutlineText`).
+namespace sportsdesk.app
+
+priv fn test_on_msg(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    apply_msg(mut s, move msg)
+    move cmds
+}
+
+priv fn step_headless(s: AppState, mut w: ui.Scene<Msg>, draw_fn: (AppState, mut ui.View<Msg>) -> ()) {
+    let sh = ui.FakeShell {}
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText { advance: 8.0 }, draw_fn)
+}
+
+test "all 6 primary sections, Match Detail, F1 Analysis, Settings 9 categories, and MiniWindow render cleanly without traps" {
+    let s = AppState.initial_demo()
+    s.video_has_ffmpeg = true
+    s.video_playing = true
+    s.video_state = .Playing
+    let w = ui.Scene.open<Msg>(1024, 1440.0, 960.0)
+
+    // Home
+    s.section = .Home
+    step_headless(s, mut w, draw_main_window)
+    assert(w.slab.v.decl.len() > 20u64)
+
+    // Today: Today, Week, Plan
+    s.section = .Today
+    for tab in [TodayTab.Today, TodayTab.Week, TodayTab.Plan] {
+        s.today_tab = tab
+        step_headless(s, mut w, draw_main_window)
+        assert(w.slab.v.decl.len() > 15u64)
+    }
+
+    // Football: all 5 tabs
+    s.section = .Football
+    for tab in [FootballTab.Matches, FootballTab.Standings, FootballTab.Bracket, FootballTab.Clubs, FootballTab.Players] {
+        s.football_tab = tab
+        step_headless(s, mut w, draw_main_window)
+        assert(w.slab.v.decl.len() > 15u64)
+    }
+
+    // Match Detail: all 4 tabs
+    apply_msg(mut s, Msg.OpenMatch("m_epl_ars_liv"))
+    for tab in [MatchDetailTab.Overview, MatchDetailTab.Lineups, MatchDetailTab.Stats, MatchDetailTab.Analysis] {
+        s.match_detail_tab = tab
+        step_headless(s, mut w, draw_main_window)
+        assert(w.slab.v.decl.len() > 15u64)
+    }
+    apply_msg(mut s, Msg.CloseMatch)
+
+    // F1: Overview, Calendar, Standings, Analysis (Compare / Pace / Session)
+    s.section = .F1
+    for tab in [F1Tab.Overview, F1Tab.Calendar, F1Tab.Standings] {
+        s.f1_tab = tab
+        step_headless(s, mut w, draw_main_window)
+        assert(w.slab.v.decl.len() > 15u64)
+    }
+    s.f1_tab = .Analysis
+    for atab in [F1AnalysisTab.Compare, F1AnalysisTab.Pace, F1AnalysisTab.Session] {
+        s.f1_analysis_tab = atab
+        step_headless(s, mut w, draw_main_window)
+        assert(w.slab.v.decl.len() > 15u64)
+    }
+
+    // Watch (Normal + Theater + PiP)
+    s.section = .Watch
+    step_headless(s, mut w, draw_main_window)
+    s.video_theater = true
+    step_headless(s, mut w, draw_main_window)
+    s.video_theater = false
+    s.video_pip = true
+    s.section = .Home
+    step_headless(s, mut w, draw_main_window)
+
+    // My: Favorites, Diary (+ Editor), Games (StartLights + Predictions), Schemes (Tactics Board)
+    s.section = .My
+    for tab in [MyTab.Favorites, MyTab.Diary, MyTab.Games, MyTab.Schemes] {
+        s.my_tab = tab
+        step_headless(s, mut w, draw_main_window)
+        assert(w.slab.v.decl.len() > 15u64)
+    }
+    apply_msg(mut s, Msg.OpenDiaryNew("football"))
+    s.my_tab = .Diary
+    step_headless(s, mut w, draw_main_window)
+    apply_msg(mut s, Msg.CloseDiaryEditor)
+
+    s.my_tab = .Games
+    s.games_tab = .Predictions
+    step_headless(s, mut w, draw_main_window)
+
+    // Settings: all 9 categories
+    s.section = .Settings
+    for cat in [
+        SettingsCat.General,
+        SettingsCat.Favorites,
+        SettingsCat.Notifications,
+        SettingsCat.Appearance,
+        SettingsCat.Modules,
+        SettingsCat.Watch,
+        SettingsCat.Data,
+        SettingsCat.Sources,
+        SettingsCat.About,
+    ] {
+        s.settings_cat = cat
+        step_headless(s, mut w, draw_main_window)
+        assert(w.slab.v.decl.len() > 15u64)
+    }
+
+    // Light Scheme
+    apply_msg(mut s, Msg.SetScheme(.Light))
+    s.section = .Home
+    step_headless(s, mut w, draw_main_window)
+
+    // Overlays: Search Ctrl+K, Event Center, 8-step Wizard, Goal Celebration
+    apply_msg(mut s, Msg.ToggleSearch)
+    apply_msg(mut s, Msg.SetSearchQuery("арсенал"))
+    step_headless(s, mut w, draw_main_window)
+    apply_msg(mut s, Msg.CloseSearch)
+
+    apply_msg(mut s, Msg.ToggleEventsDrawer)
+    step_headless(s, mut w, draw_main_window)
+    apply_msg(mut s, Msg.ToggleEventsDrawer)
+
+    apply_msg(mut s, Msg.OpenWizard)
+    for _step in 0u64..8u64 {
+        step_headless(s, mut w, draw_main_window)
+        apply_msg(mut s, Msg.WizardNext)
+    }
+    apply_msg(mut s, Msg.WizardFinish)
+
+    apply_msg(mut s, Msg.TriggerGoalCelebration { title: "Гол! Арсенал", subtitle: "2 : 1 (Сака 74')" })
+    step_headless(s, mut w, draw_main_window)
+    apply_msg(mut s, Msg.DismissCelebration)
+
+    // MiniWindow (330x460)
+    let mw = ui.Scene.open<Msg>(256, 330.0, 460.0)
+    step_headless(s, mut mw, draw_mini_window)
+    assert(mw.slab.v.decl.len() > 10u64)
+}
+
+test "dynamic competition themes, spoiler masking, diary CRUD, Start Lights, and Tactics board state machine" {
+    let s = AppState.initial_demo()
+
+    // Competition themes follow selected competition & F1 section
+    s.section = .Football
+    apply_msg(mut s, Msg.SelectCompetition("l_4WFCIZ"))
+    assert(s.current_accent() == .Epl)
+    apply_msg(mut s, Msg.SelectCompetition("l_0ErfuF"))
+    assert(s.current_accent() == .LaLiga)
+    apply_msg(mut s, Msg.SelectCompetition("l_0bfbkO"))
+    assert(s.current_accent() == .Ucl)
+    apply_msg(mut s, Msg.GoSection(.F1))
+    assert(s.current_accent() == .F1)
+
+    // Spoiler toggle masks and queues SaveProfile
+    let key = sportsdesk.domain.football_spoiler_key("m_epl_ars_liv")
+    assert(!s.spoilers.is_hidden(key, s.now_ms))
+    apply_msg(mut s, Msg.ToggleFootballSpoiler("m_epl_ars_liv"))
+    assert(s.spoilers.is_hidden(key, s.now_ms))
+    let acts = s.drain_pending_actions()
+    assert(acts.len() >= 1u64)
+
+    // Diary create -> save -> verify count increases
+    let before_diary = s.diary.entries.len()
+    apply_msg(mut s, Msg.OpenDiaryNew("football"))
+    apply_msg(mut s, Msg.SetDiaryDraftTitle("Арсенал — Ливерпуль"))
+    apply_msg(mut s, Msg.SetDiaryDraftNote("Невероятный камбэк"))
+    apply_msg(mut s, Msg.SetDiaryDraftTags("апл, топ"))
+    apply_msg(mut s, Msg.SetDiaryDraftRating(.Some(9u64)))
+    apply_msg(mut s, Msg.SaveDiaryDraft)
+    assert(s.diary.entries.len() == before_diary + 1u64)
+    assert(!s.diary_editor_open)
+
+    // Start Lights deterministic full cycle -> Go -> Press -> rounds == 1
+    apply_msg(mut s, Msg.StartLightsBegin)
+    assert(!(s.start_lights.state is .Idle))
+    let go_ms = s.start_lights.started_at_ms + 3200 + s.start_lights.hold_duration_ms + 150
+    apply_msg(mut s, Msg.StartLightsTick(go_ms))
+    assert(s.start_lights.state is .Go)
+    apply_msg(mut s, Msg.StartLightsPress)
+    assert(s.start_lights.rounds == 1u64)
+
+    // Tactics board: arrow draw + undo + reset
+    apply_msg(mut s, Msg.ToggleTacticArrowMode)
+    assert(s.tactic_arrow_mode)
+    apply_msg(mut s, Msg.TapTacticPitch(sportsdesk.domain.PitchPoint { x: 0.30, y: 0.40 }))
+    apply_msg(mut s, Msg.TapTacticPitch(sportsdesk.domain.PitchPoint { x: 0.65, y: 0.55 }))
+    assert(s.tactics.schemes.len() >= 1u64)
+    let arrows_after = s.tactics.schemes[0u64].arrows.len()
+    assert(arrows_after >= 1u64)
+    apply_msg(mut s, Msg.UndoTacticArrow)
+    assert(s.tactics.schemes[0u64].arrows.len() == arrows_after - 1u64)
+
+    // Keyboard Ctrl+K toggles Global Search (Windows cmd=true)
+    let w = ui.Scene.open<Msg>(1024, 1440.0, 960.0)
+    let sh = ui.FakeShell {}
+    s.section = .Home
+    let _ = w.step_with(s, mut sh, ui.OutlineText { advance: 8.0 }, draw_main_window)
+    assert(!s.search_open)
+    w.input_with(
+        mut s,
+        ui.Input.Key { key: ui.KeyIn.Char { ch: 107u32 }, mods: ui.Mods { cmd: true } },
+        draw_main_window,
+        test_on_msg,
+    )
+    assert(s.search_open)
+    w.input_with(
+        mut s,
+        ui.Input.Key { key: ui.KeyIn.Escape, mods: ui.Mods {} },
+        draw_main_window,
+        test_on_msg,
+    )
+    assert(!s.search_open)
+}
+
+test "hardening wiring: SavePitchKey, OpenDiaryNew navigation, CloseMatch UnwatchMatch, OpenExternalUrl, and persistence" {
+    let s = AppState.initial_demo()
+    let _ = s.drain_pending_actions()
+
+    // 1. SavePitchKey queues typed SavePitchKey without faking secret_pitch before SecretStatusChanged
+    apply_msg(mut s, Msg.SetInputPitchKey("pk_live_123"))
+    apply_msg(mut s, Msg.SavePitchKey)
+    assert(s.input_pitch_api_key.is_empty())
+    assert(!s.secret_pitch)
+    let pitch_acts = s.drain_pending_actions()
+    assert(pitch_acts.contains(PendingIoAction.SavePitchKey { key: "pk_live_123" }))
+    apply_msg(mut s, Msg.SecretsStatusLoaded { pitch: true, kino: false, kino_client: false })
+    assert(s.secret_pitch)
+
+    // 2. KinoPub OAuth2 keeps device_code distinct from user_code
+    apply_msg(mut s, Msg.KinoAuthCodeReceived {
+        device_code: "dev_secret_code_99"
+        user_code: "ABCD-1234"
+        verify_uri: "https://kino.pub/device"
+    })
+    assert(s.kino_device_code == "dev_secret_code_99")
+    assert(s.kino_user_code == "ABCD-1234")
+
+    // 3. OpenDiaryNew navigates to My -> Diary, clears Match Detail, computes YMD from now_ms, pre-fills title
+    apply_msg(mut s, Msg.OpenMatch("m_epl_ars_liv"))
+    let _ = s.drain_pending_actions()
+    apply_msg(mut s, Msg.OpenDiaryNew("football"))
+    assert(s.section is .My)
+    assert(s.my_tab is .Diary)
+    assert(s.selected_match_id.is_none())
+    assert(s.diary_editor_open)
+    assert(s.diary_draft.title == "Arsenal — Liverpool")
+    assert(s.diary_draft.watched_on == "2026-04-14")
+    let diary_acts = s.drain_pending_actions()
+    assert(diary_acts.contains(PendingIoAction.UnwatchMatch))
+
+    // Switching sport preserves typed title and note
+    apply_msg(mut s, Msg.SetDiaryDraftNote("Отличный матч"))
+    apply_msg(mut s, Msg.SetDiaryDraftSport("f1"))
+    assert(s.diary_draft.sport == "f1")
+    assert(s.diary_draft.title == "Arsenal — Liverpool")
+    assert(s.diary_draft.note == "Отличный матч")
+
+    // 4. CloseMatch clears selected_match_id and queues UnwatchMatch; Event Center closes on OpenMatch/GoSection
+    apply_msg(mut s, Msg.ToggleEventsDrawer)
+    assert(s.events_open)
+    apply_msg(mut s, Msg.OpenMatch("m_epl_ars_liv"))
+    assert(!s.events_open)
+    let _ = s.drain_pending_actions()
+    apply_msg(mut s, Msg.CloseMatch)
+    assert(s.selected_match_id.is_none())
+    let close_acts = s.drain_pending_actions()
+    assert(close_acts.contains(PendingIoAction.UnwatchMatch))
+
+    // 5. OpenExternalUrl, RefreshDiagnostics, KinoLoadChannels, and persisted mutations
+    apply_msg(mut s, Msg.OpenExternalUrl("https://kino.pub/device"))
+    apply_msg(mut s, Msg.RefreshDiagnostics)
+    apply_msg(mut s, Msg.KinoLoadChannels)
+    apply_msg(mut s, Msg.SetPlanPriority { event_id: "football:m_ll_atm_bet", priority: .MustWatch })
+    apply_msg(mut s, Msg.ToggleChannelFavorite(102u64))
+    apply_msg(mut s, Msg.MarkAllEventsRead)
+    apply_msg(mut s, Msg.DismissCatchUp)
+
+    let acts = s.drain_pending_actions()
+    assert(acts.contains(PendingIoAction.OpenExternalUrl { url: "https://kino.pub/device" }))
+    assert(acts.contains(PendingIoAction.RefreshDiagnostics))
+    assert(acts.contains(PendingIoAction.KinoLoadChannels))
+    assert(acts.contains(PendingIoAction.SaveProfile))
+    assert(acts.contains(PendingIoAction.MarkEventsRead))
+    assert(acts.contains(PendingIoAction.DismissCatchUp))
+
+    // 6. Prioritizing a match in Week immediately reflects in build_effective_planner_events
+    let plan_events = build_effective_planner_events(s)
+    let found_atm = for ev in plan_events {
+        if ev.id == "football:m_ll_atm_bet" && (ev.priority is .MustWatch) {
+            break true
+        }
+    } else {
+        false
+    }
+    assert(found_atm)
+}

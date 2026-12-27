@@ -616,17 +616,21 @@ pub fn draw_stint_bars<Msg>(
                     let seg_w = std.f32.max(24.0, usable_w * (laps.to_f32() / laps_span.to_f32()))
                     let col = tyre_color(p, stints[i].compound)
                     let code = compound_short_code(stints[i].compound)
-                    let seg_st = v.style(ui.Style {
+                    let seg_box_st = v.style(ui.Style {
                         bg: .Some(ui.Color.over_srgb(p.surface1, col, 0.28))
                         border: .Some(col)
                         border_w: 1.2
+                        radius: 7.0
+                        pad: ui.Insets.xy(4.0, 2.0)
+                    })
+                    let seg_txt_st = v.style(ui.Style {
                         color: .Some(p.text)
                         font: ui.Font.aligned(11.0, ui.FACE_TABULAR_MONO, ui.TextAlign.Center)
-                        radius: 7.0
-                        pad: ui.Insets.xy(4.0, 3.0)
                     })
                     let lbl = if seg_w >= 54.0 { "$code · $laps кр." } else { code }
-                    v.text_box("st$i", lbl, ui.Sizing.fixed(seg_w), ui.Sizing.fixed(22.0), seg_st)
+                    v.row("st$i", ui.Box { w: ui.Sizing.fixed(seg_w), h: ui.Sizing.fixed(22.0), align: .Center, justify: .Center, style: seg_box_st }) { mut v =>
+                        v.text_box("lbl", lbl, ui.Sizing.hug(), ui.Sizing.hug(), seg_txt_st)
+                    }
                 }
             }
 

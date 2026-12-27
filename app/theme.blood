@@ -472,9 +472,10 @@ pub fn st_pill_active<Msg>(mut v: ui.View<Msg>, p: Palette) -> ui.StyleId {
 
 /// High-contrast LIVE broadcast pill badge.
 pub fn st_pill_live<Msg>(mut v: ui.View<Msg>, p: Palette) -> ui.StyleId {
+    let white = ui.Color.srgb(255u8, 255u8, 255u8, 1.0)
     v.style(ui.Style {
         bg: .Some(p.live)
-        color: .Some(p.on_live)
+        color: .Some(white)
         font: ui.Font.sized(11.0, ui.FACE_BOLD)
         radius: 999.0
         corners: ui.CornerShape.Capsule
@@ -482,18 +483,23 @@ pub fn st_pill_live<Msg>(mut v: ui.View<Msg>, p: Palette) -> ui.StyleId {
     })
 }
 
-/// Semantic pill badge style for `BadgeTone`.
+/// Semantic pill badge style for `BadgeTone` (intended for `v.button_box` or container styles).
 pub fn st_badge_tone<Msg>(mut v: ui.View<Msg>, p: Palette, tone: BadgeTone) -> ui.StyleId {
+    let white = ui.Color.srgb(255u8, 255u8, 255u8, 1.0)
     let (bg_c, fg_c, brd_c) = match tone {
         .Neutral => (p.surface2, p.text_secondary, p.glass_border)
         .Accent => (p.accent_soft, p.accent, ui.Color.with_alpha(p.accent, 0.35))
-        .Live => (p.live, p.on_live, p.live)
+        .Live => (p.live, white, p.live)
         .Win => (ui.Color.over_srgb(p.surface1, p.win, 0.16), p.win, ui.Color.with_alpha(p.win, 0.36))
         .Warn => (ui.Color.over_srgb(p.surface1, p.warning, 0.16), p.warning, ui.Color.with_alpha(p.warning, 0.36))
         .Loss => (ui.Color.over_srgb(p.surface1, p.loss, 0.16), p.loss, ui.Color.with_alpha(p.loss, 0.36))
     }
+    let hov = ui.Color.over_srgb(bg_c, fg_c, 0.10)
+    let prs = ui.Color.over_srgb(bg_c, fg_c, 0.18)
     v.style(ui.Style {
         bg: .Some(bg_c)
+        hover_bg: .Some(hov)
+        pressed_bg: .Some(prs)
         border: .Some(brd_c)
         border_w: 1.0
         color: .Some(fg_c)
@@ -710,9 +716,32 @@ pub fn st_table_row<Msg>(mut v: ui.View<Msg>, p: Palette) -> ui.StyleId {
 // ---------------------------------------------------------------------------
 
 /// Renders a compact capsule pill badge in the requested semantic tone.
+/// Uses a styled `v.row` wrapper because `v.text_box` only paints glyphs and ignores `bg`/`border`.
 pub fn pill_badge<Msg>(mut v: ui.View<Msg>, key: str, label: str, p: Palette, tone: BadgeTone) {
-    let st = st_badge_tone(mut v, p, tone)
-    v.text_box(key, label, ui.Sizing.hug(), ui.Sizing.hug(), st)
+    let white = ui.Color.srgb(255u8, 255u8, 255u8, 1.0)
+    let (bg_c, fg_c, brd_c) = match tone {
+        .Neutral => (p.surface2, p.text_secondary, p.glass_border)
+        .Accent => (p.accent_soft, p.accent, ui.Color.with_alpha(p.accent, 0.35))
+        .Live => (p.live, white, p.live)
+        .Win => (ui.Color.over_srgb(p.surface1, p.win, 0.16), p.win, ui.Color.with_alpha(p.win, 0.36))
+        .Warn => (ui.Color.over_srgb(p.surface1, p.warning, 0.16), p.warning, ui.Color.with_alpha(p.warning, 0.36))
+        .Loss => (ui.Color.over_srgb(p.surface1, p.loss, 0.16), p.loss, ui.Color.with_alpha(p.loss, 0.36))
+    }
+    let box_st = v.style(ui.Style {
+        bg: .Some(bg_c)
+        border: .Some(brd_c)
+        border_w: 1.0
+        radius: 999.0
+        corners: ui.CornerShape.Capsule
+        pad: ui.Insets.xy(8.0, 3.0)
+    })
+    let txt_st = v.style(ui.Style {
+        color: .Some(fg_c)
+        font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD)
+    })
+    v.row(key, ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), align: .Center, style: box_st }) { mut v =>
+        v.text_box("lbl", label, ui.Sizing.hug(), ui.Sizing.hug(), txt_st)
+    }
 }
 
 /// Renders a section title with optional muted subtitle.
@@ -804,55 +833,70 @@ pub fn tyre_badge<Msg>(mut v: ui.View<Msg>, key: str, compound: str, p: Palette)
         "wet" | "w" => "W"
         _ => "?"
     }
-    let pill_st = v.style(ui.Style {
-        bg: .Some(ui.Color.over_srgb(p.surface2, c, 0.16))
+    let box_st = v.style(ui.Style {
+        bg: .Some(ui.Color.over_srgb(p.surface2, c, 0.18))
         border: .Some(c)
         border_w: 1.5
-        color: .Some(c)
-        font: ui.Font.sized(11.0, ui.FACE_TABULAR_MONO)
         radius: 999.0
-        corners: ui.CornerShape.Circle
+        corners: ui.CornerShape.Capsule
         pad: ui.Insets.xy(6.0, 2.0)
     })
-    v.text_box(key, short_lbl, ui.Sizing.hug(), ui.Sizing.hug(), pill_st)
+    let txt_st = v.style(ui.Style {
+        color: .Some(c)
+        font: ui.Font.sized(11.0, ui.FACE_TABULAR_MONO)
+    })
+    v.row(key, ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), align: .Center, justify: .Center, style: box_st }) { mut v =>
+        v.text_box("lbl", short_lbl, ui.Sizing.hug(), ui.Sizing.hug(), txt_st)
+    }
 }
 
 /// Renders up to 5 recent match form badges (`W`/`D`/`L` -> Russian `В`/`Н`/`П`).
 pub fn form_badges<Msg>(mut v: ui.View<Msg>, key: str, form: [str], p: Palette) {
-    let win_st = v.style(ui.Style {
+    let win_bg = v.style(ui.Style {
         bg: .Some(ui.Color.over_srgb(p.surface1, p.win, 0.22))
+        border: .Some(ui.Color.with_alpha(p.win, 0.35))
+        border_w: 1.0
+        radius: 5.0
+    })
+    let win_txt = v.style(ui.Style {
         color: .Some(p.win)
         font: ui.Font.sized(10.5, ui.FACE_TABULAR_MONO)
-        radius: 5.0
-        pad: ui.Insets.xy(5.0, 2.0)
     })
-    let draw_st = v.style(ui.Style {
+    let draw_bg = v.style(ui.Style {
         bg: .Some(p.surface2)
+        border: .Some(p.glass_border)
+        border_w: 1.0
+        radius: 5.0
+    })
+    let draw_txt = v.style(ui.Style {
         color: .Some(p.draw)
         font: ui.Font.sized(10.5, ui.FACE_TABULAR_MONO)
-        radius: 5.0
-        pad: ui.Insets.xy(5.0, 2.0)
     })
-    let loss_st = v.style(ui.Style {
+    let loss_bg = v.style(ui.Style {
         bg: .Some(ui.Color.over_srgb(p.surface1, p.loss, 0.22))
+        border: .Some(ui.Color.with_alpha(p.loss, 0.35))
+        border_w: 1.0
+        radius: 5.0
+    })
+    let loss_txt = v.style(ui.Style {
         color: .Some(p.loss)
         font: ui.Font.sized(10.5, ui.FACE_TABULAR_MONO)
-        radius: 5.0
-        pad: ui.Insets.xy(5.0, 2.0)
     })
     let count = if form.len() > 5u64 { 5u64 } else { form.len() }
     let start = form.len() - count
     v.row(key, ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 3.0, align: .Center }) { mut v =>
         for i in start..form.len() {
             let code = sportsdesk.domain.ascii_lower(form[i].trim())
-            let (lbl, st) = if code == "w" || code == "в" {
-                ("В", win_st)
+            let (lbl, cell_bg, txt_st) = if code == "w" || code == "в" {
+                ("В", win_bg, win_txt)
             } else if code == "l" || code == "п" {
-                ("П", loss_st)
+                ("П", loss_bg, loss_txt)
             } else {
-                ("Н", draw_st)
+                ("Н", draw_bg, draw_txt)
             }
-            v.text_box("f$i", lbl, ui.Sizing.hug(), ui.Sizing.hug(), st)
+            v.row("f$i", ui.Box { w: ui.Sizing.fixed(20.0), h: ui.Sizing.fixed(20.0), align: .Center, justify: .Center, style: cell_bg }) { mut v =>
+                v.text_box("t", lbl, ui.Sizing.hug(), ui.Sizing.hug(), txt_st)
+            }
         }
     }
 }

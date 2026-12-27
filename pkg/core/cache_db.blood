@@ -229,6 +229,19 @@ pub fn CacheDb.prune_old_cache(
     if deleted < 0 { 0 } else { deleted.to_u64() }
 }
 
+/// Deletes all cached upstream HTTP responses from `api_cache` (preserving `event_center`,
+/// `sync_cursor`, and `catchup_summary`).
+pub fn CacheDb.clear_api_cache(
+    mut c: CacheDb,
+) needs { std.sys.Fs, std.sys.Clock } fails { CacheDbError } {
+    c.db.set_clock_wall_ns(std.sys.Clock.wall().ns)
+    let _ = try {
+        c.db.exec("DELETE FROM api_cache;")?
+    } catch {
+        e => fail .Sqlite(e)
+    }
+}
+
 /// Inserts an event into `event_center`, enforcing 30-day retention and a cap of 500 newest entries.
 /// Returns `true` if a new row was inserted (duplicate IDs are ignored).
 pub fn CacheDb.insert_event(

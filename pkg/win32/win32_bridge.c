@@ -389,7 +389,7 @@ static BOOL CALLBACK sd_http_init_session(PINIT_ONCE once, PVOID param, PVOID *c
         );
     }
     if (sess == NULL) {
-        return TRUE;
+        return FALSE;
     }
 
     DWORD decomp = WINHTTP_DECOMPRESSION_FLAG_ALL;
@@ -525,6 +525,20 @@ static bool sd_validate_and_format_headers(
     return true;
 }
 
+static bool sd_http_apply_remaining_timeout(HINTERNET h_req, ULONGLONG deadline) {
+    ULONGLONG now = GetTickCount64();
+    if (now >= deadline) {
+        return false;
+    }
+    ULONGLONG rem_u64 = deadline - now;
+    int rem_ms = (rem_u64 > (ULONGLONG)INT_MAX) ? INT_MAX : (int)rem_u64;
+    if (rem_ms < 1) {
+        rem_ms = 1;
+    }
+    (void)WinHttpSetTimeouts(h_req, rem_ms, rem_ms, rem_ms, rem_ms);
+    return true;
+}
+
 int32_t sd_win32_http_request(
     const uint8_t *method, size_t method_len,
     const uint8_t *url, size_t url_len,
@@ -655,8 +669,8 @@ int32_t sd_win32_http_request(
     free(wurl);
     wurl = NULL;
 
-    (void)InitOnceExecuteOnce(&g_http_once, sd_http_init_session, NULL, NULL);
-    if (g_http_session == NULL) {
+    if (!InitOnceExecuteOnce(&g_http_once, sd_http_init_session, NULL, NULL) ||
+        g_http_session == NULL) {
         free(whost);
         free(wtarget);
         free(wheaders);
@@ -732,7 +746,7 @@ int32_t sd_win32_http_request(
         goto cleanup;
     }
 
-    if (GetTickCount64() >= deadline) {
+    if (!sd_http_apply_remaining_timeout(h_req, deadline)) {
         rc = SD_HTTP_TIMEOUT;
         goto cleanup;
     }
@@ -777,17 +791,10 @@ int32_t sd_win32_http_request(
 
     /* Read response body while enforcing both wall-clock deadline and max_bytes. */
     for (;;) {
-        ULONGLONG now = GetTickCount64();
-        if (now >= deadline) {
+        if (!sd_http_apply_remaining_timeout(h_req, deadline)) {
             rc = SD_HTTP_TIMEOUT;
             goto cleanup;
         }
-        ULONGLONG rem_u64 = deadline - now;
-        int rem_ms = (rem_u64 > (ULONGLONG)INT_MAX) ? INT_MAX : (int)rem_u64;
-        if (rem_ms < 1) {
-            rem_ms = 1;
-        }
-        (void)WinHttpSetTimeouts(h_req, rem_ms, rem_ms, rem_ms, rem_ms);
 
         DWORD avail = 0u;
         if (!WinHttpQueryDataAvailable(h_req, &avail)) {
@@ -1113,8 +1120,43 @@ int32_t sd_win32_dpapi_unprotect(
 }
 
 /* ========================================================================= */
-/* Windows CNG SHA-256 (bcrypt.dll)                                          */
+/* Windows CNG SHA-256 (bcrypt.dll, InitOnce-cached algorithm provider)      */
 /* ========================================================================= */
+
+static INIT_ONCE g_sha256_once = INIT_ONCE_STATIC_INIT;
+static BCRYPT_ALG_HANDLE g_sha256_alg = NULL;
+static DWORD g_sha256_obj_len = 0u;
+
+static BOOL CALLBACK sd_sha256_init_alg(PINIT_ONCE once, PVOID param, PVOID *ctx) {
+    (void)once;
+    (void)param;
+    (void)ctx;
+
+    BCRYPT_ALG_HANDLE h_alg = NULL;
+    NTSTATUS st = BCryptOpenAlgorithmProvider(&h_alg, BCRYPT_SHA256_ALGORITHM, NULL, 0u);
+    if (st < 0 || h_alg == NULL) {
+        return FALSE;
+    }
+
+    DWORD obj_len = 0u;
+    DWORD res_len = 0u;
+    st = BCryptGetProperty(
+        h_alg,
+        BCRYPT_OBJECT_LENGTH,
+        (PUCHAR)&obj_len,
+        sizeof(obj_len),
+        &res_len,
+        0u
+    );
+    if (st < 0 || obj_len == 0u) {
+        (void)BCryptCloseAlgorithmProvider(h_alg, 0u);
+        return FALSE;
+    }
+
+    g_sha256_alg = h_alg;
+    g_sha256_obj_len = obj_len;
+    return TRUE;
+}
 
 int32_t sd_win32_sha256(
     const uint8_t *data,
@@ -1129,31 +1171,18 @@ int32_t sd_win32_sha256(
         return 1;
     }
 
-    BCRYPT_ALG_HANDLE h_alg = NULL;
+    if (!InitOnceExecuteOnce(&g_sha256_once, sd_sha256_init_alg, NULL, NULL) ||
+        g_sha256_alg == NULL ||
+        g_sha256_obj_len == 0u) {
+        return 2;
+    }
+
     BCRYPT_HASH_HANDLE h_hash = NULL;
     uint8_t stack_obj[1024];
     uint8_t *heap_obj = NULL;
     int32_t rc = 2;
 
-    NTSTATUS st = BCryptOpenAlgorithmProvider(&h_alg, BCRYPT_SHA256_ALGORITHM, NULL, 0u);
-    if (st < 0) {
-        goto done;
-    }
-
-    DWORD obj_len = 0u;
-    DWORD res_len = 0u;
-    st = BCryptGetProperty(
-        h_alg,
-        BCRYPT_OBJECT_LENGTH,
-        (PUCHAR)&obj_len,
-        sizeof(obj_len),
-        &res_len,
-        0u
-    );
-    if (st < 0 || obj_len == 0u) {
-        goto done;
-    }
-
+    DWORD obj_len = g_sha256_obj_len;
     uint8_t *obj_buf = stack_obj;
     if (obj_len > sizeof(stack_obj)) {
         heap_obj = (uint8_t *)malloc(obj_len);
@@ -1163,7 +1192,7 @@ int32_t sd_win32_sha256(
         obj_buf = heap_obj;
     }
 
-    st = BCryptCreateHash(h_alg, &h_hash, obj_buf, obj_len, NULL, 0u, 0u);
+    NTSTATUS st = BCryptCreateHash(g_sha256_alg, &h_hash, obj_buf, obj_len, NULL, 0u, 0u);
     if (st < 0) {
         goto done;
     }
@@ -1194,9 +1223,6 @@ done:
     }
     if (heap_obj != NULL) {
         free(heap_obj);
-    }
-    if (h_alg != NULL) {
-        (void)BCryptCloseAlgorithmProvider(h_alg, 0u);
     }
     return rc;
 }
@@ -1345,7 +1371,7 @@ int32_t sd_win32_open_url(const uint8_t *url, size_t len) {
         return 1;
     }
     for (size_t idx = 0u; idx < len; ++idx) {
-        if (url[idx] < 0x20u || url[idx] == 0x7Fu) {
+        if (url[idx] <= 0x20u || url[idx] == 0x7Fu) {
             return 1;
         }
     }
@@ -1392,6 +1418,12 @@ int32_t sd_win32_file_dialog(
     const wchar_t *clean_ext = wext;
     if (clean_ext != NULL && clean_ext[0] == L'.') {
         clean_ext += 1;
+    }
+    if (clean_ext != NULL && wcslen(clean_ext) > 32u) {
+        free(wext);
+        free(wdef);
+        free(wtitle);
+        return 2;
     }
 
     wchar_t filter_buf[512];
@@ -1554,9 +1586,11 @@ typedef struct {
 } SdTrayNotif;
 
 static SRWLOCK g_tray_lock = SRWLOCK_INIT;
+static CONDITION_VARIABLE g_tray_cv = CONDITION_VARIABLE_INIT;
 static HANDLE g_tray_thread = NULL;
-static HANDLE g_tray_ready = NULL;
 static HWND g_tray_hwnd = NULL;
+static bool g_tray_ready = false;
+static bool g_tray_shutting_down = false;
 static volatile LONG g_tray_action = 0;
 
 /* Accessed exclusively from the tray message-pump thread. */
@@ -1679,10 +1713,15 @@ static LRESULT CALLBACK sd_tray_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
             sd_tray_remove_icon(hwnd);
             (void)DestroyWindow(hwnd);
             return 0;
-        case WM_DESTROY:
+        case WM_DESTROY: {
+            MSG pending;
+            while (PeekMessageW(&pending, hwnd, WM_SD_TRAY_NOTIFY, WM_SD_TRAY_NOTIFY, PM_REMOVE)) {
+                free((void *)(uintptr_t)pending.lParam);
+            }
             sd_tray_remove_icon(hwnd);
             PostQuitMessage(0);
             return 0;
+        }
         default:
             return DefWindowProcW(hwnd, msg, wp, lp);
     }
@@ -1690,6 +1729,16 @@ static LRESULT CALLBACK sd_tray_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
 
 static DWORD WINAPI sd_tray_thread_proc(LPVOID param) {
     (void)param;
+    AcquireSRWLockExclusive(&g_tray_lock);
+    if (g_tray_shutting_down) {
+        g_tray_hwnd = NULL;
+        g_tray_ready = true;
+        WakeAllConditionVariable(&g_tray_cv);
+        ReleaseSRWLockExclusive(&g_tray_lock);
+        return 0u;
+    }
+    ReleaseSRWLockExclusive(&g_tray_lock);
+
     HINSTANCE hinst = GetModuleHandleW(NULL);
     static const wchar_t k_cls[] = L"SportsDeskWin32TrayClass";
 
@@ -1724,59 +1773,93 @@ static DWORD WINAPI sd_tray_thread_proc(LPVOID param) {
     );
 
     AcquireSRWLockExclusive(&g_tray_lock);
-    g_tray_hwnd = hwnd;
-    if (g_tray_ready != NULL) {
-        (void)SetEvent(g_tray_ready);
-    }
-    ReleaseSRWLockExclusive(&g_tray_lock);
-
     if (hwnd == NULL) {
+        g_tray_hwnd = NULL;
+        g_tray_ready = true;
+        HANDLE failed_th = g_tray_thread;
+        g_tray_thread = NULL;
+        WakeAllConditionVariable(&g_tray_cv);
+        ReleaseSRWLockExclusive(&g_tray_lock);
+        if (failed_th != NULL) {
+            (void)CloseHandle(failed_th);
+        }
         return 1u;
     }
+    if (g_tray_shutting_down) {
+        g_tray_hwnd = NULL;
+        g_tray_ready = true;
+        WakeAllConditionVariable(&g_tray_cv);
+        ReleaseSRWLockExclusive(&g_tray_lock);
+        (void)DestroyWindow(hwnd);
+        return 0u;
+    }
+    g_tray_hwnd = hwnd;
+    g_tray_ready = true;
+    WakeAllConditionVariable(&g_tray_cv);
+    ReleaseSRWLockExclusive(&g_tray_lock);
 
     MSG msg;
     while (GetMessageW(&msg, NULL, 0u, 0u) > 0) {
         (void)TranslateMessage(&msg);
         (void)DispatchMessageW(&msg);
     }
+    while (PeekMessageW(&msg, NULL, WM_SD_TRAY_NOTIFY, WM_SD_TRAY_NOTIFY, PM_REMOVE)) {
+        free((void *)(uintptr_t)msg.lParam);
+    }
 
     AcquireSRWLockExclusive(&g_tray_lock);
     g_tray_hwnd = NULL;
+    g_tray_ready = false;
+    HANDLE self_th = NULL;
+    if (!g_tray_shutting_down) {
+        self_th = g_tray_thread;
+        g_tray_thread = NULL;
+    }
+    WakeAllConditionVariable(&g_tray_cv);
     ReleaseSRWLockExclusive(&g_tray_lock);
+    if (self_th != NULL) {
+        (void)CloseHandle(self_th);
+    }
     return 0u;
 }
 
 static HWND sd_tray_ensure_thread(void) {
     AcquireSRWLockExclusive(&g_tray_lock);
+    if (g_tray_shutting_down) {
+        ReleaseSRWLockExclusive(&g_tray_lock);
+        return NULL;
+    }
     if (g_tray_hwnd != NULL) {
         HWND existing = g_tray_hwnd;
         ReleaseSRWLockExclusive(&g_tray_lock);
         return existing;
     }
     if (g_tray_thread == NULL) {
-        g_tray_ready = CreateEventW(NULL, TRUE, FALSE, NULL);
-        if (g_tray_ready == NULL) {
-            ReleaseSRWLockExclusive(&g_tray_lock);
-            return NULL;
-        }
+        g_tray_ready = false;
+        g_tray_hwnd = NULL;
         g_tray_thread = CreateThread(NULL, 0u, sd_tray_thread_proc, NULL, 0u, NULL);
         if (g_tray_thread == NULL) {
-            (void)CloseHandle(g_tray_ready);
-            g_tray_ready = NULL;
             ReleaseSRWLockExclusive(&g_tray_lock);
             return NULL;
         }
     }
-    HANDLE ready_evt = g_tray_ready;
-    ReleaseSRWLockExclusive(&g_tray_lock);
 
-    if (ready_evt != NULL) {
-        (void)WaitForSingleObject(ready_evt, 3000u);
+    ULONGLONG deadline = GetTickCount64() + 3000u;
+    while (!g_tray_ready && !g_tray_shutting_down && g_tray_thread != NULL) {
+        ULONGLONG now = GetTickCount64();
+        if (now >= deadline) {
+            break;
+        }
+        DWORD rem = (DWORD)(deadline - now);
+        if (!SleepConditionVariableSRW(&g_tray_cv, &g_tray_lock, rem, 0u)) {
+            if (GetLastError() == ERROR_TIMEOUT) {
+                break;
+            }
+        }
     }
 
-    AcquireSRWLockShared(&g_tray_lock);
-    HWND result = g_tray_hwnd;
-    ReleaseSRWLockShared(&g_tray_lock);
+    HWND result = g_tray_shutting_down ? NULL : g_tray_hwnd;
+    ReleaseSRWLockExclusive(&g_tray_lock);
     return result;
 }
 
@@ -1837,14 +1920,26 @@ int32_t sd_win32_tray_poll_action(void) {
 void sd_win32_tray_shutdown(void) {
     HWND hwnd = NULL;
     HANDLE th = NULL;
-    HANDLE ready_evt = NULL;
 
     AcquireSRWLockExclusive(&g_tray_lock);
+    while (g_tray_shutting_down) {
+        if (!SleepConditionVariableSRW(&g_tray_cv, &g_tray_lock, 3000u, 0u)) {
+            ReleaseSRWLockExclusive(&g_tray_lock);
+            return;
+        }
+    }
+    if (g_tray_thread == NULL && g_tray_hwnd == NULL) {
+        ReleaseSRWLockExclusive(&g_tray_lock);
+        (void)InterlockedExchange(&g_tray_action, 0);
+        return;
+    }
+    g_tray_shutting_down = true;
     hwnd = g_tray_hwnd;
     th = g_tray_thread;
-    ready_evt = g_tray_ready;
+    g_tray_hwnd = NULL;
     g_tray_thread = NULL;
-    g_tray_ready = NULL;
+    g_tray_ready = false;
+    WakeAllConditionVariable(&g_tray_cv);
     ReleaseSRWLockExclusive(&g_tray_lock);
 
     if (hwnd != NULL) {
@@ -1854,9 +1949,14 @@ void sd_win32_tray_shutdown(void) {
         (void)WaitForSingleObject(th, 3000u);
         (void)CloseHandle(th);
     }
-    if (ready_evt != NULL) {
-        (void)CloseHandle(ready_evt);
-    }
+
+    AcquireSRWLockExclusive(&g_tray_lock);
+    g_tray_hwnd = NULL;
+    g_tray_ready = false;
+    g_tray_shutting_down = false;
+    WakeAllConditionVariable(&g_tray_cv);
+    ReleaseSRWLockExclusive(&g_tray_lock);
+
     (void)InterlockedExchange(&g_tray_action, 0);
 }
 
@@ -2085,7 +2185,9 @@ static DWORD WINAPI sd_video_reader_proc(LPVOID param) {
 
         if (!read_ok) {
             AcquireSRWLockExclusive(&g_video_lock);
-            if (InterlockedCompareExchange(&g_video.stop_req, 0, 0) == 0) {
+            if (InterlockedCompareExchange(&g_video.stop_req, 0, 0) == 0 &&
+                g_video.h_pipe == pipe &&
+                g_video.back_buf == target) {
                 g_video.state = SD_VIDEO_ERROR;
             }
             ReleaseSRWLockExclusive(&g_video_lock);
@@ -2093,14 +2195,21 @@ static DWORD WINAPI sd_video_reader_proc(LPVOID param) {
         }
 
         AcquireSRWLockExclusive(&g_video_lock);
-        if (InterlockedCompareExchange(&g_video.stop_req, 0, 0) == 0) {
+        bool keep_running = false;
+        if (InterlockedCompareExchange(&g_video.stop_req, 0, 0) == 0 &&
+            g_video.h_pipe == pipe &&
+            g_video.back_buf == target) {
             uint8_t *swap_tmp = g_video.front_buf;
             g_video.front_buf = g_video.back_buf;
             g_video.back_buf = swap_tmp;
             g_video.seq += 1u;
             g_video.state = SD_VIDEO_PLAYING;
+            keep_running = true;
         }
         ReleaseSRWLockExclusive(&g_video_lock);
+        if (!keep_running) {
+            break;
+        }
     }
 
     return 0u;
@@ -2122,6 +2231,7 @@ static void sd_video_stop_unlocked_ctl(void) {
     g_video.h_proc = NULL;
     g_video.h_pipe = NULL;
     g_video.h_thread = NULL;
+    g_video.seq = 0u;
     g_video.state = SD_VIDEO_STOPPED;
     ReleaseSRWLockExclusive(&g_video_lock);
 
@@ -2135,8 +2245,17 @@ static void sd_video_stop_unlocked_ctl(void) {
         (void)WaitForSingleObject(h_proc, 1500u);
         (void)CloseHandle(h_proc);
     }
+    bool thread_joined = true;
     if (h_thread != NULL) {
-        (void)WaitForSingleObject(h_thread, 3000u);
+        (void)CancelSynchronousIo(h_thread);
+        DWORD wait_rc = WaitForSingleObject(h_thread, 3000u);
+        if (wait_rc != WAIT_OBJECT_0 && h_pipe != NULL) {
+            (void)CloseHandle(h_pipe);
+            h_pipe = NULL;
+            (void)CancelSynchronousIo(h_thread);
+            wait_rc = WaitForSingleObject(h_thread, 1000u);
+        }
+        thread_joined = (wait_rc == WAIT_OBJECT_0);
         (void)CloseHandle(h_thread);
     }
     if (h_pipe != NULL) {
@@ -2144,13 +2263,16 @@ static void sd_video_stop_unlocked_ctl(void) {
     }
 
     AcquireSRWLockExclusive(&g_video_lock);
-    free(g_video.front_buf);
-    free(g_video.back_buf);
+    if (thread_joined) {
+        free(g_video.front_buf);
+        free(g_video.back_buf);
+    }
     g_video.front_buf = NULL;
     g_video.back_buf = NULL;
     g_video.frame_bytes = 0u;
     g_video.width = 0u;
     g_video.height = 0u;
+    g_video.seq = 0u;
     g_video.state = SD_VIDEO_STOPPED;
     (void)InterlockedExchange(&g_video.stop_req, 0);
     ReleaseSRWLockExclusive(&g_video_lock);
@@ -2178,9 +2300,12 @@ int32_t sd_win32_video_start(
         return 1;
     }
 
-    /* Validate http:// or https://, zero control/whitespace chars, no quotes. */
+    /* Validate http:// or https://, zero control/whitespace chars, no quotes or backslashes. */
     for (size_t idx = 0u; idx < url_len; ++idx) {
-        if (url[idx] <= 0x20u || url[idx] == 0x7Fu || url[idx] == (uint8_t)'"') {
+        if (url[idx] <= 0x20u ||
+            url[idx] == 0x7Fu ||
+            url[idx] == (uint8_t)'"' ||
+            url[idx] == (uint8_t)'\\') {
             return 1;
         }
     }
@@ -2264,14 +2389,9 @@ int32_t sd_win32_video_start(
         return 3;
     }
 
-    SECURITY_ATTRIBUTES sa;
-    memset(&sa, 0, sizeof(sa));
-    sa.nLength = sizeof(sa);
-    sa.bInheritHandle = TRUE;
-
     HANDLE pipe_rd = NULL;
     HANDLE pipe_wr = NULL;
-    if (!CreatePipe(&pipe_rd, &pipe_wr, &sa, 0u)) {
+    if (!CreatePipe(&pipe_rd, &pipe_wr, NULL, 0u)) {
         (void)CloseHandle(h_job);
         free(front);
         free(back);
@@ -2279,25 +2399,73 @@ int32_t sd_win32_video_start(
         ReleaseSRWLockExclusive(&g_video_ctl_lock);
         return 3;
     }
-    (void)SetHandleInformation(pipe_rd, HANDLE_FLAG_INHERIT, 0u);
+    if (!SetHandleInformation(pipe_wr, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT)) {
+        (void)CloseHandle(pipe_rd);
+        (void)CloseHandle(pipe_wr);
+        (void)CloseHandle(h_job);
+        free(front);
+        free(back);
+        free(cmd_line);
+        ReleaseSRWLockExclusive(&g_video_ctl_lock);
+        return 3;
+    }
+
+    SECURITY_ATTRIBUTES sa_nul;
+    memset(&sa_nul, 0, sizeof(sa_nul));
+    sa_nul.nLength = sizeof(sa_nul);
+    sa_nul.bInheritHandle = TRUE;
 
     HANDLE h_nul = CreateFileW(
         L"NUL",
         GENERIC_READ | GENERIC_WRITE,
         FILE_SHARE_READ | FILE_SHARE_WRITE,
-        &sa,
+        &sa_nul,
         OPEN_EXISTING,
         0u,
         NULL
     );
 
-    STARTUPINFOW si;
-    memset(&si, 0, sizeof(si));
-    si.cb = sizeof(si);
-    si.dwFlags = STARTF_USESTDHANDLES;
-    si.hStdInput = (h_nul != INVALID_HANDLE_VALUE) ? h_nul : NULL;
-    si.hStdOutput = pipe_wr;
-    si.hStdError = (h_nul != INVALID_HANDLE_VALUE) ? h_nul : NULL;
+    STARTUPINFOEXW siex;
+    memset(&siex, 0, sizeof(siex));
+    siex.StartupInfo.cb = sizeof(siex.StartupInfo);
+    siex.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    siex.StartupInfo.hStdInput = (h_nul != INVALID_HANDLE_VALUE) ? h_nul : NULL;
+    siex.StartupInfo.hStdOutput = pipe_wr;
+    siex.StartupInfo.hStdError = (h_nul != INVALID_HANDLE_VALUE) ? h_nul : NULL;
+
+    HANDLE inherit_handles[2];
+    DWORD inherit_count = 0u;
+    inherit_handles[inherit_count++] = pipe_wr;
+    if (h_nul != INVALID_HANDLE_VALUE) {
+        inherit_handles[inherit_count++] = h_nul;
+    }
+
+    LPPROC_THREAD_ATTRIBUTE_LIST attr_list = NULL;
+    bool attr_initialized = false;
+    SIZE_T attr_size = 0u;
+    DWORD creation_flags = CREATE_NO_WINDOW | CREATE_SUSPENDED;
+
+    (void)InitializeProcThreadAttributeList(NULL, 1u, 0u, &attr_size);
+    if (attr_size > 0u) {
+        attr_list = (LPPROC_THREAD_ATTRIBUTE_LIST)malloc(attr_size);
+        if (attr_list != NULL &&
+            InitializeProcThreadAttributeList(attr_list, 1u, 0u, &attr_size)) {
+            attr_initialized = true;
+            if (UpdateProcThreadAttribute(
+                    attr_list,
+                    0u,
+                    PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                    inherit_handles,
+                    (SIZE_T)inherit_count * sizeof(HANDLE),
+                    NULL,
+                    NULL
+                )) {
+                siex.StartupInfo.cb = sizeof(siex);
+                siex.lpAttributeList = attr_list;
+                creation_flags |= EXTENDED_STARTUPINFO_PRESENT;
+            }
+        }
+    }
 
     PROCESS_INFORMATION pi;
     memset(&pi, 0, sizeof(pi));
@@ -2308,12 +2476,16 @@ int32_t sd_win32_video_start(
         NULL,
         NULL,
         TRUE,
-        CREATE_NO_WINDOW | CREATE_SUSPENDED,
+        creation_flags,
         NULL,
         NULL,
-        &si,
+        &siex.StartupInfo,
         &pi
     );
+    if (attr_initialized) {
+        DeleteProcThreadAttributeList(attr_list);
+    }
+    free(attr_list);
     free(cmd_line);
     (void)CloseHandle(pipe_wr);
     if (h_nul != INVALID_HANDLE_VALUE) {
@@ -2360,6 +2532,7 @@ int32_t sd_win32_video_start(
     g_video.frame_bytes = frame_bytes;
     g_video.width = width;
     g_video.height = height;
+    g_video.seq = 0u;
     g_video.state = SD_VIDEO_BUFFERING;
     g_video.h_job = h_job;
     g_video.h_proc = pi.hProcess;
@@ -2394,7 +2567,8 @@ uint64_t sd_win32_video_poll(
     if (out_state != NULL) {
         *out_state = g_video.state;
     }
-    if (g_video.seq > last_seq &&
+    if (g_video.state == SD_VIDEO_PLAYING &&
+        g_video.seq > last_seq &&
         g_video.front_buf != NULL &&
         g_video.frame_bytes > 0u &&
         dst != NULL &&

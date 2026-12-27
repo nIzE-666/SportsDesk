@@ -825,11 +825,34 @@ test "io_actor runs bootstrap, secrets, ics export, diagnostics, and clean shutd
             let _ = cmd_ch.send(.Bootstrap)
             let e1 = evt_ch.recv()?
             assert(e1 is .Bootstrapped { .. })
+            let e1_diag = evt_ch.recv()?
+            assert(e1_diag is .DiagnosticsReady { .. })
 
             let _ = cmd_ch.send(.SavePitchKey { key: "demo_key_123" })
             let e2 = evt_ch.recv()?
             assert(e2 is .SecretStatusChanged { pitch: true, .. })
             let _ = evt_ch.recv()?
+
+            let _ = cmd_ch.send(.SaveKinoClient {
+                base_url: "https://api.kino.test"
+                client_id: "cid_actor"
+                client_secret: "csec_actor"
+            })
+            let ek1 = evt_ch.recv()?
+            assert(ek1 is .SecretStatusChanged { kino_client: true, .. })
+            let _ = evt_ch.recv()?
+
+            let _ = cmd_ch.send(.DeleteKinoClient)
+            let ek2 = evt_ch.recv()?
+            assert(ek2 is .SecretStatusChanged { kino: false, kino_client: false, .. })
+            let ek2_toast = evt_ch.recv()?
+            assert(ek2_toast is .StatusToast { is_error: false, .. })
+
+            let _ = cmd_ch.send(.ClearCache)
+            let ec_diag = evt_ch.recv()?
+            assert(ec_diag is .DiagnosticsReady { .. })
+            let ec_toast = evt_ch.recv()?
+            assert(ec_toast is .StatusToast { is_error: false, .. })
 
             let plan_ev = sportsdesk.domain.PlanEvent {
                 id: "ev1"
@@ -1002,5 +1025,494 @@ test "loaders merge live scores into pitchapi fixtures, compute fallback standin
         assert(sess.raw_laps.len() == 3)
         assert(sess.clean_laps.len() == 2)
         assert(sess.stints.len() == 1 && sess.pits.len() == 1)
+    }
+}
+
+// =========================================================================
+// 7. Hardening Pass 2 Regression Tests
+// =========================================================================
+
+test "openf1 query with ISO timestamp colon passes and truncated JSON is rejected without caching" {
+    // OpenF1 query containing `:` in ISO timestamp passes, while scheme colons before `?` stay rejected.
+    let ts_path = "laps?session_key=9158&date_start>=2026-04-12T15:00:00Z"
+    assert(validate_api_path(.OpenF1, ts_path))
+    assert(!validate_api_path(.OpenF1, "http:laps?session_key=9158"))
+    assert(!validate_api_path(.Pitch, "file:secret?season=2026"))
+
+    provide {
+        std.sys.SystemFs,
+        std.sys.Clock.Fixed,
+        sportsdesk.win32.NetClient.Stub,
+        sportsdesk.win32.SecretStore.Memory,
+    } {
+        let cache = CacheDb.open_memory()?
+        defer CacheDb.close(move cache)
+        let bridge = ApiBridge.new()
+        let t0: i64 = 1_760_000_000_000
+
+        // Truncated JSON HTTP 200 must fail ParseError and MUST NOT be cached.
+        let url = "https://api.openf1.org/v1/$ts_path"
+        sportsdesk.win32.NetStubControl.stub_text(url, 200, "{\"data\":[1, 2")
+        let trunc_res = try bridge.fetch(mut cache, .OpenF1, ts_path, false, t0)
+        assert(trunc_res is .Err(ApiFailure { kind: .ParseError, .. }))
+        assert(cache.get_cache("openf1", ts_path, t0)?.is_none())
+
+        // Trailing garbage after a valid JSON value must also fail ParseError and not cache.
+        let junk_path = "laps?session_key=9159"
+        sportsdesk.win32.NetStubControl.stub_text(
+            "https://api.openf1.org/v1/$junk_path",
+            200,
+            "[] trailing",
+        )
+        let junk_res = try bridge.fetch(mut cache, .OpenF1, junk_path, false, t0 + 1_000)
+        assert(junk_res is .Err(ApiFailure { kind: .ParseError, .. }))
+        assert(cache.get_cache("openf1", junk_path, t0 + 1_000)?.is_none())
+
+        // Complete JSON with trailing newline succeeds and is cached.
+        sportsdesk.win32.NetStubControl.stub_text(url, 200, "[{\"driver_number\":4,\"lap_number\":2,\"lap_duration\":94.5}]\n")
+        let ok_res = bridge.fetch(mut cache, .OpenF1, ts_path, false, t0 + 2_000)?
+        assert(!ok_res.stale)
+        assert(cache.get_cache("openf1", ts_path, t0 + 2_000)?.is_some())
+
+        // CacheDb.clear_api_cache wipes api_cache while keeping event_center intact.
+        let ev = sportsdesk.domain.EventCenterItem {
+            id: "ev_keep"
+            sport: "football"
+            kind: "goal"
+            title: "Гол"
+            body: "1 : 0"
+            occurred_at_ms: t0
+        }
+        assert(cache.insert_event(ev)?)
+        cache.clear_api_cache()?
+        let (cache_n, ev_n) = cache.cache_stats()?
+        assert(cache_n == 0)
+        assert(ev_n == 1)
+    }
+}
+
+test "load_match_detail parses livescore scoreboard and espn summary bundles" {
+    provide {
+        std.sys.SystemFs,
+        std.sys.Clock.Fixed,
+        sportsdesk.win32.NetClient.Stub,
+        sportsdesk.win32.SecretStore.Memory,
+    } {
+        let cache = CacheDb.open_memory()?
+        defer CacheDb.close(move cache)
+        let history = HistoryDb.open_memory()?
+        defer HistoryDb.close(move history)
+        let bridge = ApiBridge.new()
+        let now_ms: i64 = 1_760_000_000_000
+
+        let ls_sb = """
+        {
+            "Eid": "1873661",
+            "Esd": 20261124121500,
+            "Eps": "71'",
+            "Tr1": "3",
+            "Tr2": "1",
+            "T1": [{"Nm": "Arsenal"}],
+            "T2": [{"Nm": "Chelsea"}],
+            "Stg": {"CompD": "England", "CompN": "Premier League"},
+            "Vnm": "Emirates Stadium"
+        }
+        """
+        sportsdesk.win32.NetStubControl.stub_text(
+            "https://prod-public-api.livescore.com/v1/api/app/scoreboard/soccer/1873661",
+            200,
+            ls_sb,
+        )
+        let ls_bundle = load_match_detail(mut bridge, mut cache, mut history, "livescore:1873661", false, now_ms)?
+        assert(ls_bundle.fixture.id == "livescore:1873661")
+        assert(ls_bundle.fixture.date == "2026-11-24")
+        assert(ls_bundle.fixture.phase is .Live)
+        assert(ls_bundle.fixture.minute == "71'")
+        assert(ls_bundle.fixture.score_home == .Some(3u64))
+        assert(ls_bundle.fixture.score_away == .Some(1u64))
+        assert(ls_bundle.fixture.home.name == "Arsenal")
+        assert(ls_bundle.fixture.stadium == "Emirates Stadium")
+
+        let espn_sum = """
+        {
+            "header": {
+                "id": "704628",
+                "league": {"slug": "eng.1", "name": "Premier League"},
+                "competitions": [
+                    {
+                        "date": "2026-11-24T12:15:00Z",
+                        "status": {"displayClock": "62'", "type": {"state": "in", "name": "STATUS_SECOND_HALF", "shortDetail": "62'"}},
+                        "competitors": [
+                            {"homeAway": "home", "score": "2", "team": {"id": "359", "displayName": "Arsenal"}},
+                            {"homeAway": "away", "score": "1", "team": {"id": "363", "displayName": "Chelsea"}}
+                        ]
+                    }
+                ]
+            },
+            "keyEvents": [
+                {
+                    "clock": {"displayValue": "16'"},
+                    "type": {"type": "goal", "text": "Goal"},
+                    "scoringPlay": true,
+                    "team": {"displayName": "Arsenal"},
+                    "participants": [{"athlete": {"id": "7", "displayName": "Bukayo Saka"}}]
+                }
+            ],
+            "boxscore": {
+                "teams": [
+                    {"team": {"id": "359", "displayName": "Arsenal"}, "statistics": [{"name": "possessionPct", "displayValue": "58.5"}]},
+                    {"team": {"id": "363", "displayName": "Chelsea"}, "statistics": [{"name": "possessionPct", "displayValue": "41.5"}]}
+                ]
+            },
+            "rosters": [
+                {"homeAway": "home", "formation": "4-3-3", "team": {"displayName": "Arsenal"}, "roster": [{"starter": true, "jersey": "7", "athlete": {"id": "7", "displayName": "Bukayo Saka"}}]},
+                {"homeAway": "away", "formation": "4-2-3-1", "team": {"displayName": "Chelsea"}, "roster": [{"starter": true, "jersey": "20", "athlete": {"id": "20", "displayName": "Cole Palmer"}}]}
+            ]
+        }
+        """
+        sportsdesk.win32.NetStubControl.stub_text(
+            "https://site.api.espn.com/apis/site/v2/sports/soccer/all/summary?event=704628",
+            200,
+            espn_sum,
+        )
+        let espn_bundle = load_match_detail(mut bridge, mut cache, mut history, "espn:704628", false, now_ms)?
+        assert(espn_bundle.fixture.id == "espn:704628")
+        assert(espn_bundle.fixture.date == "2026-11-24")
+        assert(espn_bundle.fixture.phase is .Live)
+        assert(espn_bundle.fixture.score_home == .Some(2u64))
+        assert(espn_bundle.fixture.score_away == .Some(1u64))
+        assert(espn_bundle.events.len() == 1)
+        assert(espn_bundle.stats.len() == 1)
+        assert(espn_bundle.lineups.is_some())
+    }
+}
+
+test "kinopub refresh preserves omitted refresh_token, clamps expires_in, and semver handles +build" {
+    provide {
+        sportsdesk.win32.NetClient.Stub,
+        sportsdesk.win32.SecretStore.Memory,
+    } {
+        save_kino_client_config("https://api.kino.test", "cid_2", "csec_2")?
+        let t0: i64 = 1_760_000_000_000
+
+        // Short expires_in=10 clamps to 61 -> expires_at = t0 + 1_000 (no immediate refresh storm).
+        sportsdesk.win32.NetStubControl.stub_text(
+            "https://api.kino.test/oauth2/device",
+            200,
+            "{\"access_token\":\"tok_init\",\"refresh_token\":\"keep_my_refresh\",\"expires_in\":10}",
+        )
+        assert(kino_poll_device_auth("dev_code_1", t0)? is .Authenticated)
+        let .Some(init_tok) = load_kino_tokens() else {
+            assert(false)
+            return
+        }
+        assert(init_tok.expires_at_ms == t0 + 1_000)
+
+        // Refresh reply omits refresh_token and sends huge expires_in -> preserves existing refresh_token & clamps TTL!
+        sportsdesk.win32.NetStubControl.stub_text(
+            "https://api.kino.test/oauth2/token",
+            200,
+            "{\"access_token\":\"tok_new\",\"expires_in\":999999999999}",
+        )
+        sportsdesk.win32.NetStubControl.stub_text(
+            "https://api.kino.test/v1/tv",
+            200,
+            "{\"items\":[{\"id\":1,\"title\":\"Матч ТВ\",\"stream\":\"https://hls.test/1.m3u8\"}]}",
+        )
+        let chs = kino_load_channels(t0 + 2_000)?
+        assert(chs.len() == 1)
+
+        let .Some(refreshed) = load_kino_tokens() else {
+            assert(false)
+            return
+        }
+        assert(refreshed.access_token == "tok_new")
+        assert(refreshed.refresh_token == "keep_my_refresh")
+        assert(refreshed.expires_at_ms == (t0 + 2_000) + (31_536_000 - 60) * 1_000)
+
+        // Semver patch with +build metadata (`"3.0.1+win"` > `"3.0.0"`).
+        let (sv_maj, sv_min, sv_pat) = parse_semver_triple("3.0.1+win")
+        assert(sv_maj == 3 && sv_min == 0 && sv_pat == 1)
+        assert(is_newer_version("3.0.1+win", "3.0.0"))
+        assert(!is_newer_version("3.0.0+win", "3.0.0"))
+    }
+}
+
+test "diff_match_snapshots respects muted favorite against unmuted non-favorite opponent" {
+    let now_ms: i64 = 1_760_000_000_000
+    let prev: Vec<sportsdesk.domain.Match> = [
+        sample_match("m_mute_1", "t_ars", "Arsenal", "t_liv", "Liverpool", .Some(0), .Some(0), "live", "2026-10-18")
+        sample_match("m_mute_2", "t_ars", "Arsenal", "t_che", "Chelsea", .None, .None, "scheduled", "2026-10-18")
+    ]
+    let next: Vec<sportsdesk.domain.Match> = [
+        sample_match("m_mute_1", "t_ars", "Arsenal", "t_liv", "Liverpool", .Some(1), .Some(0), "finished", "2026-10-18")
+        sample_match("m_mute_2", "t_ars", "Arsenal", "t_che", "Chelsea", .Some(0), .Some(0), "live", "2026-10-18")
+    ]
+    let policy = sportsdesk.domain.NotificationPolicy {
+        team_overrides: [
+            sportsdesk.domain.TeamNotificationOverride {
+                team_id: "t_ars"
+                enabled: false
+            }
+        ]
+    }
+    let spoilers = sportsdesk.domain.SpoilerStore.new()
+
+    // Only Arsenal is a favorite (and muted); non-favorite opponent must NOT bypass the mute!
+    let fav_ars_only: Vec<str> = ["t_ars"]
+    let muted_events = diff_match_snapshots(
+        prev.view_of(),
+        next.view_of(),
+        fav_ars_only.view_of(),
+        spoilers,
+        policy,
+        "15:00",
+        now_ms,
+    )
+    assert(muted_events.len() == 3)
+    for ev in muted_events {
+        assert(!ev.notify)
+    }
+
+    // Derby between TWO favorites where only Arsenal is muted still notifies because Liverpool is active!
+    let fav_both: Vec<str> = ["t_ars", "t_liv"]
+    let derby_events = diff_match_snapshots(
+        prev.view_of(),
+        next.view_of(),
+        fav_both.view_of(),
+        spoilers,
+        policy,
+        "15:00",
+        now_ms,
+    )
+    let saw_derby_notify = false
+    for ev in derby_events {
+        if ev.match_id == "m_mute_1" {
+            assert(ev.notify)
+            saw_derby_notify = true
+        } else {
+            assert(!ev.notify)
+        }
+    }
+    assert(saw_derby_notify)
+}
+
+test "openf1 short round resolution, espn fallback clears pitch error, corrupt offline row skip, and restore preserves local fields" {
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Fixed,
+        TestSha256,
+        sportsdesk.win32.NetClient.Stub,
+        sportsdesk.win32.SecretStore.Memory,
+    } {
+        let tmp = std.r#test.TempDir.with_prefix("sd-core-hard2-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+
+        let cache = CacheDb.open_memory()?
+        defer CacheDb.close(move cache)
+        let bridge = ApiBridge.new()
+        let now_ms: i64 = 1_760_000_000_000
+
+        // 1. OpenF1 short round "2" resolves to real 4-digit session_key via sessions?year=2026&session_name=Race.
+        sportsdesk.win32.NetStubControl.stub_text(
+            "https://api.openf1.org/v1/sessions?year=2026&session_name=Race",
+            200,
+            "[{\"session_key\":9693,\"date_start\":\"2026-03-15T07:00:00Z\"},{\"session_key\":9684,\"date_start\":\"2026-03-08T04:00:00Z\"}]",
+        )
+        sportsdesk.win32.NetStubControl.stub_text(
+            "https://api.openf1.org/v1/laps?session_key=9693",
+            200,
+            "[{\"driver_number\":4,\"lap_number\":2,\"lap_duration\":91.2}]",
+        )
+        sportsdesk.win32.NetStubControl.stub_text(
+            "https://api.openf1.org/v1/stints?session_key=9693",
+            200,
+            "[{\"driver_number\":4,\"stint_number\":1,\"lap_start\":1,\"lap_end\":18,\"compound\":\"SOFT\"}]",
+        )
+        sportsdesk.win32.NetStubControl.stub_text(
+            "https://api.openf1.org/v1/pit?session_key=9693",
+            200,
+            "[{\"driver_number\":4,\"lap_number\":18,\"pit_duration\":22.5}]",
+        )
+        let drvs: Vec<u64> = [4]
+        let resolved = load_f1_openf1_session(mut bridge, mut cache, "2026", "2", drvs.view_of(), now_ms)?
+        assert(resolved.session_key == "9693")
+        assert(resolved.raw_laps.len() == 1)
+        assert(resolved.stints.len() == 1)
+        assert(resolved.pits.len() == 1)
+
+        // 2. ESPN fallback succeeding clears stale PitchAPI error in load_competition_matches.
+        let mem_hist = HistoryDb.open_memory()?
+        defer HistoryDb.close(move mem_hist)
+        sportsdesk.win32.SecretStore.write_secret("pitchapi", "key_for_fallback")?
+        let season = current_football_season(now_ms).replace("/", "%2F")
+        sportsdesk.win32.NetStubControl.stub_text(
+            "https://api.pitchapi.dev/v1/leagues/l_4WFCIZ/matches?season=$season&status=all",
+            500,
+            "{}",
+        )
+        sportsdesk.win32.NetStubControl.stub_text(
+            "https://site.api.espn.com/apis/site/v2/sports/soccer/eng.1/scoreboard",
+            200,
+            "{\"leagues\":[{\"slug\":\"eng.1\",\"name\":\"Premier League\"}],\"events\":[{\"id\":\"501\",\"date\":\"2026-10-18T15:00:00Z\",\"status\":{\"displayClock\":\"FT\",\"type\":{\"name\":\"STATUS_FULL_TIME\",\"shortDetail\":\"FT\"}},\"competitions\":[{\"competitors\":[{\"homeAway\":\"home\",\"score\":\"2\",\"team\":{\"id\":\"1\",\"displayName\":\"Arsenal\"}},{\"homeAway\":\"away\",\"score\":\"0\",\"team\":{\"id\":\"2\",\"displayName\":\"Chelsea\"}}]}]}]}",
+        )
+        let comp_res = load_competition_matches(mut bridge, mut cache, mut mem_hist, "l_4WFCIZ", "espn", true, now_ms)
+        assert(comp_res.error.is_none())
+        assert(comp_res.matches.len() == 1)
+        assert(comp_res.matches[0].date == "2026-10-18")
+
+        // 3. HistoryDb.offline_list skips corrupt rows instead of failing the whole list.
+        let hist_path = tmp.join("corrupt-offline.sqlite3")?
+        {
+            let h = HistoryDb.open(hist_path)?
+            defer HistoryDb.close(move h)
+            let _ = h.offline_put(sample_offline_season("l_4WFCIZ", "2026/2027", false), now_ms)?
+        }
+        {
+            let raw = bsqlite.Database.open_rw(hist_path)?
+            defer bsqlite.Database.close(move raw)
+            let _ = raw.exec(
+                "INSERT INTO offline_seasons (league_id, season, payload) VALUES ('l_bad', '2026/2027', '{corrupt json')",
+            )?
+        }
+        {
+            let h = HistoryDb.open(hist_path)?
+            defer HistoryDb.close(move h)
+            let items = h.offline_list()?
+            assert(items.len() == 1)
+            assert(items[0].league_id == "l_4WFCIZ")
+        }
+
+        // 4. restore_backup preserves machine-local backup_* and update_endpoint fields.
+        let dst_dir = tmp.join("preserve-local")?
+        let existing = PersistedBundle {}
+        existing.backup_folder = "D:\\MyBackups"
+        existing.backup_enabled = true
+        existing.backup_last_at = 1_755_000_000_000
+        existing.backup_last_file = "D:\\MyBackups\\last.sdbackup.json"
+        existing.update_endpoint = "https://updates.example.test/latest.json"
+        save_profile(dst_dir, existing)?
+
+        let v1_path = tmp.join("restore-v1.json")?
+        let v1_json = """
+        {
+            "app": "SportsDesk",
+            "version": 1,
+            "exportedAt": "2026-12-01T00:00:00Z",
+            "settings": {"sportsdesk.scheme": "light"}
+        }
+        """
+        std.sys.Fs.write_atomic(v1_path, std.bytes.of_str(v1_json).view_of())?
+        let dst_hist = HistoryDb.open(std.path.join(dst_dir, "history.sqlite3"))?
+        defer HistoryDb.close(move dst_hist)
+        let restored = restore_backup(v1_path, dst_dir, mut dst_hist, now_ms + 10_000)?
+        assert(restored.settings.theme_scheme == "light")
+        assert(restored.backup_folder == "D:\\MyBackups")
+        assert(restored.backup_enabled)
+        assert(restored.backup_last_at == 1_755_000_000_000)
+        assert(restored.backup_last_file == "D:\\MyBackups\\last.sdbackup.json")
+        assert(restored.update_endpoint == "https://updates.example.test/latest.json")
+    }
+}
+
+test "poll_live_once preserves last_live on empty feed, propagates stale, and only emits GoalNotification on goals" {
+    provide {
+        std.sys.SystemFs,
+        std.sys.Clock.Fixed,
+        sportsdesk.win32.NetClient.Stub,
+        sportsdesk.win32.SecretStore.Memory,
+        sportsdesk.win32.DesktopHost.Memory,
+    } {
+        let cache = CacheDb.open_memory()?
+        defer CacheDb.close(move cache)
+        let bridge = ApiBridge.new()
+        let evt_ch: std.sync.Channel<IoEvt> = std.sync.Channel.unbounded<IoEvt>()
+        defer std.sync.Channel.release(move evt_ch)
+
+        let bundle = PersistedBundle {}
+        bundle.settings.live_source = "livescore"
+        bundle.settings.favorite_team_names = ["Arsenal"]
+        let last_live: Vec<sportsdesk.domain.Match> = []
+
+        let ls_url = "https://prod-public-api.livescore.com/v1/api/app/live/soccer/0?MD=1"
+        let t0: i64 = 1_760_000_000_000
+
+        // 1. Initial scheduled fixture populates last_live.
+        sportsdesk.win32.NetStubControl.stub_text(
+            ls_url,
+            200,
+            "{\"Stages\":[{\"CompD\":\"England\",\"CompN\":\"Premier League\",\"Events\":[{\"Eid\":\"777\",\"Esd\":20261018153000,\"Eps\":\"NS\",\"T1\":[{\"Nm\":\"Arsenal\"}],\"T2\":[{\"Nm\":\"Chelsea\"}]}]}]}",
+        )
+        poll_live_once(mut bridge, mut cache, mut last_live, bundle, t0, evt_ch)
+        assert(last_live.len() == 1)
+        let b1: Vec<IoEvt> = []
+        let _ = evt_ch.drain(mut b1)
+        assert(b1.len() == 1)
+        assert(b1[0] is .LiveFeedUpdated { stale: false, .. })
+
+        // 2. Upstream outage past stale cache window returns empty + stale: true WITHOUT wiping last_live!
+        let t_outage = t0 + STALE_MAX_AGE_MS + 10_000
+        sportsdesk.win32.NetStubControl.stub_text(ls_url, 500, "{}")
+        poll_live_once(mut bridge, mut cache, mut last_live, bundle, t_outage, evt_ch)
+        assert(last_live.len() == 1)
+        let b2: Vec<IoEvt> = []
+        let _ = evt_ch.drain(mut b2)
+        assert(b2.len() == 1)
+        assert(b2[0] is .LiveFeedUpdated { stale: true, .. })
+
+        // 3. Kickoff transition (.Start) records event_center item WITHOUT emitting GoalNotification!
+        let t_start = t_outage + 20_000
+        sportsdesk.win32.NetStubControl.stub_text(
+            ls_url,
+            200,
+            "{\"Stages\":[{\"CompD\":\"England\",\"CompN\":\"Premier League\",\"Events\":[{\"Eid\":\"777\",\"Esd\":20261018153000,\"Eps\":\"12'\",\"Tr1\":\"0\",\"Tr2\":\"0\",\"T1\":[{\"Nm\":\"Arsenal\"}],\"T2\":[{\"Nm\":\"Chelsea\"}]}]}]}",
+        )
+        poll_live_once(mut bridge, mut cache, mut last_live, bundle, t_start, evt_ch)
+        let b3: Vec<IoEvt> = []
+        let _ = evt_ch.drain(mut b3)
+        let saw_start_goal_evt = false
+        let saw_start_events_upd = false
+        for ev in b3 {
+            if ev is .GoalNotification { .. } { saw_start_goal_evt = true }
+            if ev is .EventsUpdated { .. } { saw_start_events_upd = true }
+        }
+        assert(!saw_start_goal_evt)
+        assert(saw_start_events_upd)
+
+        // 4. Goal transition (.Goal) DOES emit GoalNotification!
+        let t_goal = t_start + 20_000
+        sportsdesk.win32.NetStubControl.stub_text(
+            ls_url,
+            200,
+            "{\"Stages\":[{\"CompD\":\"England\",\"CompN\":\"Premier League\",\"Events\":[{\"Eid\":\"777\",\"Esd\":20261018153000,\"Eps\":\"25'\",\"Tr1\":\"1\",\"Tr2\":\"0\",\"T1\":[{\"Nm\":\"Arsenal\"}],\"T2\":[{\"Nm\":\"Chelsea\"}]}]}]}",
+        )
+        poll_live_once(mut bridge, mut cache, mut last_live, bundle, t_goal, evt_ch)
+        let b4: Vec<IoEvt> = []
+        let _ = evt_ch.drain(mut b4)
+        let saw_goal_evt = false
+        for ev in b4 {
+            if ev is .GoalNotification { .. } { saw_goal_evt = true }
+        }
+        assert(saw_goal_evt)
+
+        // 5. Full-time transition (.End, no new goal) records event WITHOUT emitting GoalNotification!
+        let t_end = t_goal + 20_000
+        sportsdesk.win32.NetStubControl.stub_text(
+            ls_url,
+            200,
+            "{\"Stages\":[{\"CompD\":\"England\",\"CompN\":\"Premier League\",\"Events\":[{\"Eid\":\"777\",\"Esd\":20261018153000,\"Eps\":\"FT\",\"Tr1\":\"1\",\"Tr2\":\"0\",\"T1\":[{\"Nm\":\"Arsenal\"}],\"T2\":[{\"Nm\":\"Chelsea\"}]}]}]}",
+        )
+        poll_live_once(mut bridge, mut cache, mut last_live, bundle, t_end, evt_ch)
+        let b5: Vec<IoEvt> = []
+        let _ = evt_ch.drain(mut b5)
+        let saw_end_goal_evt = false
+        let saw_end_events_upd = false
+        for ev in b5 {
+            if ev is .GoalNotification { .. } { saw_end_goal_evt = true }
+            if ev is .EventsUpdated { .. } { saw_end_events_upd = true }
+        }
+        assert(!saw_end_goal_evt)
+        assert(saw_end_events_upd)
     }
 }

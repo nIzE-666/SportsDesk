@@ -150,15 +150,14 @@ priv fn has_http_scheme(url: str) -> bool {
     }
     for i in 0..url.len() {
         let b: u8 = url.byte(i)
-        if b < 32 || b == 127 {
+        if b <= 32 || b == 127 {
             return false
         }
     }
-    let prefix: str = url.trim_start()
-    prefix.starts_with("https://") ||
-    prefix.starts_with("http://") ||
-    prefix.starts_with("HTTPS://") ||
-    prefix.starts_with("HTTP://")
+    url.starts_with("https://") ||
+    url.starts_with("http://") ||
+    url.starts_with("HTTPS://") ||
+    url.starts_with("HTTP://")
 }
 
 priv fn format_headers_block(headers: Vec<NetHeader>) -> Vec<u8> fails { NetError } {
