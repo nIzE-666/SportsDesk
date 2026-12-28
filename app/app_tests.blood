@@ -633,3 +633,193 @@ priv fn draw_image_helpers_test(s: AppState, mut v: ui.View<Msg>) {
         channel_logo_badge(mut v, "ch_fb", "Матч ТВ", .None, 40.0, p)
     }
 }
+
+test "EGM wave 2 regressions: favorites, mini filter, tactics cancel, F1 spoilers, cross-league club, video unmute, pinned offline, home week" {
+    // 1. ToggleFavoritePlayer adds and removes consistently across favorite_players_full & favorite_players
+    let s = AppState.initial_live()
+    let _ = s.drain_pending_actions()
+    let pedri = sportsdesk.domain.FavoritePlayer {
+        id: "p_pedri"
+        name: "Pedri"
+        team_id: "t_bar"
+        team_name: "Barcelona"
+        photo_url: "https://img.test/players/pedri.png"
+    }
+    apply_msg(mut s, Msg.ToggleFavoritePlayer(pedri.clone()))
+    assert(s.settings.favorite_players_full.len() == 1u64)
+    assert(s.settings.favorite_players_full[0u64].id == "p_pedri")
+    assert(s.favorite_players.len() == 1u64 && s.favorite_players[0u64] == "Pedri")
+    let fav_acts = s.drain_pending_actions()
+    assert(fav_acts.contains(PendingIoAction.SaveProfile))
+
+    apply_msg(mut s, Msg.ToggleFavoritePlayer(pedri))
+    assert(s.settings.favorite_players_full.is_empty())
+    assert(s.favorite_players.is_empty())
+
+    // 2. ToggleMiniFavorites is isolated from planner_only_favorites and MiniWindow respects module/league gates
+    let s2 = AppState.initial_demo()
+    assert(!s2.mini_only_favorites)
+    assert(!s2.planner_only_favorites)
+    apply_msg(mut s2, Msg.ToggleMiniFavorites)
+    assert(s2.mini_only_favorites)
+    assert(!s2.planner_only_favorites)
+    let mw = ui.Scene.open<Msg>(256, 330.0, 460.0)
+    step_headless(s2, mut mw, draw_mini_window)
+    assert(mw.slab.v.decl.len() > 6u64)
+    s2.settings.disabled_leagues = ["l_4WFCIZ"]
+    s2.modules.football = false
+    step_headless(s2, mut mw, draw_mini_window)
+    assert(mw.slab.v.decl.len() > 6u64)
+    s2.modules.football = true
+    s2.settings.disabled_leagues = []
+    apply_msg(mut s2, Msg.ToggleMiniFavorites)
+    assert(!s2.mini_only_favorites)
+
+    // 3. TacticPitchCancel resets both player dragging and arrow drawing state
+    assert(!s2.tactics.schemes.is_empty())
+    let p0 = s2.tactics.schemes[0u64].players[0u64].clone()
+    let p0_pos = p0.position ?? sportsdesk.domain.PitchPoint { x: 0.1, y: 0.5 }
+    s2.tactic_arrow_mode = false
+    apply_msg(mut s2, Msg.TacticPitchDown { x: p0_pos.x, y: p0_pos.y })
+    assert(s2.tactic_dragging)
+    apply_msg(mut s2, Msg.TacticPitchCancel)
+    assert(!s2.tactic_dragging)
+    assert(!s2.tactic_arrow_drawing)
+    assert(s2.tactic_arrow_start.is_none())
+    assert(s2.tactic_arrow_preview.is_none())
+
+    s2.tactic_arrow_mode = true
+    apply_msg(mut s2, Msg.TacticPitchDown { x: 0.30, y: 0.40 })
+    apply_msg(mut s2, Msg.TacticPitchMove { x: 0.62, y: 0.54 })
+    assert(s2.tactic_arrow_drawing)
+    assert(s2.tactic_arrow_start.is_some())
+    apply_msg(mut s2, Msg.TacticPitchCancel)
+    assert(!s2.tactic_arrow_drawing)
+    assert(s2.tactic_arrow_start.is_none())
+    assert(s2.tactic_arrow_preview.is_none())
+
+    // 4. f1_any_round_hidden_in_season & TriggerF1Celebration SpoilerGate
+    assert(!s2.f1_any_round_hidden_in_season("2026"))
+    apply_msg(mut s2, Msg.ToggleF1Spoiler { season: "2026", round: 4u64 })
+    assert(s2.f1_any_round_hidden_in_season("2026"))
+    assert(!s2.f1_any_round_hidden_in_season("2025"))
+
+    let f1_ev = sportsdesk.domain.F1FinishEvent {
+        id: "f1:2026:4:race"
+        season: "2026"
+        round: 4u64
+        session: "race"
+        label: "Гонка"
+        race_name: "Bahrain Grand Prix"
+        title_ru: "Гран-при Бахрейна"
+        podium: [
+            sportsdesk.domain.F1PodiumEntry { position: 1u64, driver: "Ландо Норрис", team: "McLaren", constructor_id: "mclaren" }
+        ]
+        is_live: true
+    }
+    s2.celebration = .None
+    let _ = s2.drain_pending_actions()
+    apply_msg(mut s2, Msg.TriggerF1Celebration(f1_ev.clone()))
+    assert(s2.celebration.is_none())
+    assert(s2.drain_pending_actions().is_empty())
+
+    apply_msg(mut s2, Msg.ToggleF1Spoiler { season: "2026", round: 4u64 })
+    assert(!s2.f1_any_round_hidden_in_season("2026"))
+    let _ = s2.drain_pending_actions()
+    apply_msg(mut s2, Msg.TriggerF1Celebration(f1_ev))
+    assert(s2.celebration.is_some())
+    apply_msg(mut s2, Msg.DismissCelebration)
+
+    // 5. Cross-league SelectClub switches competition when club belongs to another league
+    s2.section = .Football
+    s2.selected_comp_id = "l_4WFCIZ"
+    s2.all_matches.push(sportsdesk.domain.Match {
+        id: "m_ll_sev_val"
+        competition_id: "l_0ErfuF"
+        competition_name: "Ла Лига"
+        home: sportsdesk.domain.TeamRef { id: "t_sev", name: "Sevilla" }
+        away: sportsdesk.domain.TeamRef { id: "t_val", name: "Valencia" }
+    })
+    let _ = s2.drain_pending_actions()
+    apply_msg(mut s2, Msg.SelectClub(.Some("t_sev")))
+    assert(s2.section is .Football)
+    assert(s2.football_tab is .Clubs)
+    assert(s2.selected_club_id == .Some("t_sev"))
+    assert(s2.selected_comp_id == "l_0ErfuF")
+    let club_acts = s2.drain_pending_actions()
+    assert(club_acts.contains(PendingIoAction.LoadCompetition { comp_id: "l_0ErfuF" }))
+
+    // 6. VideoSetVolume unmutes when raised above 0 and mutes at 0
+    s2.video_muted = true
+    s2.video_volume = 0.0
+    let _ = s2.drain_pending_actions()
+    apply_msg(mut s2, Msg.VideoSetVolume(0.65))
+    assert(!s2.video_muted)
+    assert(s2.video_volume > 0.64 && s2.video_volume < 0.66)
+    let vol_acts = s2.drain_pending_actions()
+    assert(vol_acts.contains(PendingIoAction.VideoSetVolume { volume: s2.video_volume, muted: false }))
+    apply_msg(mut s2, Msg.VideoSetVolume(0.0))
+    assert(s2.video_muted)
+
+    // 7. DeleteOfflineSeason blocks deletion of pinned seasons and allows unpinned deletion
+    s2.offline_seasons = [
+        OfflineSeasonItem {
+            competition_id: "l_4WFCIZ"
+            competition_name: "АПЛ"
+            season: "2025/2026"
+            match_count: 380u64
+            saved_at: "2026-04-15"
+            pinned: true
+        }
+        OfflineSeasonItem {
+            competition_id: "l_0ErfuF"
+            competition_name: "Ла Лига"
+            season: "2025/2026"
+            match_count: 380u64
+            saved_at: "2026-04-15"
+            pinned: false
+        }
+    ]
+    let _ = s2.drain_pending_actions()
+    apply_msg(mut s2, Msg.DeleteOfflineSeason { comp_id: "l_4WFCIZ", season: "2025/2026" })
+    assert(s2.offline_seasons.len() == 2u64)
+    assert(!s2.toast_text.is_empty())
+    assert(s2.drain_pending_actions().is_empty())
+
+    apply_msg(mut s2, Msg.DeleteOfflineSeason { comp_id: "l_0ErfuF", season: "2025/2026" })
+    assert(s2.offline_seasons.len() == 1u64)
+    assert(s2.offline_seasons[0u64].competition_id == "l_4WFCIZ")
+    let del_acts = s2.drain_pending_actions()
+    assert(del_acts.contains(PendingIoAction.DeleteOfflineSeason { comp_id: "l_0ErfuF", season: "2025/2026" }))
+
+    // 8. ShiftHomeWeek tracks home_selected_day_offset across week shifts and resets on delta == 0
+    s2.home_week_offset = 0
+    apply_msg(mut s2, Msg.SelectHomeDay(2))
+    assert(s2.home_selected_day_offset == 2)
+    apply_msg(mut s2, Msg.ShiftHomeWeek(1))
+    assert(s2.home_week_offset == 1)
+    assert(s2.home_selected_day_offset == 9)
+    apply_msg(mut s2, Msg.ShiftHomeWeek(-1))
+    assert(s2.home_week_offset == 0)
+    assert(s2.home_selected_day_offset == 2)
+    apply_msg(mut s2, Msg.ShiftHomeWeek(2))
+    assert(s2.home_week_offset == 2)
+    assert(s2.home_selected_day_offset == 16)
+    apply_msg(mut s2, Msg.ShiftHomeWeek(0))
+    assert(s2.home_week_offset == 0)
+    assert(s2.home_selected_day_offset == 0)
+
+    // 9. Shortcuts, BackupMetaUpdated, and HotkeyRegisterResult sanity
+    apply_msg(mut s2, Msg.GoFootballPlayers)
+    assert(s2.section is .Football)
+    assert(s2.football_tab is .Players)
+    apply_msg(mut s2, Msg.GoF1Standings { constructors: true })
+    assert(s2.section is .F1)
+    assert(s2.f1_tab is .Standings)
+    assert(s2.f1_standings_constructors)
+    apply_msg(mut s2, Msg.BackupMetaUpdated { last_at: 1776268800000, last_file: "sportsdesk-2026-04-15.sdbackup.json" })
+    assert(s2.backup_last_at == 1776268800000)
+    assert(s2.backup_last_file == "sportsdesk-2026-04-15.sdbackup.json")
+    apply_msg(mut s2, Msg.HotkeyRegisterResult { ok: false, shortcut: "Ctrl+Shift+L" })
+    assert(!s2.toast_text.is_empty())
+}

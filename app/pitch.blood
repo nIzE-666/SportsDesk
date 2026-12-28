@@ -42,7 +42,7 @@ pub fn paint_pitch_base(mut c: ui.canvas.Ctx, p: Palette) {
     }
 
     let line_st = ui.canvas.StrokeStyle { width: 1.5, ink: p.pitch_line, caps: ui.CAP_ROUND }
-    let goal_st = ui.canvas.StrokeStyle { width: 2.0, ink: ui.Color.with_alpha(p.text, 0.65), caps: ui.CAP_ROUND }
+    let goal_st = ui.canvas.StrokeStyle { width: 2.0, ink: ui.Color.srgb(244u8, 246u8, 251u8, 0.68), caps: ui.CAP_ROUND }
 
     let x0 = r.x
     let x1 = r.x + r.w
@@ -254,7 +254,7 @@ pub fn draw_lineups_pitch<Msg>(
             }
             // 22 starters x <= 3 strokes = <= 66 strokes (<< 256).
             v.canvas_static("xi", ui.Size { w: safe_w, h: safe_h }) { mut c =>
-                let rim = ui.Color.with_alpha(p.text, 0.90)
+                let rim = ui.Color.srgb(244u8, 246u8, 251u8, 0.92)
                 let h_lim = if lineups.home_starters.len() > 11u64 { 11u64 } else { lineups.home_starters.len() }
                 for i in 0u64..h_lim {
                     let (nx, ny) = starter_coords(lineups.home_starters[i], i, true, coord_mode)
@@ -353,7 +353,7 @@ pub fn draw_shot_map<Msg>(
             // Cap at 80 shots -> <= 240 strokes (< 256).
             v.canvas_static("markers", ui.Size { w: safe_w, h: safe_h }) { mut c =>
                 let lim = if shots.len() > 80u64 { 80u64 } else { shots.len() }
-                let white_rim = ui.Color.with_alpha(p.text, 0.92)
+                let white_rim = ui.Color.srgb(244u8, 246u8, 251u8, 0.92)
                 for i in 0u64..lim {
                     let is_home = shots[i].team_id == home_id
                     let sx = if !is_home && mirror_away { 1.0 - shots[i].x } else { shots[i].x }
@@ -476,7 +476,7 @@ pub fn draw_tactics_board(
 
     let home_tid = if !scheme.players.is_empty() { scheme.players[0u64].team_id.clone() } else { "" }
 
-    v.col(key, ui.Box { gap: 10.0 }) { mut v =>
+    v.col(key, ui.Box { w: ui.Sizing.fill(), align: .Center, gap: 10.0 }) { mut v =>
         v.row("tac_hdr", ui.Box { w: ui.Sizing.fixed(safe_w), justify: .SpaceBetween, align: .Center }) { mut v =>
             v.row("title_row", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 8.0, align: .Center }) { mut v =>
                 v.text_box("t", scheme.title, ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
@@ -540,7 +540,7 @@ pub fn draw_tactics_board(
 
             // Player tokens layer: up to 30 positioned players x <= 3 strokes = <= 90 strokes (< 256).
             v.canvas_static("tokens", ui.Size { w: safe_w, h: safe_h }) { mut c =>
-                let rim = ui.Color.with_alpha(p.text, 0.92)
+                let rim = ui.Color.srgb(244u8, 246u8, 251u8, 0.92)
                 let drawn: u64 = 0u64
                 for pl in scheme.players {
                     if drawn >= 30u64 { break }
@@ -570,7 +570,7 @@ pub fn draw_tactics_board(
                     }
                 }
                 ui.InputKind.Up { .. } => ui.Reply.Send(Msg.TacticPitchUp { x: nx, y: ny })
-                ui.InputKind.Cancel => ui.Reply.Send(Msg.TacticPitchUp { x: nx, y: ny })
+                ui.InputKind.Cancel => ui.Reply.Send(Msg.TacticPitchCancel)
                 _ => ui.Reply.Pass
             }
         }

@@ -258,7 +258,8 @@ priv fn draw_settings_general(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                         let mid = mid_v.to_owned()
                         v.button_box("sp_rm", "Снять", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.ToggleFootballSpoiler(mid))
                     } else if entry_key.starts_with("f1:") {
-                        let rest_v: view str = entry_key[3..]
+                        let norm_key = sportsdesk.domain.normalize_spoiler_key(entry_key)
+                        let rest_v: view str = norm_key[3..]
                         let rest = rest_v.to_owned()
                         let parts = rest.split("|")
                         if parts.len() >= 2u64 {
@@ -464,7 +465,7 @@ priv fn draw_settings_favorites(s: AppState, p: Palette, mut v: ui.View<Msg>) {
         v.text("fj_txt", "Перейти к полному списку избранного, игроков и конструкторов", muted_st)
         v.row("fj_btns", ui.Box { w: ui.Sizing.hug(), gap: 8.0 }) { mut v =>
             v.button_box("fj_my", "Открыть «Моё»", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.GoSection(.My))
-            v.button_box("fj_f1", "Зачёты Ф1", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.GoSection(.F1))
+            v.button_box("fj_f1", "Зачёты Ф1", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.GoF1Standings { constructors: false })
         }
     }
 }
@@ -1002,12 +1003,12 @@ priv fn draw_settings_data(s: AppState, p: Palette, mut v: ui.View<Msg>) {
         if s.offline_seasons.is_empty() {
             empty_card(mut v, "no_offline", "Нет сохранённых сезонов", "Выберите турнир и сезон выше и нажмите «Сохранить офлайн».", p)
         } else {
-            v.row("off_tbl_hdr", ui.Box { w: ui.Sizing.fill(), style: hdr_st, justify: .SpaceBetween, align: .Center }) { mut v =>
+            v.row("off_tbl_hdr", ui.Box { w: ui.Sizing.fill(), style: hdr_st, justify: .SpaceBetween, align: .Center, gap: 8.0 }) { mut v =>
                 v.text_box("h_comp", "ТУРНИР", ui.Sizing.fill(), ui.Sizing.hug(), muted_st)
                 v.text_box("h_sea", "СЕЗОН", ui.Sizing.fixed(92.0), ui.Sizing.hug(), muted_st)
-                v.text_box("h_cnt", "МАТЧИ", ui.Sizing.fixed(82.0), ui.Sizing.hug(), muted_st)
+                v.text_box("h_cnt", "МАТЧИ", ui.Sizing.fixed(72.0), ui.Sizing.hug(), muted_st)
                 v.text_box("h_dt", "ДАТА", ui.Sizing.fixed(92.0), ui.Sizing.hug(), muted_st)
-                v.text_box("h_act", "ДЕЙСТВИЯ", ui.Sizing.fixed(220.0), ui.Sizing.hug(), muted_st)
+                v.text_box("h_act", "ДЕЙСТВИЯ", ui.Sizing.fixed(185.0), ui.Sizing.hug(), muted_st)
             }
             for i in 0u64..s.offline_seasons.len() {
                 let comp_id = s.offline_seasons[i].competition_id.clone()
@@ -1023,9 +1024,9 @@ priv fn draw_settings_data(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                         }
                     }
                     v.text_box("sea", season_s, ui.Sizing.fixed(92.0), ui.Sizing.hug(), mono_st)
-                    v.text_box("cnt", m_lbl, ui.Sizing.fixed(82.0), ui.Sizing.hug(), muted_st)
+                    v.text_box("cnt", m_lbl, ui.Sizing.fixed(72.0), ui.Sizing.hug(), muted_st)
                     v.text_box("dt", s.offline_seasons[i].saved_at, ui.Sizing.fixed(92.0), ui.Sizing.hug(), mono_st)
-                    v.row("acts", ui.Box { w: ui.Sizing.fixed(220.0), justify: .End, gap: 6.0 }) { mut v =>
+                    v.row("acts", ui.Box { w: ui.Sizing.fixed(185.0), justify: .End, gap: 6.0 }) { mut v =>
                         v.button_box(
                             "pin",
                             if pinned { "Открепить" } else { "Закрепить" },
@@ -1038,10 +1039,12 @@ priv fn draw_settings_data(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                                 pinned: !pinned
                             },
                         )
-                        v.button_box("del", "Удалить", ui.Sizing.hug(), ui.Sizing.hug(), danger_st, Msg.DeleteOfflineSeason {
-                            comp_id
-                            season: season_s
-                        })
+                        if !pinned {
+                            v.button_box("del", "Удалить", ui.Sizing.hug(), ui.Sizing.hug(), danger_st, Msg.DeleteOfflineSeason {
+                                comp_id
+                                season: season_s
+                            })
+                        }
                     }
                 }
             }
@@ -1307,7 +1310,7 @@ pub fn draw_global_search_overlay(s: AppState, p: Palette, mut v: ui.View<Msg>) 
         blocks_input: false
     })
     let modal_st = v.style(ui.Style {
-        bg: .Some(p.glass_surface)
+        bg: .Some(p.surface1)
         border: .Some(p.border_strong)
         border_w: 1.0
         radius: 16.0

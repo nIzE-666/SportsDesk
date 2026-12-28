@@ -164,7 +164,7 @@ priv fn accent_tokens(scheme: Scheme, accent: AccentTheme) -> (ui.Color, ui.Colo
                 .Uel => (color_hex(0xfb923cu32, 1.0), color_hex(0x332419u32, 1.0), on_dark)
                 .Uecl => (color_hex(0x34d399u32, 1.0), color_hex(0x193028u32, 1.0), on_dark)
                 .WorldCup => (color_hex(0xfacc15u32, 1.0), color_hex(0x322c17u32, 1.0), on_dark)
-                .F1 => (color_hex(0xff453au32, 1.0), color_hex(0x36191au32, 1.0), on_dark)
+                .F1 => (color_hex(0xe52d27u32, 1.0), color_hex(0x36191au32, 1.0), color_hex(0xffffffu32, 1.0))
             }
         }
         .Light => {
@@ -257,7 +257,7 @@ pub fn palette(scheme: Scheme, accent: AccentTheme) -> Palette {
                 bg: color_hex(0xf4f6f9u32, 1.0)
                 surface1: color_hex(0xffffffu32, 1.0)
                 surface2: color_hex(0xebeef4u32, 1.0)
-                surface3: color_hex(0xf9fafcu32, 1.0)
+                surface3: color_hex(0xdde3edu32, 1.0)
                 scrim: color_hex(0x0b1220u32, 0.52)
                 border: color_hex(0xd8dfe9u32, 1.0)
                 border_strong: color_hex(0xb8c3d4u32, 1.0)
@@ -285,12 +285,12 @@ pub fn palette(scheme: Scheme, accent: AccentTheme) -> Palette {
                 chart8: color_hex(0x0b7361u32, 1.0)
                 team_home: c1
                 team_away: c2
-                tyre_soft
-                tyre_medium
-                tyre_hard
-                tyre_inter
-                tyre_wet
-                tyre_unknown
+                tyre_soft: color_hex(0xc81e1eu32, 1.0)
+                tyre_medium: color_hex(0x9a6b00u32, 1.0)
+                tyre_hard: color_hex(0x4b5563u32, 1.0)
+                tyre_inter: color_hex(0x157347u32, 1.0)
+                tyre_wet: color_hex(0x1d4ed8u32, 1.0)
+                tyre_unknown: color_hex(0x5b6472u32, 1.0)
                 glass_surface: ui.Color.srgb(255u8, 255u8, 255u8, 0.90)
                 glass_border: ui.Color.srgb(15u8, 23u8, 42u8, 0.10)
                 hero_top: color_hex(0xffffffu32, 1.0)

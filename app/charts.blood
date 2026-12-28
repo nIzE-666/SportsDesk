@@ -50,6 +50,32 @@ priv fn map_y(y: f32, y_min: f32, y_max: f32, pad_t: f32, plot_h: f32) -> f32 {
     pad_t + (1.0 - ui.clamp01(t)) * plot_h
 }
 
+priv fn render_line_chart_legend_item<Msg>(
+    mut v: ui.View<Msg>,
+    si: u64,
+    series: [ChartSeries],
+    y_unit: str,
+    muted_st: ui.StyleId,
+    mono_st: ui.StyleId,
+) {
+    let swatch_st = v.style(ui.Style { bg: .Some(series[si].color), radius: 999.0, corners: ui.CornerShape.Circle })
+    let last_txt = if !series[si].values.is_empty() {
+        let lv = series[si].values[series[si].values.len() - 1u64]
+        if y_unit.is_empty() {
+            fmt_f64_fixed(lv.to_f64(), 2u64)
+        } else {
+            "${fmt_f64_fixed(lv.to_f64(), 2u64)} $y_unit"
+        }
+    } else {
+        "—"
+    }
+    v.row_ix(si, ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 6.0, align: .Center }) { mut v =>
+        v.rect("sw", ui.Box { w: ui.Sizing.fixed(8.0), h: ui.Sizing.fixed(8.0), style: swatch_st })
+        v.text_box("lbl", series[si].label, ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
+        v.text_box("val", last_txt, ui.Sizing.hug(), ui.Sizing.hug(), mono_st)
+    }
+}
+
 /// Multi-series GPU line chart with horizontal gridlines, dashed vertical pit markers,
 /// stacked per-series canvases (guaranteeing `< 256` strokes per canvas even for 6+ F1 drivers),
 /// and a tabular legend row below.
@@ -192,24 +218,23 @@ pub fn draw_line_chart<Msg>(
             }
         }
 
-        // Legend row below chart
-        v.row("legend", ui.Box { gap: 14.0, align: .Center }) { mut v =>
-            for si in 0u64..max_series {
-                let swatch_st = v.style(ui.Style { bg: .Some(series[si].color), radius: 999.0, corners: ui.CornerShape.Circle })
-                let last_txt = if !series[si].values.is_empty() {
-                    let lv = series[si].values[series[si].values.len() - 1u64]
-                    if y_unit.is_empty() {
-                        fmt_f64_fixed(lv.to_f64(), 2u64)
-                    } else {
-                        "${fmt_f64_fixed(lv.to_f64(), 2u64)} $y_unit"
-                    }
-                } else {
-                    "—"
+        // Legend below chart (4-column grid when > 4 series to prevent horizontal overflow)
+        if max_series > 4u64 {
+            let legend_cols: [ui.GridTrack; 4] = [
+                ui.GridTrack.Fr { n: 1.0 }
+                ui.GridTrack.Fr { n: 1.0 }
+                ui.GridTrack.Fr { n: 1.0 }
+                ui.GridTrack.Fr { n: 1.0 }
+            ]
+            v.grid("legend", ui.Box { w: ui.Sizing.fixed(safe_w), gap: 10.0 }, legend_cols) { mut v =>
+                for si in 0u64..max_series {
+                    render_line_chart_legend_item(mut v, si, series, y_unit, muted_st, mono_st)
                 }
-                v.row_ix(si, ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 6.0, align: .Center }) { mut v =>
-                    v.rect("sw", ui.Box { w: ui.Sizing.fixed(8.0), h: ui.Sizing.fixed(8.0), style: swatch_st })
-                    v.text_box("lbl", series[si].label, ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
-                    v.text_box("val", last_txt, ui.Sizing.hug(), ui.Sizing.hug(), mono_st)
+            }
+        } else {
+            v.row("legend", ui.Box { gap: 14.0, align: .Center }) { mut v =>
+                for si in 0u64..max_series {
+                    render_line_chart_legend_item(mut v, si, series, y_unit, muted_st, mono_st)
                 }
             }
         }

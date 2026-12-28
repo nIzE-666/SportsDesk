@@ -149,12 +149,16 @@ priv fn draw_my_favorites(s: AppState, p: Palette, mut v: ui.View<Msg>) {
     v.col("fav_players_sec", ui.Box { w: ui.Sizing.fill(), gap: 10.0 }) { mut v =>
         v.row("pl_hdr", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
             v.text("lbl", "ИГРОКИ", sec_lbl_st)
-            v.button_box("all_pl", "Все игроки →", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.GoSection(.Football))
+            v.button_box("all_pl", "Все игроки →", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.GoFootballPlayers)
         }
         if !s.settings.favorite_players_full.is_empty() {
             v.grid("fav_pl_full_grid", ui.Box { gap: 12.0 }, [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }]) { mut v =>
                 for i in 0u64..s.settings.favorite_players_full.len() {
-                    let fp_id = s.settings.favorite_players_full[i].id.clone()
+                    let fp_id = if !s.settings.favorite_players_full[i].id.is_empty() {
+                        s.settings.favorite_players_full[i].id.clone()
+                    } else {
+                        s.settings.favorite_players_full[i].name.clone()
+                    }
                     let fp_tm = if !s.settings.favorite_players_full[i].team_name.is_empty() {
                         s.settings.favorite_players_full[i].team_name.clone()
                     } else if !s.settings.favorite_players_full[i].team_id.is_empty() {
@@ -202,7 +206,7 @@ priv fn draw_my_favorites(s: AppState, p: Palette, mut v: ui.View<Msg>) {
     v.col("fav_f1_sec", ui.Box { w: ui.Sizing.fill(), style: card_st, gap: 12.0 }) { mut v =>
         v.row("f1_hdr", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
             v.text("lbl", "ФОРМУЛА 1", sec_lbl_st)
-            v.button_box("go_f1", "Зачёты Ф1 →", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.GoSection(.F1))
+            v.button_box("go_f1", "Зачёты Ф1 →", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.GoF1Standings { constructors: false })
         }
 
         // Favorite F1 Constructors (Teams)
@@ -644,7 +648,7 @@ priv fn draw_my_start_lights(g: sportsdesk.domain.StartLightsGame, p: Palette, m
         _ => p.accent
     }
     let pad_fg = match g.state {
-        .Go => color_hex(0x0a0f0cu32, 1.0)
+        .Go => if p.scheme is .Dark { color_hex(0x0a0f0cu32, 1.0) } else { color_hex(0xffffffu32, 1.0) }
         .Countdown | .Hold | .FalseStart => p.text
         _ => p.on_accent
     }
@@ -749,7 +753,7 @@ priv fn draw_my_start_lights(g: sportsdesk.domain.StartLightsGame, p: Palette, m
         if g.history_ms.is_empty() {
             v.text("empty", "Завершите первый заезд, чтобы записать время реакции.", muted_st)
         } else {
-            v.row("hist_pills", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+            v.grid("hist_pills", ui.Box { w: ui.Sizing.fill(), gap: 6.0 }, [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }]) { mut v =>
                 let lim = if g.history_ms.len() > 10u64 { 10u64 } else { g.history_ms.len() }
                 let start = g.history_ms.len() - lim
                 for i in start..g.history_ms.len() {
@@ -940,28 +944,41 @@ priv fn draw_my_games(s: AppState, p: Palette, mut v: ui.View<Msg>) {
     let pill_idle = st_pill(mut v, p)
     let pill_act = st_pill_active(mut v, p)
 
+    let show_lights = s.modules.games
+    let show_preds = s.modules.predictions
+    if !show_lights && !show_preds {
+        empty_card(mut v, "games_disabled", "Раздел отключён", "Включите «Игры» или «Прогнозы» в Настройках → Модули.", p)
+        return
+    }
+    let show_lights_body = show_lights && ((s.games_tab is .StartLights) || !show_preds)
+
     v.row("games_subtabs", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-        v.button_box(
-            "gt_lights",
-            "Стартовые огни",
-            ui.Sizing.hug(),
-            ui.Sizing.hug(),
-            if s.games_tab is .StartLights { pill_act } else { pill_idle },
-            Msg.SetGamesTab(.StartLights),
-        )
-        v.button_box(
-            "gt_pred",
-            "Прогнозы",
-            ui.Sizing.hug(),
-            ui.Sizing.hug(),
-            if s.games_tab is .Predictions { pill_act } else { pill_idle },
-            Msg.SetGamesTab(.Predictions),
-        )
+        if show_lights {
+            v.button_box(
+                "gt_lights",
+                "Стартовые огни",
+                ui.Sizing.hug(),
+                ui.Sizing.hug(),
+                if show_lights_body { pill_act } else { pill_idle },
+                Msg.SetGamesTab(.StartLights),
+            )
+        }
+        if show_preds {
+            v.button_box(
+                "gt_pred",
+                "Прогнозы",
+                ui.Sizing.hug(),
+                ui.Sizing.hug(),
+                if !show_lights_body { pill_act } else { pill_idle },
+                Msg.SetGamesTab(.Predictions),
+            )
+        }
     }
 
-    match s.games_tab {
-        .StartLights => draw_my_start_lights(s.start_lights, p, mut v)
-        .Predictions => draw_my_predictions(s, p, mut v)
+    if show_lights_body {
+        draw_my_start_lights(s.start_lights, p, mut v)
+    } else {
+        draw_my_predictions(s, p, mut v)
     }
 }
 
@@ -1005,19 +1022,23 @@ priv fn draw_my_schemes(s: AppState, p: Palette, mut v: ui.View<Msg>) {
 
     // 1. Scheme Selector, Rename, Duplicate, Delete & Mode Toolbar
     v.col("schemes_bar", ui.Box { style: card_st, gap: 10.0 }) { mut v =>
-        v.row("top", ui.Box { justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
-            v.row("sel_pills", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 6.0, align: .Center }) { mut v =>
-                for i in 0u64..s.tactics.schemes.len() {
-                    let sid = s.tactics.schemes[i].id.clone()
-                    let is_sel = sid == s.selected_scheme_id || (s.selected_scheme_id.is_empty() && i == 0u64)
-                    v.button_box("sc_$i", s.tactics.schemes[i].title, ui.Sizing.hug(), ui.Sizing.hug(), if is_sel { pill_act } else { pill_idle }, Msg.SelectTacticScheme(sid))
-                }
-            }
+        v.row("top", ui.Box { w: ui.Sizing.fill(), justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
+            v.text_box("sc_lbl", "Схемы (${s.tactics.schemes.len()})", ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
             v.row("sc_crud", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 6.0, align: .Center }) { mut v =>
                 v.button_box("new_scheme", "+ Новая схема", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.CreateSchemeFromCurrentMatch)
                 if !s.tactics.schemes.is_empty() {
                     v.button_box("dup_scheme", "Дублировать", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.TacticDuplicateScheme)
                     v.button_box("del_scheme", "Удалить", ui.Sizing.hug(), ui.Sizing.hug(), danger_st, Msg.TacticDeleteScheme(active_sid))
+                }
+            }
+        }
+
+        if !s.tactics.schemes.is_empty() {
+            v.grid("sel_pills", ui.Box { w: ui.Sizing.fill(), gap: 6.0 }, [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }]) { mut v =>
+                for i in 0u64..s.tactics.schemes.len() {
+                    let sid = s.tactics.schemes[i].id.clone()
+                    let is_sel = sid == s.selected_scheme_id || (s.selected_scheme_id.is_empty() && i == 0u64)
+                    v.button_box("sc_$i", s.tactics.schemes[i].title, ui.Sizing.fill(), ui.Sizing.hug(), if is_sel { pill_act } else { pill_idle }, Msg.SelectTacticScheme(sid))
                 }
             }
         }
@@ -1261,19 +1282,36 @@ pub fn draw_my_view(s: AppState, p: Palette, mut v: ui.View<Msg>) {
     let div_st = st_divider(mut v, p)
     let gap = density_gap(s)
 
+    let show_diary = s.modules.diary
+    let show_games = s.modules.games || s.modules.predictions
+    let show_schemes = s.modules.tactics
+
+    let active_tab = match s.my_tab {
+        .Favorites => MyTab.Favorites
+        .Diary => if show_diary { MyTab.Diary } else { MyTab.Favorites }
+        .Games => if show_games { MyTab.Games } else { MyTab.Favorites }
+        .Schemes => if show_schemes { MyTab.Schemes } else { MyTab.Favorites }
+    }
+
     v.col("my_view", ui.Box { gap }) { mut v =>
         // Clean underline sub-tabs matching my-dark.png
         v.col("my_subtabs_wrap", ui.Box { w: ui.Sizing.fill(), gap: 0.0 }) { mut v =>
             v.row("my_subtabs", ui.Box { gap: 20.0, align: .Center }) { mut v =>
-                draw_underline_tab(mut v, "mt_fav", "Избранное", s.my_tab is .Favorites, p, Msg.SetMyTab(.Favorites))
-                draw_underline_tab(mut v, "mt_diary", "Дневник", s.my_tab is .Diary, p, Msg.SetMyTab(.Diary))
-                draw_underline_tab(mut v, "mt_games", "Игры и прогнозы", s.my_tab is .Games, p, Msg.SetMyTab(.Games))
-                draw_underline_tab(mut v, "mt_schemes", "Схемы", s.my_tab is .Schemes, p, Msg.SetMyTab(.Schemes))
+                draw_underline_tab(mut v, "mt_fav", "Избранное", active_tab is .Favorites, p, Msg.SetMyTab(.Favorites))
+                if show_diary {
+                    draw_underline_tab(mut v, "mt_diary", "Дневник", active_tab is .Diary, p, Msg.SetMyTab(.Diary))
+                }
+                if show_games {
+                    draw_underline_tab(mut v, "mt_games", "Игры и прогнозы", active_tab is .Games, p, Msg.SetMyTab(.Games))
+                }
+                if show_schemes {
+                    draw_underline_tab(mut v, "mt_schemes", "Схемы", active_tab is .Schemes, p, Msg.SetMyTab(.Schemes))
+                }
             }
             v.rect("my_tab_div", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.fixed(1.0), style: div_st })
         }
 
-        match s.my_tab {
+        match active_tab {
             .Favorites => draw_my_favorites(s, p, mut v)
             .Diary => draw_my_diary(s, p, mut v)
             .Games => draw_my_games(s, p, mut v)

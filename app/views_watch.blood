@@ -459,7 +459,7 @@ priv fn draw_video_player_card(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                 } else {
                     v.col("broadcast_standby", ui.Box { w: ui.Sizing.fixed(video_w), h: ui.Sizing.fixed(video_h), gap: 10.0, align: .Center, justify: .Center }) { mut v =>
                         if ch_opt.is_some() {
-                            channel_logo_badge(mut v, "standby_logo", ch_title, s.image_for_url(active_logo_url), 48.0, p)
+                            channel_logo_badge(mut v, "standby_logo", ch_title, s.image_for_url(active_logo_url), 48.0, palette(.Dark, s.current_accent()))
                         }
                         pill_badge(mut v, "st_badge", state_lbl, p, state_tone)
                         v.text("standby_title", ch_title, placeholder_title_st)
@@ -683,23 +683,27 @@ pub fn draw_watch_view(s: AppState, p: Palette, mut v: ui.View<Msg>) {
 
         // Channel Browser (compacted in Theater Mode)
         if s.video_theater {
-            v.row("theater_strip", ui.Box { style: card_st, justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
-                v.row("th_chs", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 6.0, align: .Center }) { mut v =>
+            v.col("theater_strip", ui.Box { w: ui.Sizing.fill(), style: card_st, gap: 10.0 }) { mut v =>
+                v.row("th_hdr", ui.Box { w: ui.Sizing.fill(), justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
                     v.text_box("lbl", "Быстрое переключение:", ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
-                    let lim = if s.kino_channels.len() > 5u64 { 5u64 } else { s.kino_channels.len() }
-                    for i in 0u64..lim {
-                        let is_act = if s.active_channel_id is .Some(aid) { aid == s.kino_channels[i].id } else { false }
-                        v.button_box(
-                            "thc$i",
-                            s.kino_channels[i].title,
-                            ui.Sizing.hug(),
-                            ui.Sizing.hug(),
-                            if is_act { pill_act } else { pill_idle },
-                            Msg.SelectChannel(s.kino_channels[i].id),
-                        )
+                    v.button_box("exit_th", "Выйти из театра (T)", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.VideoToggleTheater)
+                }
+                if !s.kino_channels.is_empty() {
+                    let lim = if s.kino_channels.len() > 8u64 { 8u64 } else { s.kino_channels.len() }
+                    v.grid("th_chs", ui.Box { w: ui.Sizing.fill(), gap: 8.0 }, [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }]) { mut v =>
+                        for i in 0u64..lim {
+                            let is_act = if s.active_channel_id is .Some(aid) { aid == s.kino_channels[i].id } else { false }
+                            v.button_box(
+                                "thc$i",
+                                s.kino_channels[i].title,
+                                ui.Sizing.fill(),
+                                ui.Sizing.hug(),
+                                if is_act { pill_act } else { pill_idle },
+                                Msg.SelectChannel(s.kino_channels[i].id),
+                            )
+                        }
                     }
                 }
-                v.button_box("exit_th", "Выйти из театра (T)", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.VideoToggleTheater)
             }
         } else if s.kino_channels.is_empty() {
             let empty_title = if s.secret_kino {

@@ -68,6 +68,7 @@ priv fn f1_resolve_driver_number(
     driver_id: str,
     code: str,
     full_name: str,
+    season: str,
     openf1: [sportsdesk.domain.F1OpenF1Driver],
 ) -> u64 {
     let want_code = sportsdesk.domain.ascii_lower(code.trim())
@@ -87,7 +88,7 @@ priv fn f1_resolve_driver_number(
             }
         }
     }
-    f1_fallback_driver_number_for_id(driver_id)
+    f1_fallback_driver_number_for_season(driver_id, season)
 }
 
 priv fn f1_fallback_driver_number_for_season(driver_id: str, season: str) -> u64 {
@@ -275,7 +276,7 @@ priv fn f1_unique_stint_drivers(stints: [sportsdesk.domain.F1Stint]) -> Vec<u64>
 
 priv fn f1_content_width(v: ui.View<Msg>) -> f32 {
     let vp_w = v.vp().w
-    std.f32.clamp(vp_w - 300.0, 560.0, 960.0)
+    std.f32.clamp(vp_w - 160.0, 520.0, 1260.0)
 }
 
 priv fn f1_headshot_for_driver_number(s: AppState, num: u64) -> (str, str) {
@@ -318,6 +319,29 @@ priv fn f1_headshot_for_driver_number(s: AppState, num: u64) -> (str, str) {
 priv fn f1_is_finished_status(status: str) -> bool {
     let k = sportsdesk.domain.ascii_lower(status.trim())
     k == "finished" || k.starts_with("+") || k.contains("lap")
+}
+
+priv fn f1_first_hidden_round_in_season(s: AppState, season: str) -> u64 {
+    if s.selected_f1_round > 0u64
+        && s.spoilers.is_hidden(sportsdesk.domain.f1_spoiler_key(season, s.selected_f1_round), s.now_ms) {
+        return s.selected_f1_round
+    }
+    if s.f1_latest_round > 0u64
+        && s.spoilers.is_hidden(sportsdesk.domain.f1_spoiler_key(season, s.f1_latest_round), s.now_ms) {
+        return s.f1_latest_round
+    }
+    for i in 0u64..s.f1_calendar.len() {
+        let r = s.f1_calendar[i].round
+        if r > 0u64 && s.spoilers.is_hidden(sportsdesk.domain.f1_spoiler_key(season, r), s.now_ms) {
+            return r
+        }
+    }
+    for r in 1u64..31u64 {
+        if s.spoilers.is_hidden(sportsdesk.domain.f1_spoiler_key(season, r), s.now_ms) {
+            return r
+        }
+    }
+    if s.selected_f1_round > 0u64 { s.selected_f1_round } else { 1u64 }
 }
 
 // ---------------------------------------------------------------------------
@@ -583,13 +607,20 @@ priv fn draw_f1_overview(s: AppState, fp: Palette, mut v: ui.View<Msg>) {
     }
 
     // 3. Compact Championship Snapshot (Drivers & Constructors Top-3)
+    let season_hidden = s.f1_any_round_hidden_in_season(s.selected_f1_season)
     v.grid("f1_top3_grid", ui.Box { gap: 14.0 }, [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }]) { mut v =>
         v.col("top3_drv", ui.Box { style: card_st, gap: 10.0 }) { mut v =>
             v.row("hdr", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
                 v.text_box("t", "Личный зачёт · Топ-3", ui.Sizing.hug(), ui.Sizing.hug(), head_st)
                 v.button_box("all_d", "Все зачёты →", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.SetF1Tab(.Standings))
             }
-            if s.f1_drivers.is_empty() {
+            if season_hidden {
+                v.col("top3_drv_mask", ui.Box { style: mask_box_st, gap: 6.0, align: .Center }) { mut v =>
+                    pill_badge(mut v, "sp_d", "Без спойлеров", fp, .Warn)
+                    v.text("m1", "Позиции, победы и очки пилотов скрыты", sub_st)
+                    v.text("m2", "Снимите защиту от спойлеров со скрытого этапа, чтобы увидеть топ-3 личного зачёта.", muted_st)
+                }
+            } else if s.f1_drivers.is_empty() {
                 v.text("empty", "Нет данных о зачёте пилотов", muted_st)
             } else {
                 let lim = if s.f1_drivers.len() > 3u64 { 3u64 } else { s.f1_drivers.len() }
@@ -621,9 +652,15 @@ priv fn draw_f1_overview(s: AppState, fp: Palette, mut v: ui.View<Msg>) {
         v.col("top3_con", ui.Box { style: card_st, gap: 10.0 }) { mut v =>
             v.row("hdr", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
                 v.text_box("t", "Кубок конструкторов · Топ-3", ui.Sizing.hug(), ui.Sizing.hug(), head_st)
-                v.button_box("all_c", "Команды →", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.SetF1Tab(.Standings))
+                v.button_box("all_c", "Команды →", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.GoF1Standings { constructors: true })
             }
-            if s.f1_constructors.is_empty() {
+            if season_hidden {
+                v.col("top3_con_mask", ui.Box { style: mask_box_st, gap: 6.0, align: .Center }) { mut v =>
+                    pill_badge(mut v, "sp_c", "Без спойлеров", fp, .Warn)
+                    v.text("m1", "Позиции, победы и очки команд скрыты", sub_st)
+                    v.text("m2", "Снимите защиту от спойлеров со скрытого этапа, чтобы увидеть Кубок конструкторов.", muted_st)
+                }
+            } else if s.f1_constructors.is_empty() {
                 v.text("empty", "Нет данных о зачёте команд", muted_st)
             } else {
                 let lim = if s.f1_constructors.len() > 3u64 { 3u64 } else { s.f1_constructors.len() }
@@ -680,8 +717,13 @@ priv fn draw_f1_race_result_table(
         corners: ui.CornerShape.Capsule
         pad: ui.Insets.xy(6.0, 2.0)
     })
+    let fl_txt_col = if fp.scheme is .Dark {
+        color_hex(0xd4b2ffu32, 1.0)
+    } else {
+        color_hex(0x6b21a8u32, 1.0)
+    }
     let fl_txt_st = v.style(ui.Style {
-        color: .Some(color_hex(0xd4b2ffu32, 1.0))
+        color: .Some(fl_txt_col)
         font: ui.Font.sized(10.5, ui.FACE_BOLD)
     })
 
@@ -724,7 +766,7 @@ priv fn draw_f1_race_result_table(
             } else {
                 rows[ri].status.clone()
             }
-            let drv_num = f1_resolve_driver_number(rows[ri].driver_id, "", rows[ri].driver_name, openf1_drivers)
+            let drv_num = f1_resolve_driver_number(rows[ri].driver_id, "", rows[ri].driver_name, s.selected_f1_season, openf1_drivers)
             let is_fl = if fl_drv_num is .Some(fnm) && drv_num > 0u64 {
                 fnm == drv_num
             } else {
@@ -895,7 +937,9 @@ priv fn draw_f1_calendar(s: AppState, fp: Palette, mut v: ui.View<Msg>) {
                 if s.f1_loading_round {
                     pill_badge(mut v, "wk_load", "Загрузка...", fp, .Warn)
                 }
-                v.button_box("log_diary", "+ В дневник", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.OpenDiaryForF1 { round: w_round, title: w_title.clone(), season: w_season.clone() })
+                if s.modules.diary {
+                    v.button_box("log_diary", "+ В дневник", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.OpenDiaryForF1 { round: w_round, title: w_title.clone(), season: w_season.clone() })
+                }
                 v.button_box(
                     "wk_spoiler",
                     if w_hidden { "Показать итоги" } else { "Без спойлеров" },
@@ -1005,8 +1049,16 @@ priv fn draw_f1_standings(s: AppState, fp: Palette, mut v: ui.View<Msg>) {
     })
     let star_off_st = st_btn_ghost(mut v, fp)
 
-    let sp_round = if s.selected_f1_round > 0u64 { s.selected_f1_round } else { 1u64 }
-    let sp_hidden = s.spoilers.is_hidden(sportsdesk.domain.f1_spoiler_key(s.selected_f1_season, sp_round), s.now_ms)
+    let sp_hidden = s.f1_any_round_hidden_in_season(s.selected_f1_season)
+    let sp_round = if sp_hidden {
+        f1_first_hidden_round_in_season(s, s.selected_f1_season)
+    } else if s.selected_f1_round > 0u64 {
+        s.selected_f1_round
+    } else if s.f1_latest_round > 0u64 {
+        s.f1_latest_round
+    } else {
+        1u64
+    }
 
     // Mode toggle bar + SpoilerGate control
     v.row("st_toggle_bar", ui.Box { justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
@@ -1135,7 +1187,7 @@ priv fn draw_f1_standings(s: AppState, fp: Palette, mut v: ui.View<Msg>) {
                                 v.button_box(
                                     "fav_t",
                                     if is_fav_team { "★" } else { "☆" },
-                                    ui.Sizing.fixed(30.0),
+                                    ui.Sizing.fixed(36.0),
                                     ui.Sizing.hug(),
                                     if is_fav_team { star_on_st } else { star_off_st },
                                     Msg.ToggleFavoriteF1Team(cid),
@@ -1231,28 +1283,41 @@ priv fn draw_f1_driver_chips(s: AppState, fp: Palette, mut v: ui.View<Msg>, key:
         font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD)
     })
 
+    let five_cols: [ui.GridTrack; 5] = [
+        ui.GridTrack.Fr { n: 1.0 }
+        ui.GridTrack.Fr { n: 1.0 }
+        ui.GridTrack.Fr { n: 1.0 }
+        ui.GridTrack.Fr { n: 1.0 }
+        ui.GridTrack.Fr { n: 1.0 }
+    ]
+
     v.col(key, ui.Box { gap: 6.0 }) { mut v =>
         v.text("hint", "Выберите до 4 пилотов для сравнения:", muted_st)
-        v.row("chips", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+        v.grid("chips", ui.Box { w: ui.Sizing.fill(), gap: 6.0 }, five_cols) { mut v =>
             let lim = if s.f1_drivers.len() > 8u64 { 8u64 } else { s.f1_drivers.len() }
             for i in 0u64..lim {
                 let dnum = f1_resolve_driver_number(
                     s.f1_drivers[i].driver_id,
                     s.f1_drivers[i].code,
                     s.f1_drivers[i].full_name,
+                    s.selected_f1_season,
                     s.f1_openf1_drivers.view_of(),
                 )
-                let eff_num = if dnum > 0u64 { dnum } else { i + 1u64 }
+                let eff_num = if dnum > 0u64 { dnum } else { 100u64 + i }
                 let active = s.selected_f1_drivers.contains(eff_num)
                 let lbl = if !s.f1_drivers[i].code.is_empty() {
-                    "${s.f1_drivers[i].code} #$eff_num"
+                    if dnum > 0u64 {
+                        "${s.f1_drivers[i].code} #$dnum"
+                    } else {
+                        "${s.f1_drivers[i].code}"
+                    }
                 } else {
                     "${s.f1_drivers[i].full_name}"
                 }
                 let tcol = f1_team_accent(s.f1_drivers[i].constructor_id, fp, i)
                 let hurl = s.f1_driver_headshot_url(s.f1_drivers[i].driver_id, s.f1_drivers[i].code, s.f1_drivers[i].full_name)
                 v.row("dc$i", ui.Box {
-                    w: ui.Sizing.hug()
+                    w: ui.Sizing.fill()
                     h: ui.Sizing.hug()
                     align: .Center
                     gap: 6.0
@@ -1287,9 +1352,10 @@ priv fn draw_f1_analysis_compare(s: AppState, fp: Palette, mut v: ui.View<Msg>) 
                 s.f1_drivers[i].driver_id,
                 s.f1_drivers[i].code,
                 s.f1_drivers[i].full_name,
+                s.selected_f1_season,
                 s.f1_openf1_drivers.view_of(),
             )
-            let eff_num = if dnum > 0u64 { dnum } else { i + 1u64 }
+            let eff_num = if dnum > 0u64 { dnum } else { 100u64 + i }
             if s.selected_f1_drivers.contains(eff_num) {
                 selected_ids.push(s.f1_drivers[i].driver_id.clone())
                 let lbl = if !s.f1_drivers[i].code.is_empty() {
@@ -1407,23 +1473,32 @@ priv fn draw_f1_analysis_pace(s: AppState, fp: Palette, mut v: ui.View<Msg>) {
             color: .Some(fp.on_accent)
             font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD)
         })
-        v.row("pace_drvs", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-            v.text_box("l", "Пилоты:", ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
-            for i in 0u64..avail_drivers.len() {
-                let dnum = avail_drivers[i]
-                let (lbl, dcol) = f1_driver_meta_by_number(dnum, s.f1_openf1_drivers.view_of(), s.f1_drivers.view_of(), s.selected_f1_season, fp, i)
-                let (dname, hurl) = f1_headshot_for_driver_number(s, dnum)
-                let is_on = s.selected_f1_drivers.contains(dnum)
-                v.row("pd$i", ui.Box {
-                    w: ui.Sizing.hug()
-                    h: ui.Sizing.hug()
-                    align: .Center
-                    gap: 6.0
-                    style: if is_on { pchip_act } else { pchip_idle }
-                }) { mut v =>
-                    v.on_click(Msg.ToggleF1DriverCompare(dnum))
-                    player_photo_avatar(mut v, "pav", dname, s.image_for_url(hurl), 22.0, dcol, fp)
-                    v.text_box("lbl", lbl, ui.Sizing.hug(), ui.Sizing.hug(), if is_on { ptxt_act } else { ptxt_idle })
+        let five_cols: [ui.GridTrack; 5] = [
+            ui.GridTrack.Fr { n: 1.0 }
+            ui.GridTrack.Fr { n: 1.0 }
+            ui.GridTrack.Fr { n: 1.0 }
+            ui.GridTrack.Fr { n: 1.0 }
+            ui.GridTrack.Fr { n: 1.0 }
+        ]
+        v.col("pace_drvs_wrap", ui.Box { w: ui.Sizing.fill(), gap: 6.0 }) { mut v =>
+            v.text("l", "Пилоты:", muted_st)
+            v.grid("pace_drvs", ui.Box { w: ui.Sizing.fill(), gap: 6.0 }, five_cols) { mut v =>
+                for i in 0u64..avail_drivers.len() {
+                    let dnum = avail_drivers[i]
+                    let (lbl, dcol) = f1_driver_meta_by_number(dnum, s.f1_openf1_drivers.view_of(), s.f1_drivers.view_of(), s.selected_f1_season, fp, i)
+                    let (dname, hurl) = f1_headshot_for_driver_number(s, dnum)
+                    let is_on = s.selected_f1_drivers.contains(dnum)
+                    v.row("pd$i", ui.Box {
+                        w: ui.Sizing.fill()
+                        h: ui.Sizing.hug()
+                        align: .Center
+                        gap: 6.0
+                        style: if is_on { pchip_act } else { pchip_idle }
+                    }) { mut v =>
+                        v.on_click(Msg.ToggleF1DriverCompare(dnum))
+                        player_photo_avatar(mut v, "pav", dname, s.image_for_url(hurl), 22.0, dcol, fp)
+                        v.text_box("lbl", lbl, ui.Sizing.hug(), ui.Sizing.hug(), if is_on { ptxt_act } else { ptxt_idle })
+                    }
                 }
             }
         }
@@ -1465,6 +1540,7 @@ priv fn draw_f1_analysis_pace(s: AppState, fp: Palette, mut v: ui.View<Msg>) {
             if plot_nums.is_empty() {
                 for dnum in avail_drivers {
                     plot_nums.push(dnum)
+                    if plot_nums.len() >= 4u64 { break }
                 }
             }
 
@@ -1598,6 +1674,10 @@ priv fn draw_f1_analysis_session(s: AppState, fp: Palette, mut v: ui.View<Msg>) 
 
 priv fn draw_f1_analysis(s: AppState, fp: Palette, mut v: ui.View<Msg>) {
     let div_st = st_divider(mut v, fp)
+    let card_st = st_card(mut v, fp)
+    let head_st = st_heading(mut v, fp)
+    let muted_st = st_muted(mut v, fp)
+    let prim_st = st_btn_primary(mut v, fp)
 
     v.col("f1_an_tabs_wrap", ui.Box { w: ui.Sizing.fill(), gap: 0.0 }) { mut v =>
         v.row("f1_an_tabs", ui.Box { gap: 18.0, align: .Center }) { mut v =>
@@ -1609,9 +1689,64 @@ priv fn draw_f1_analysis(s: AppState, fp: Palette, mut v: ui.View<Msg>) {
     }
 
     match s.f1_analysis_tab {
-        .Compare => draw_f1_analysis_compare(s, fp, mut v)
-        .Pace => draw_f1_analysis_pace(s, fp, mut v)
-        .Session => draw_f1_analysis_session(s, fp, mut v)
+        .Compare => {
+            if s.f1_any_round_hidden_in_season(s.selected_f1_season) {
+                let sp_round = f1_first_hidden_round_in_season(s, s.selected_f1_season)
+                v.col("an_cmp_masked", ui.Box { style: card_st, gap: 10.0, align: .Center }) { mut v =>
+                    pill_badge(mut v, "sp_b", "Без спойлеров", fp, .Warn)
+                    v.text("h", "Сравнение очков скрыто защитой от спойлеров", head_st)
+                    v.text("d", "График динамики чемпионата и таблица пилотов раскрывают итоги скрытого этапа $sp_round.", muted_st)
+                    v.button_box(
+                        "unmask_cmp",
+                        "Открыть этап $sp_round",
+                        ui.Sizing.hug(),
+                        ui.Sizing.hug(),
+                        prim_st,
+                        Msg.ToggleF1Spoiler { season: s.selected_f1_season.clone(), round: sp_round },
+                    )
+                }
+            } else {
+                draw_f1_analysis_compare(s, fp, mut v)
+            }
+        }
+        .Pace => {
+            if s.spoilers.is_hidden(sportsdesk.domain.f1_spoiler_key(s.selected_f1_season, s.selected_f1_round), s.now_ms) {
+                v.col("an_pace_masked", ui.Box { style: card_st, gap: 10.0, align: .Center }) { mut v =>
+                    pill_badge(mut v, "sp_b", "Без спойлеров", fp, .Warn)
+                    v.text("h", "Гоночный темп скрыт защитой от спойлеров", head_st)
+                    v.text("d", "График кругов и пит-стопов этапа ${s.selected_f1_round} скрыт до просмотра гонки.", muted_st)
+                    v.button_box(
+                        "unmask_pace",
+                        "Показать телеметрию этапа ${s.selected_f1_round}",
+                        ui.Sizing.hug(),
+                        ui.Sizing.hug(),
+                        prim_st,
+                        Msg.ToggleF1Spoiler { season: s.selected_f1_season.clone(), round: s.selected_f1_round },
+                    )
+                }
+            } else {
+                draw_f1_analysis_pace(s, fp, mut v)
+            }
+        }
+        .Session => {
+            if s.spoilers.is_hidden(sportsdesk.domain.f1_spoiler_key(s.selected_f1_season, s.selected_f1_round), s.now_ms) {
+                v.col("an_sess_masked", ui.Box { style: card_st, gap: 10.0, align: .Center }) { mut v =>
+                    pill_badge(mut v, "sp_b", "Без спойлеров", fp, .Warn)
+                    v.text("h", "Данные сессии скрыты защитой от спойлеров", head_st)
+                    v.text("d", "Стратегия шин и протокол пит-стопов этапа ${s.selected_f1_round} скрыты до просмотра гонки.", muted_st)
+                    v.button_box(
+                        "unmask_sess",
+                        "Показать сессию этапа ${s.selected_f1_round}",
+                        ui.Sizing.hug(),
+                        ui.Sizing.hug(),
+                        prim_st,
+                        Msg.ToggleF1Spoiler { season: s.selected_f1_season.clone(), round: s.selected_f1_round },
+                    )
+                }
+            } else {
+                draw_f1_analysis_session(s, fp, mut v)
+            }
+        }
     }
 }
 

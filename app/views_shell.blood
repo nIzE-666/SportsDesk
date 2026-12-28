@@ -377,7 +377,7 @@ priv fn draw_page_header(s: AppState, p: Palette, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn draw_catchup_banner(summary: sportsdesk.domain.CatchUpSummary, p: Palette, mut v: ui.View<Msg>) {
+priv fn draw_catchup_banner(s: AppState, summary: sportsdesk.domain.CatchUpSummary, p: Palette, mut v: ui.View<Msg>) {
     let wrap_st = v.style(ui.Style {
         pad: ui.Insets { left: 22.0, right: 22.0, top: 10.0, bottom: 0.0, specified: true }
     })
@@ -411,9 +411,20 @@ priv fn draw_catchup_banner(summary: sportsdesk.domain.CatchUpSummary, p: Palett
                     pill_badge(mut v, "cu_badge", "Пока вас не было", p, .Accent)
                     v.text_box("cu_counts", "$total_lbl · $goals_lbl · $res_lbl · Ф1: ${summary.f1_results}", ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
                 }
-                let max_h = if summary.headlines.len() > 2u64 { 2u64 } else { summary.headlines.len() }
-                for i in 0u64..max_h {
-                    v.text("hl_$i", "• ${summary.headlines[i]}", muted_st)
+                let has_active_spoilers = for i in 0u64..s.spoilers.entries.len() {
+                    if s.spoilers.is_hidden(s.spoilers.entries[i].key, s.now_ms) {
+                        break true
+                    }
+                } else {
+                    false
+                }
+                if has_active_spoilers {
+                    v.text("hl_masked", "Заголовки скрыты — активна защита от спойлеров", muted_st)
+                } else {
+                    let max_h = if summary.headlines.len() > 2u64 { 2u64 } else { summary.headlines.len() }
+                    for i in 0u64..max_h {
+                        v.text("hl_$i", "• ${summary.headlines[i]}", muted_st)
+                    }
                 }
             }
             v.button_box("cu_dismiss", "Скрыть", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.DismissCatchUp)
@@ -460,6 +471,30 @@ priv fn draw_shell_footer(s: AppState, p: Palette, mut v: ui.View<Msg>) {
     }
 }
 
+priv fn shell_is_event_masked(s: AppState, sport: str, kind: str, ev_id: str, match_id: str) -> bool {
+    if !match_id.is_empty()
+        && s.spoilers.is_hidden(
+            sportsdesk.domain.football_spoiler_key(match_id),
+            s.now_ms,
+        ) {
+        return true
+    }
+    if sport == "f1" && kind != "reminder" {
+        let parts = ev_id.split("|")
+        if parts.len() >= 4u64 && parts[0u64] == "f1" {
+            let parsed_round = std.num.parse_u64(parts[3u64].trim()) ?? 0u64
+            if !parts[2u64].is_empty() && parsed_round > 0u64 {
+                return s.spoilers.is_hidden(
+                    sportsdesk.domain.f1_spoiler_key(parts[2u64], parsed_round),
+                    s.now_ms,
+                )
+            }
+        }
+        return s.f1_any_round_hidden_in_season(s.selected_f1_season)
+    }
+    false
+}
+
 priv fn shell_draw_event_center_drawer(s: AppState, p: Palette, mut v: ui.View<Msg>) {
     let scrim_st = v.style(ui.Style {
         bg: .Some(p.scrim)
@@ -471,7 +506,7 @@ priv fn shell_draw_event_center_drawer(s: AppState, p: Palette, mut v: ui.View<M
         blocks_input: false
     })
     let drawer_st = v.style(ui.Style {
-        bg: .Some(p.glass_surface)
+        bg: .Some(p.surface1)
         border: .Some(p.border_strong)
         border_w: 1.0
         pad: ui.Insets.all(18.0)
@@ -541,11 +576,13 @@ priv fn shell_draw_event_center_drawer(s: AppState, p: Palette, mut v: ui.View<M
                         empty_card(mut v, "ev_empty", "Событий пока нет", "Здесь появятся голы, финальные результаты, итоги Ф1 и напоминания.", p)
                     } else {
                         for i in 0u64..s.events.len() {
-                            let is_masked = !s.events[i].match_id.is_empty()
-                                && s.spoilers.is_hidden(
-                                    sportsdesk.domain.football_spoiler_key(s.events[i].match_id),
-                                    s.now_ms,
-                                )
+                            let is_masked = shell_is_event_masked(
+                                s,
+                                s.events[i].sport,
+                                s.events[i].kind,
+                                s.events[i].id,
+                                s.events[i].match_id,
+                            )
                             let sport_lbl = if s.events[i].sport == "f1" {
                                 "Формула 1"
                             } else if s.events[i].sport == "football" {
@@ -590,8 +627,13 @@ priv fn shell_draw_event_center_drawer(s: AppState, p: Palette, mut v: ui.View<M
                                     v.text_box("tm", ts_txt, ui.Sizing.hug(), ui.Sizing.hug(), mono_st)
                                 }
                                 if is_masked {
-                                    v.text("title", "Событие матча скрыто (без спойлеров)", sub_st)
-                                    v.text("body", "Счёт и подробности скрыты. Нажмите, чтобы открыть карточку матча.", muted_st)
+                                    if s.events[i].sport == "f1" {
+                                        v.text("title", "Событие Формулы 1 скрыто (без спойлеров)", sub_st)
+                                        v.text("body", "Итоги и подробности скрыты. Нажмите, чтобы открыть раздел Формулы 1.", muted_st)
+                                    } else {
+                                        v.text("title", "Событие матча скрыто (без спойлеров)", sub_st)
+                                        v.text("body", "Счёт и подробности скрыты. Нажмите, чтобы открыть карточку матча.", muted_st)
+                                    }
                                 } else {
                                     v.text("title", s.events[i].title, sub_st)
                                     if !s.events[i].body.is_empty() {
@@ -733,12 +775,17 @@ pub fn draw_main_window(s: AppState, mut v: ui.View<Msg>) {
     let pad_v = density_pad(s)
 
     v.stack("window_root", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.fill(), style: bg_style }) { mut v =>
-        // Global Windows Shortcuts (Ctrl maps to ui.Mods { cmd: true } on Windows pkg/ui)
+        // Global Windows Shortcuts (Ctrl maps to ui.Mods { cmd: true } on Windows pkg/ui;
+        // Mini-window global hotkey is dispatched via OS EV_HOTKEY so custom hotkeys work.)
         v.key(ui.KeyIn.Char { ch: 107u32 }, ui.Mods { cmd: true }, Msg.ToggleSearch)
-        v.key(ui.KeyIn.Char { ch: 108u32 }, ui.Mods { cmd: true, shift: true }, Msg.ToggleMiniWindow)
         v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.EscapePressed)
         if s.section is .Watch && !s.search_open && !s.events_open && !s.wizard_open {
             v.key(ui.KeyIn.Char { ch: 116u32 }, ui.Mods {}, Msg.VideoToggleTheater)
+            v.key(ui.KeyIn.Char { ch: 84u32 }, ui.Mods {}, Msg.VideoToggleTheater)
+            v.key(ui.KeyIn.Char { ch: 84u32 }, ui.Mods { shift: true }, Msg.VideoToggleTheater)
+            v.key(ui.KeyIn.Char { ch: 1077u32 }, ui.Mods {}, Msg.VideoToggleTheater)
+            v.key(ui.KeyIn.Char { ch: 1045u32 }, ui.Mods {}, Msg.VideoToggleTheater)
+            v.key(ui.KeyIn.Char { ch: 1045u32 }, ui.Mods { shift: true }, Msg.VideoToggleTheater)
         }
 
         // Main Shell Row: Slim 78pt NavRail + Hairline Divider + Right Content Column
@@ -751,7 +798,7 @@ pub fn draw_main_window(s: AppState, mut v: ui.View<Msg>) {
                 v.rect("hdr_divider", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.fixed(1.0), style: div_st })
 
                 if s.catchup is .Some(summary) && summary.total_events > 0u64 {
-                    draw_catchup_banner(summary, p, mut v)
+                    draw_catchup_banner(s, summary, p, mut v)
                 }
 
                 v.scroll("route_scroll", ui.Box {

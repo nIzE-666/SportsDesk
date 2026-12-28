@@ -241,11 +241,6 @@ pub fn draw_mini_window(s: AppState, mut v: ui.View<Msg>) {
     let muted_st = st_muted(mut v, p)
     let pill_st = st_pill(mut v, p)
     let pill_act_st = st_pill_active(mut v, p)
-    let live_dot_st = v.style(ui.Style {
-        bg: .Some(if s.live_matches.is_empty() { p.accent } else { p.live })
-        radius: 999.0
-        corners: ui.CornerShape.Circle
-    })
     let conn_dot_st = v.style(ui.Style {
         bg: .Some(if s.live_connected && !s.is_stale { p.win } else if s.is_stale { p.warning } else { p.text_tertiary })
         radius: 999.0
@@ -253,45 +248,61 @@ pub fn draw_mini_window(s: AppState, mut v: ui.View<Msg>) {
     })
 
     // Partition matches into Live (from s.live_matches), Upcoming (from s.all_matches fallback s.matches), and Finished
-    let fav_only = s.planner_only_favorites
+    let fav_only = s.mini_only_favorites
     let live_list: Vec<sportsdesk.domain.Match> = []
     let seen_live_ids: Vec<str> = []
     let upcoming_list: Vec<sportsdesk.domain.Match> = []
     let finished_list: Vec<sportsdesk.domain.Match> = []
 
-    for m in s.live_matches {
-        if fav_only && !mini_is_favorite_match(s, m) { continue }
-        if !seen_live_ids.contains(m.id) {
-            seen_live_ids.push(m.id.clone())
-            live_list.push(m.clone())
-        }
-    }
-
-    let pool: [sportsdesk.domain.Match] = if !s.all_matches.is_empty() {
-        s.all_matches.view_of()
-    } else {
-        s.matches.view_of()
-    }
-
-    for m in pool {
-        if fav_only && !mini_is_favorite_match(s, m) { continue }
-        let ph = if m.phase is .Unknown {
-            sportsdesk.domain.classify_status(m.status, m.status_text)
-        } else {
-            m.phase
-        }
-        match ph {
-            .Live => {
-                if !seen_live_ids.contains(m.id) {
-                    seen_live_ids.push(m.id.clone())
-                    live_list.push(m.clone())
-                }
+    if s.modules.football {
+        for m in s.live_matches {
+            if s.settings.disabled_leagues.contains(m.competition_id) { continue }
+            if fav_only && !mini_is_favorite_match(s, m) { continue }
+            if !seen_live_ids.contains(m.id) {
+                seen_live_ids.push(m.id.clone())
+                live_list.push(m.clone())
             }
-            .Scheduled => upcoming_list.push(m.clone())
-            .Finished => finished_list.push(m.clone())
-            _ => ()
+        }
+
+        let pool: [sportsdesk.domain.Match] = if !s.all_matches.is_empty() {
+            s.all_matches.view_of()
+        } else {
+            s.matches.view_of()
+        }
+
+        for m in pool {
+            if s.settings.disabled_leagues.contains(m.competition_id) { continue }
+            if fav_only && !mini_is_favorite_match(s, m) { continue }
+            let ph = if m.phase is .Unknown {
+                sportsdesk.domain.classify_status(m.status, m.status_text)
+            } else {
+                m.phase
+            }
+            match ph {
+                .Live => {
+                    if !seen_live_ids.contains(m.id) {
+                        seen_live_ids.push(m.id.clone())
+                        live_list.push(m.clone())
+                    }
+                }
+                .Scheduled => upcoming_list.push(m.clone())
+                .Finished => finished_list.push(m.clone())
+                _ => ()
+            }
+        }
+
+        upcoming_list.sort_by { a, b =>
+            let ak: i64 = if a.kickoff_ms > 0 { a.kickoff_ms } else { 9_000_000_000_000_000 }
+            let bk: i64 = if b.kickoff_ms > 0 { b.kickoff_ms } else { 9_000_000_000_000_000 }
+            ak.cmp(bk)
         }
     }
+
+    let live_dot_st = v.style(ui.Style {
+        bg: .Some(if live_list.is_empty() { p.accent } else { p.live })
+        radius: 999.0
+        corners: ui.CornerShape.Circle
+    })
 
     let next_f1: Option<MiniNextF1Session> = if s.modules.f1 {
         mini_find_next_f1_session(s.f1_calendar.view_of(), s.now_ms)
@@ -308,9 +319,8 @@ pub fn draw_mini_window(s: AppState, mut v: ui.View<Msg>) {
     }
 
     v.col("mini_root", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.fill(), style: bg_st, gap: 0.0 }) { mut v =>
-        // Close mini-window with Esc or Ctrl+Shift+L (Windows Ctrl = cmd: true)
+        // Close mini-window with Esc (global shortcut is handled via Win32 RegisterHotKey)
         v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.ToggleMiniWindow)
-        v.key(ui.KeyIn.Char { ch: 108u32 }, ui.Mods { cmd: true, shift: true }, Msg.ToggleMiniWindow)
 
         // Compact Top Bar
         v.row("mini_hdr", ui.Box {
@@ -329,7 +339,7 @@ pub fn draw_mini_window(s: AppState, mut v: ui.View<Msg>) {
                 }
             }
             v.row("mh_r", ui.Box { w: ui.Sizing.hug(), align: .Center, gap: 4.0 }) { mut v =>
-                v.button_box("btn_fav", "★", ui.Sizing.hug(), ui.Sizing.hug(), if fav_only { pill_act_st } else { pill_st }, Msg.TogglePlannerFavorites)
+                v.button_box("btn_fav", "★", ui.Sizing.hug(), ui.Sizing.hug(), if fav_only { pill_act_st } else { pill_st }, Msg.ToggleMiniFavorites)
                 v.button_box("btn_ref", "↻", ui.Sizing.hug(), ui.Sizing.hug(), pill_st, Msg.RefreshNow)
                 v.button_box("btn_cls", "×", ui.Sizing.hug(), ui.Sizing.hug(), pill_st, Msg.ToggleMiniWindow)
             }
