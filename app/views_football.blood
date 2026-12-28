@@ -1721,9 +1721,9 @@ priv fn fb_draw_detail_lineups(
         }
     }
 
-    // Native Direct3D 12 Mirrored Lineups Pitch + Starter Rosters
-    v.col("pitch_card", ui.Box { style: card_st, align: .Center }) { mut v =>
-        draw_lineups_pitch(mut v, "match_lineups_pitch", 780.0, 420.0, p, lu)
+    // Native Direct3D 12 Mirrored Lineups Pitch (centered)
+    v.col("pitch_card", ui.Box { w: ui.Sizing.fill(), style: card_st, align: .Center }) { mut v =>
+        draw_lineups_pitch(mut v, "match_lineups_pitch", 900.0, 440.0, p, lu)
     }
 
     // Starting XI with Player Photos + Club Crests
@@ -1943,7 +1943,7 @@ priv fn fb_draw_detail_analysis(
 
     // 1. Native GPU Shot Map
     v.col("shot_card", ui.Box { w: ui.Sizing.fill(), style: card_st, gap: 10.0, align: .Center }) { mut v =>
-        v.row("sh_hdr", ui.Box { w: ui.Sizing.fixed(780.0), justify: .SpaceBetween, align: .Center }) { mut v =>
+        v.row("sh_hdr", ui.Box { w: ui.Sizing.fixed(900.0), justify: .SpaceBetween, align: .Center }) { mut v =>
             v.text_box("t", "Карта ударов и xG", ui.Sizing.hug(), ui.Sizing.hug(), heading_st)
             v.text_box("cnt", sportsdesk.domain.count_ru(bundle.shots.len(), "удар", "удара", "ударов"), ui.Sizing.hug(), ui.Sizing.hug(), mono_st)
         }
@@ -1953,8 +1953,8 @@ priv fn fb_draw_detail_analysis(
             draw_shot_map(
                 mut v,
                 "detail_shot_map",
-                780.0,
-                400.0,
+                900.0,
+                440.0,
                 p,
                 bundle.shots,
                 bundle.fixture.home.id,
@@ -1972,8 +1972,8 @@ priv fn fb_draw_detail_analysis(
             draw_xg_chart(
                 mut v,
                 "detail_xg_chart",
-                780.0,
-                210.0,
+                900.0,
+                220.0,
                 p,
                 bundle.shots,
                 bundle.fixture.home.id,
@@ -1989,7 +1989,7 @@ priv fn fb_draw_detail_analysis(
         let prev_min = if cur_min >= 5u64 { cur_min - 5u64 } else { 0u64 }
         let next_min = if cur_min + 5u64 <= 95u64 { cur_min + 5u64 } else { 95u64 }
 
-        v.row("mom_hdr", ui.Box { w: ui.Sizing.fixed(780.0), justify: .SpaceBetween, align: .Center }) { mut v =>
+        v.row("mom_hdr", ui.Box { w: ui.Sizing.fixed(900.0), justify: .SpaceBetween, align: .Center }) { mut v =>
             v.text_box("t", "Импульс давления по минутам", ui.Sizing.hug(), ui.Sizing.hug(), heading_st)
             v.row("scrub", ui.Box { w: ui.Sizing.hug(), gap: 6.0, align: .Center }) { mut v =>
                 v.button_box("m_prev", "←", ui.Sizing.hug(), ui.Sizing.hug(), btn_gho, Msg.SelectMomentumMinute(prev_min))
@@ -2009,7 +2009,7 @@ priv fn fb_draw_detail_analysis(
         if bundle.momentum.is_empty() {
             v.text("no_mom", "Данные импульса давления по минутам отсутствуют.", muted_st)
         } else {
-            draw_momentum_chart(mut v, "detail_mom_chart", 780.0, 150.0, p, bundle.momentum, cur_min)
+            draw_momentum_chart(mut v, "detail_mom_chart", 900.0, 155.0, p, bundle.momentum, cur_min)
 
             if cur_min > 0u64 {
                 let best_val: f64 = 0.0

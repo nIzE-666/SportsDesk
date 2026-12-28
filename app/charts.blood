@@ -329,7 +329,7 @@ pub fn draw_xg_chart<Msg>(
     let muted_st = st_muted(mut v, p)
     let sub_st = st_subhead(mut v, p)
 
-    v.col(key, ui.Box { gap: 8.0 }) { mut v =>
+    v.col(key, ui.Box { w: ui.Sizing.fixed(safe_w), gap: 8.0 }) { mut v =>
         v.row("xg_hdr", ui.Box { w: ui.Sizing.fixed(safe_w), justify: .SpaceBetween, align: .Center }) { mut v =>
             v.text_box("title", "Накопленный xG по ходу матча", ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
             v.text_box("tot", "${fmt_f64_fixed(home_xg.to_f64(), 2u64)} — ${fmt_f64_fixed(away_xg.to_f64(), 2u64)}", ui.Sizing.hug(), ui.Sizing.hug(), mono_st)
@@ -425,7 +425,7 @@ pub fn draw_momentum_chart<Msg>(
     let muted_st = st_muted(mut v, p)
     let mono_st = st_mono_stat(mut v, p)
 
-    v.col(key, ui.Box { gap: 6.0 }) { mut v =>
+    v.col(key, ui.Box { w: ui.Sizing.fixed(safe_w), gap: 6.0 }) { mut v =>
         v.canvas_static_styled("mom_cv", ui.Size { w: safe_w, h: safe_h }, plot_st) { mut c =>
             let axis_st = ui.canvas.StrokeStyle { width: 1.0, ink: p.border_strong }
             c.line(ui.canvas.Pt.new(pad_l, mid_y), ui.canvas.Pt.new(pad_l + plot_w, mid_y), axis_st)

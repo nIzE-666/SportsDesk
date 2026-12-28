@@ -124,18 +124,68 @@ priv fn fallback_starter_pos(pos_id: u64, idx: u64, is_home: bool) -> (f64, f64)
     if is_home { (base_x, y) } else { (1.0 - base_x, 1.0 - y) }
 }
 
-priv fn starter_coords(pl: sportsdesk.domain.LineupPlayer, idx: u64, is_home: bool) -> (f64, f64) {
+priv fn norm_pitch_coord(v: f64) -> f64 {
+    if !std.f64.is_finite(v) { return 0.0 }
+    let r = if v > 1.0 { v / 100.0 } else { v }
+    std.f64.clamp(r, 0.0, 1.0)
+}
+
+priv fn detect_lineup_coord_mode(lineups: sportsdesk.domain.MatchLineups) -> u8 {
+    // 0 = single-team 0..1 scale (PitchAPI 0..100 normalized: both teams go 0=own goal .. 1=attack)
+    // 1 = already full-pitch (home <= 0.55, away >= 0.45)
+    // 2 = both teams in 0..0.5 half-scale
+    let h_max: f64 = 0.0
+    let h_any = false
+    for i in 0u64..lineups.home_starters.len() {
+        let px = lineups.home_starters[i].pitch_x
+        let py = lineups.home_starters[i].pitch_y
+        if std.f64.is_finite(px) && std.f64.is_finite(py) && (px > 0.0 || py > 0.0) {
+            let nx = norm_pitch_coord(px)
+            if nx > h_max { h_max = nx }
+            h_any = true
+        }
+    }
+    let a_min: f64 = 1.0
+    let a_max: f64 = 0.0
+    let a_any = false
+    for i in 0u64..lineups.away_starters.len() {
+        let px = lineups.away_starters[i].pitch_x
+        let py = lineups.away_starters[i].pitch_y
+        if std.f64.is_finite(px) && std.f64.is_finite(py) && (px > 0.0 || py > 0.0) {
+            let nx = norm_pitch_coord(px)
+            if nx < a_min { a_min = nx }
+            if nx > a_max { a_max = nx }
+            a_any = true
+        }
+    }
+    if h_any && h_max > 0.55 {
+        return 0u8
+    }
+    if a_any && a_min < 0.45 && a_max > 0.55 {
+        return 0u8
+    }
+    if h_any && a_any && h_max <= 0.55 && a_min >= 0.45 {
+        return 1u8
+    }
+    2u8
+}
+
+priv fn starter_coords(pl: sportsdesk.domain.LineupPlayer, idx: u64, is_home: bool, mode: u8) -> (f64, f64) {
     if std.f64.is_finite(pl.pitch_x) && std.f64.is_finite(pl.pitch_y) && (pl.pitch_x > 0.0 || pl.pitch_y > 0.0) {
-        let raw_x = if pl.pitch_x > 1.0 { pl.pitch_x / 100.0 } else { pl.pitch_x }
-        let raw_y = if pl.pitch_y > 1.0 { pl.pitch_y / 100.0 } else { pl.pitch_y }
-        let nx = std.f64.clamp(raw_x, 0.0, 1.0)
-        let ny = std.f64.clamp(raw_y, 0.0, 1.0)
-        if nx > 0.55 {
-            (std.f64.clamp(nx, 0.05, 0.95), std.f64.clamp(ny, 0.08, 0.92))
+        let nx = norm_pitch_coord(pl.pitch_x)
+        let ny = std.f64.clamp(norm_pitch_coord(pl.pitch_y), 0.08, 0.92)
+        if mode == 0u8 {
+            if is_home {
+                (0.06 + nx * 0.40, ny)
+            } else {
+                (0.94 - nx * 0.40, std.f64.clamp(1.0 - ny, 0.08, 0.92))
+            }
+        } else if mode == 1u8 {
+            (std.f64.clamp(nx, 0.05, 0.95), ny)
         } else if is_home {
-            (0.05 + nx * 0.43, std.f64.clamp(ny, 0.08, 0.92))
+            (std.f64.clamp(nx, 0.05, 0.47), ny)
         } else {
-            (0.95 - nx * 0.43, std.f64.clamp(1.0 - ny, 0.08, 0.92))
+            (std.f64.clamp(1.0 - nx, 0.53, 0.95), std.f64.clamp(1.0 - ny, 0.08, 0.92))
         }
     } else {
         fallback_starter_pos(pl.position_id, idx, is_home)
@@ -170,11 +220,7 @@ pub fn draw_lineups_pitch<Msg>(
         squircle: true
         clip_children: true
     })
-    let sub_st = st_subhead(mut v, p)
-    let body_st = st_body(mut v, p)
     let muted_st = st_muted(mut v, p)
-    let mono_st = st_mono_stat(mut v, p)
-    let card_st = st_card(mut v, p)
 
     let home_form = if lineups.home_formation.is_empty() { "—" } else { lineups.home_formation.clone() }
     let away_form = if lineups.away_formation.is_empty() { "—" } else { lineups.away_formation.clone() }
@@ -183,8 +229,9 @@ pub fn draw_lineups_pitch<Msg>(
     } else {
         "Ориентировочные составы"
     }
+    let coord_mode = detect_lineup_coord_mode(lineups)
 
-    v.col(key, ui.Box { gap: 10.0 }) { mut v =>
+    v.col(key, ui.Box { w: ui.Sizing.fixed(safe_w), gap: 10.0 }) { mut v =>
         v.row("form_hdr", ui.Box { w: ui.Sizing.fixed(safe_w), justify: .SpaceBetween, align: .Center }) { mut v =>
             v.row("hf", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 8.0, align: .Center }) { mut v =>
                 pill_badge(mut v, "hf_b", "Хозяева · $home_form", p, .Accent)
@@ -210,41 +257,17 @@ pub fn draw_lineups_pitch<Msg>(
                 let rim = ui.Color.with_alpha(p.text, 0.90)
                 let h_lim = if lineups.home_starters.len() > 11u64 { 11u64 } else { lineups.home_starters.len() }
                 for i in 0u64..h_lim {
-                    let (nx, ny) = starter_coords(lineups.home_starters[i], i, true)
+                    let (nx, ny) = starter_coords(lineups.home_starters[i], i, true, coord_mode)
                     let pt = pitch_to_canvas(c.bounds, nx, ny)
                     let cap_hl: Option<ui.Color> = if lineups.home_starters[i].is_captain { .Some(p.warning) } else { .None }
                     paint_player_token(mut c, pt, p.team_home, rim, cap_hl)
                 }
                 let a_lim = if lineups.away_starters.len() > 11u64 { 11u64 } else { lineups.away_starters.len() }
                 for i in 0u64..a_lim {
-                    let (nx, ny) = starter_coords(lineups.away_starters[i], i, false)
+                    let (nx, ny) = starter_coords(lineups.away_starters[i], i, false, coord_mode)
                     let pt = pitch_to_canvas(c.bounds, nx, ny)
                     let cap_hl: Option<ui.Color> = if lineups.away_starters[i].is_captain { .Some(p.warning) } else { .None }
                     paint_player_token(mut c, pt, p.team_away, rim, cap_hl)
-                }
-            }
-        }
-
-        // Two-column starter + shirt number sheet below pitch
-        v.row("rosters", ui.Box { w: ui.Sizing.fixed(safe_w), gap: 12.0 }) { mut v =>
-            v.col("home_xi", ui.Box { style: card_st, gap: 4.0 }) { mut v =>
-                v.text("hh", "Старт хозяев ($home_form)", sub_st)
-                for i in 0u64..lineups.home_starters.len() {
-                    let cap = if lineups.home_starters[i].is_captain { " (К)" } else { "" }
-                    v.row_ix(i, ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                        v.text_box("num", "#${lineups.home_starters[i].shirt_number}", ui.Sizing.fixed(30.0), ui.Sizing.hug(), mono_st)
-                        v.text_box("nm", "${lineups.home_starters[i].name}$cap", ui.Sizing.hug(), ui.Sizing.hug(), body_st)
-                    }
-                }
-            }
-            v.col("away_xi", ui.Box { style: card_st, gap: 4.0 }) { mut v =>
-                v.text("ah", "Старт гостей ($away_form)", sub_st)
-                for i in 0u64..lineups.away_starters.len() {
-                    let cap = if lineups.away_starters[i].is_captain { " (К)" } else { "" }
-                    v.row_ix(i, ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                        v.text_box("num", "#${lineups.away_starters[i].shirt_number}", ui.Sizing.fixed(30.0), ui.Sizing.hug(), mono_st)
-                        v.text_box("nm", "${lineups.away_starters[i].name}$cap", ui.Sizing.hug(), ui.Sizing.hug(), body_st)
-                    }
                 }
             }
         }
@@ -295,7 +318,34 @@ pub fn draw_shot_map<Msg>(
     let muted_st = st_muted(mut v, p)
     let mono_st = st_mono_stat(mut v, p)
 
-    v.col(key, ui.Box { gap: 10.0 }) { mut v =>
+    let h_dot = v.style(ui.Style { bg: .Some(p.team_home), radius: 999.0, corners: ui.CornerShape.Circle })
+    let a_dot = v.style(ui.Style { bg: .Some(p.team_away), radius: 999.0, corners: ui.CornerShape.Circle })
+
+    // PitchAPI normalizes both teams' shots in attacking direction (x ~ 0.65..1.0);
+    // mirror away shots onto the left goal when their average x is in the right half.
+    let away_sum_x: f64 = 0.0
+    let away_cnt: u64 = 0u64
+    for i in 0u64..shots.len() {
+        if shots[i].team_id != home_id && std.f64.is_finite(shots[i].x) {
+            away_sum_x += std.f64.clamp(shots[i].x, 0.0, 1.0)
+            away_cnt += 1u64
+        }
+    }
+    let mirror_away = away_cnt > 0u64 && (away_sum_x / away_cnt.to_f64()) > 0.50
+
+    v.col(key, ui.Box { w: ui.Sizing.fixed(safe_w), gap: 10.0 }) { mut v =>
+        v.row("shot_dir_legend", ui.Box { w: ui.Sizing.fixed(safe_w), justify: .SpaceBetween, align: .Center }) { mut v =>
+            v.row("lg_h", ui.Box { w: ui.Sizing.hug(), gap: 6.0, align: .Center }) { mut v =>
+                v.rect("dh", ui.Box { w: ui.Sizing.fixed(9.0), h: ui.Sizing.fixed(9.0), style: h_dot })
+                v.text_box("th", "Хозяева атакуют →", ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
+            }
+            v.text_box("lg_mid", "● Гол   ○ Удар   (размер = xG)", ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
+            v.row("lg_a", ui.Box { w: ui.Sizing.hug(), gap: 6.0, align: .Center }) { mut v =>
+                v.text_box("ta", "← Гости атакуют", ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
+                v.rect("da", ui.Box { w: ui.Sizing.fixed(9.0), h: ui.Sizing.fixed(9.0), style: a_dot })
+            }
+        }
+
         v.stack("shot_pitch", ui.Box { w: ui.Sizing.fixed(safe_w), h: ui.Sizing.fixed(safe_h), style: pitch_wrap_st }) { mut v =>
             v.canvas_static("base", ui.Size { w: safe_w, h: safe_h }) { mut c =>
                 paint_pitch_base(mut c, p)
@@ -305,8 +355,11 @@ pub fn draw_shot_map<Msg>(
                 let lim = if shots.len() > 80u64 { 80u64 } else { shots.len() }
                 let white_rim = ui.Color.with_alpha(p.text, 0.92)
                 for i in 0u64..lim {
-                    let pt = pitch_to_canvas(c.bounds, shots[i].x, shots[i].y)
-                    let col = if shots[i].team_id == home_id { p.team_home } else { p.team_away }
+                    let is_home = shots[i].team_id == home_id
+                    let sx = if !is_home && mirror_away { 1.0 - shots[i].x } else { shots[i].x }
+                    let sy = if !is_home && mirror_away { 1.0 - shots[i].y } else { shots[i].y }
+                    let pt = pitch_to_canvas(c.bounds, sx, sy)
+                    let col = if is_home { p.team_home } else { p.team_away }
                     let raw_xg = shots[i].xg
                     let xg_c = if std.f64.is_finite(raw_xg) { std.f64.clamp(raw_xg, 0.02, 0.95).to_f32() } else { 0.08 }
                     let rad = 4.0 + xg_c * 9.5
@@ -343,9 +396,15 @@ pub fn draw_shot_map<Msg>(
             }
         }
 
-        // Interactive shot selector chips (up to 12 shots per strip)
-        let chip_lim = if shots.len() > 12u64 { 12u64 } else { shots.len() }
-        v.row("shot_strip", ui.Box { w: ui.Sizing.fixed(safe_w), gap: 6.0, align: .Center }) { mut v =>
+        // Interactive shot selector grid (4 readable chips per row, up to 16 shots)
+        let chip_lim = if shots.len() > 16u64 { 16u64 } else { shots.len() }
+        let four_cols: [ui.GridTrack; 4] = [
+            ui.GridTrack.Fr { n: 1.0 }
+            ui.GridTrack.Fr { n: 1.0 }
+            ui.GridTrack.Fr { n: 1.0 }
+            ui.GridTrack.Fr { n: 1.0 }
+        ]
+        v.grid("shot_strip", ui.Box { w: ui.Sizing.fixed(safe_w), gap: 6.0 }, four_cols) { mut v =>
             for i in 0u64..chip_lim {
                 let is_sel = if selected_idx is .Some(si) { si == i } else { false }
                 let st = if is_sel { pill_sel } else { pill_idle }
@@ -354,7 +413,7 @@ pub fn draw_shot_map<Msg>(
                 } else {
                     "${shots[i].minute}′ ${shots[i].player_name}"
                 }
-                v.button_box("sh$i", tag, ui.Sizing.hug(), ui.Sizing.hug(), st, on_select(i))
+                v.button_box("sh$i", tag, ui.Sizing.fill(), ui.Sizing.hug(), st, on_select(i))
             }
         }
     }

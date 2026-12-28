@@ -512,12 +512,19 @@ priv fn decode_catchup_summary(raw: str) -> Option<sportsdesk.domain.CatchUpSumm
         while cj_next_elem(mut arr) is .Some(el) {
             item_count += 1
             if cj_is_object(el) {
-                let t = cj_str_field(el, "title")
-                let h = if !t.is_empty() {
-                    t
+                let t = cj_str_field(el, "title").trim()
+                let b = cj_str_field(el, "body").trim()
+                let hl = cj_str_field(el, "headline").trim()
+                let h = if !b.is_empty() {
+                    if t.is_empty() || t == "Матч завершён" || t == "Матч начался" || t == "Гол" || b.contains(t) {
+                        b
+                    } else {
+                        "$t · $b"
+                    }
+                } else if !hl.is_empty() {
+                    hl
                 } else {
-                    let hl = cj_str_field(el, "headline")
-                    if !hl.is_empty() { hl } else { cj_str_field(el, "body") }
+                    t
                 }
                 if !h.is_empty() && headlines.len() < 8 {
                     headlines.push(h)
