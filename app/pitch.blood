@@ -126,9 +126,17 @@ priv fn fallback_starter_pos(pos_id: u64, idx: u64, is_home: bool) -> (f64, f64)
 
 priv fn starter_coords(pl: sportsdesk.domain.LineupPlayer, idx: u64, is_home: bool) -> (f64, f64) {
     if std.f64.is_finite(pl.pitch_x) && std.f64.is_finite(pl.pitch_y) && (pl.pitch_x > 0.0 || pl.pitch_y > 0.0) {
-        let nx = if pl.pitch_x > 1.0 { pl.pitch_x / 100.0 } else { pl.pitch_x }
-        let ny = if pl.pitch_y > 1.0 { pl.pitch_y / 100.0 } else { pl.pitch_y }
-        (nx, ny)
+        let raw_x = if pl.pitch_x > 1.0 { pl.pitch_x / 100.0 } else { pl.pitch_x }
+        let raw_y = if pl.pitch_y > 1.0 { pl.pitch_y / 100.0 } else { pl.pitch_y }
+        let nx = std.f64.clamp(raw_x, 0.0, 1.0)
+        let ny = std.f64.clamp(raw_y, 0.0, 1.0)
+        if nx > 0.55 {
+            (std.f64.clamp(nx, 0.05, 0.95), std.f64.clamp(ny, 0.08, 0.92))
+        } else if is_home {
+            (0.05 + nx * 0.43, std.f64.clamp(ny, 0.08, 0.92))
+        } else {
+            (0.95 - nx * 0.43, std.f64.clamp(1.0 - ny, 0.08, 0.92))
+        }
     } else {
         fallback_starter_pos(pl.position_id, idx, is_home)
     }
@@ -375,8 +383,9 @@ priv fn paint_tactic_arrow(mut c: ui.canvas.Ctx, from: ui.canvas.Pt, to: ui.canv
 }
 
 /// Interactive tactical pitch board displaying home/away player tokens, selected player halo,
-/// directional arrows with arrowheads, and live meter-scale coordinate overlays.
-pub fn draw_tactics_board<Msg>(
+/// directional arrows with arrowheads, live mouse drag-and-drop & arrow drawing via `v.on_input`,
+/// optional dashed preview arrow, and meter-scale coordinate overlays.
+pub fn draw_tactics_board(
     mut v: ui.View<Msg>,
     key: str,
     width: f32,
@@ -386,6 +395,9 @@ pub fn draw_tactics_board<Msg>(
     selected_player: Option<str>,
     arrow_mode: bool,
     arrow_from: Option<sportsdesk.domain.PitchPoint>,
+    arrow_drawing: bool = false,
+    arrow_preview_to: Option<sportsdesk.domain.PitchPoint> = .None,
+    is_dragging: bool = false,
 ) {
     let safe_w = std.f32.max(width, 300.0)
     let safe_h = std.f32.max(height, 200.0)
@@ -417,7 +429,7 @@ pub fn draw_tactics_board<Msg>(
                 }
             }
             v.row("mode_row", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 8.0, align: .Center }) { mut v =>
-                let mode_lbl = if arrow_mode { "Режим стрелок" } else { "Расстановка" }
+                let mode_lbl = if arrow_mode { "Режим стрелок" } else { "Перетаскивание" }
                 pill_badge(mut v, "mode", mode_lbl, p, if arrow_mode { .Warn } else { .Neutral })
                 v.text_box("arr_cnt", "Стрелок: ${scheme.arrows.len()}", ui.Sizing.hug(), ui.Sizing.hug(), mono_st)
             }
@@ -428,7 +440,7 @@ pub fn draw_tactics_board<Msg>(
                 paint_pitch_base(mut c, p)
             }
 
-            // Arrows layer: cap at 75 arrows x 3 strokes = 225 strokes + 1 start ring = 226 (< 256).
+            // Arrows layer: cap at 75 arrows x 3 strokes = 225 strokes + <= 4 preview strokes = 229 (< 256).
             v.canvas_static("arrows", ui.Size { w: safe_w, h: safe_h }) { mut c =>
                 let alim = if scheme.arrows.len() > 75u64 { 75u64 } else { scheme.arrows.len() }
                 for i in 0u64..alim {
@@ -446,6 +458,24 @@ pub fn draw_tactics_board<Msg>(
                         caps: ui.CAP_DASH
                     }
                     c.arc(spt, 11.0, 0.0, std.f32.TAU, ring_st)
+                    if arrow_drawing && arrow_preview_to is .Some(at) {
+                        let ept = pitch_to_canvas(c.bounds, at.x, at.y)
+                        let glow_st = ui.canvas.StrokeStyle {
+                            width: 6.0
+                            ink: ui.Color.with_alpha(p.warning, 0.24)
+                            caps: ui.CAP_ROUND
+                        }
+                        let dash_st = ui.canvas.StrokeStyle {
+                            width: 2.4
+                            ink: p.warning
+                            dash_period: 8.0
+                            dash_duty: 0.55
+                            caps: ui.CAP_DASH
+                        }
+                        c.line(spt, ept, glow_st)
+                        c.line(spt, ept, dash_st)
+                        c.arc(ept, 6.0, 0.0, std.f32.TAU, ring_st)
+                    }
                 }
             }
 
@@ -463,6 +493,26 @@ pub fn draw_tactics_board<Msg>(
                     paint_player_token(mut c, pt, fill, rim, hl)
                     drawn += 1u64
                 }
+            }
+        }
+        v.on_input { move ev =>
+            let r = pitch_inner_rect(ev.rect)
+            let raw_x = if r.w > 0.0 { ((ev.x - r.x) / r.w).to_f64() } else { 0.5 }
+            let raw_y = if r.h > 0.0 { ((ev.y - r.y) / r.h).to_f64() } else { 0.5 }
+            let nx = std.f64.clamp(if std.f64.is_finite(raw_x) { raw_x } else { 0.5 }, 0.03, 0.97)
+            let ny = std.f64.clamp(if std.f64.is_finite(raw_y) { raw_y } else { 0.5 }, 0.03, 0.97)
+            match ev.kind {
+                ui.InputKind.Down { button: .Left, .. } => ui.Reply.Send(Msg.TacticPitchDown { x: nx, y: ny })
+                ui.InputKind.Move => {
+                    if is_dragging || arrow_drawing {
+                        ui.Reply.Send(Msg.TacticPitchMove { x: nx, y: ny })
+                    } else {
+                        ui.Reply.Pass
+                    }
+                }
+                ui.InputKind.Up { .. } => ui.Reply.Send(Msg.TacticPitchUp { x: nx, y: ny })
+                ui.InputKind.Cancel => ui.Reply.Send(Msg.TacticPitchUp { x: nx, y: ny })
+                _ => ui.Reply.Pass
             }
         }
 
@@ -484,7 +534,7 @@ pub fn draw_tactics_board<Msg>(
                 }
                 found_txt
             } else {
-                "Выберите игрока для перемещения или включите режим стрелок"
+                "Перетаскивайте игроков мышью по полю или включите режим стрелок"
             }
             v.text_box("sel", sel_info, ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
 

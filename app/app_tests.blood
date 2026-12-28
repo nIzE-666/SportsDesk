@@ -49,10 +49,16 @@ test "all 6 primary sections, Match Detail, F1 Analysis, Settings 9 categories, 
     }
     apply_msg(mut s, Msg.CloseMatch)
 
-    // F1: Overview, Calendar, Standings, Analysis (Compare / Pace / Session)
+    // F1: Overview, Calendar (Race / Qualifying / Sprint), Standings, Analysis (Compare / Pace / Session)
     s.section = .F1
     for tab in [F1Tab.Overview, F1Tab.Calendar, F1Tab.Standings] {
         s.f1_tab = tab
+        step_headless(s, mut w, draw_main_window)
+        assert(w.slab.v.decl.len() > 15u64)
+    }
+    s.f1_tab = .Calendar
+    for rtab in [F1RoundTab.Race, F1RoundTab.Qualifying, F1RoundTab.Sprint] {
+        s.f1_round_tab = rtab
         step_headless(s, mut w, draw_main_window)
         assert(w.slab.v.decl.len() > 15u64)
     }
@@ -63,9 +69,14 @@ test "all 6 primary sections, Match Detail, F1 Analysis, Settings 9 categories, 
         assert(w.slab.v.decl.len() > 15u64)
     }
 
-    // Watch (Normal + Theater + PiP)
+    // Watch (Normal + List + Filters + Theater + PiP)
     s.section = .Watch
     step_headless(s, mut w, draw_main_window)
+    apply_msg(mut s, Msg.SetWatchFilter(.Sport))
+    apply_msg(mut s, Msg.ToggleWatchView)
+    step_headless(s, mut w, draw_main_window)
+    apply_msg(mut s, Msg.SetWatchFilter(.All))
+    apply_msg(mut s, Msg.ToggleWatchView)
     s.video_theater = true
     step_headless(s, mut w, draw_main_window)
     s.video_theater = false
@@ -142,14 +153,28 @@ test "all 6 primary sections, Match Detail, F1 Analysis, Settings 9 categories, 
 test "dynamic competition themes, spoiler masking, diary CRUD, Start Lights, and Tactics board state machine" {
     let s = AppState.initial_demo()
 
-    // Competition themes follow selected competition & F1 section
+    // Competition themes follow selected competition & F1 section (including UEL, UECL, WorldCup, all leagues)
     s.section = .Football
     apply_msg(mut s, Msg.SelectCompetition("l_4WFCIZ"))
     assert(s.current_accent() == .Epl)
     apply_msg(mut s, Msg.SelectCompetition("l_0ErfuF"))
     assert(s.current_accent() == .LaLiga)
+    apply_msg(mut s, Msg.SelectCompetition("l_0ALvwF"))
+    assert(s.current_accent() == .SerieA)
+    apply_msg(mut s, Msg.SelectCompetition("l_1Isor4"))
+    assert(s.current_accent() == .Bundesliga)
+    apply_msg(mut s, Msg.SelectCompetition("l_3FJFUl"))
+    assert(s.current_accent() == .Ligue1)
+    apply_msg(mut s, Msg.SelectCompetition("l_0eg6C9"))
+    assert(s.current_accent() == .Mls)
     apply_msg(mut s, Msg.SelectCompetition("l_0bfbkO"))
     assert(s.current_accent() == .Ucl)
+    apply_msg(mut s, Msg.SelectCompetition("l_38d9HA"))
+    assert(s.current_accent() == .Uel)
+    apply_msg(mut s, Msg.SelectCompetition("l_2WZ2tt"))
+    assert(s.current_accent() == .Uecl)
+    apply_msg(mut s, Msg.SelectCompetition("l_1XLtP0"))
+    assert(s.current_accent() == .WorldCup)
     apply_msg(mut s, Msg.GoSection(.F1))
     assert(s.current_accent() == .F1)
 
@@ -237,7 +262,7 @@ test "hardening wiring: SavePitchKey, OpenDiaryNew navigation, CloseMatch Unwatc
     assert(s.kino_device_code == "dev_secret_code_99")
     assert(s.kino_user_code == "ABCD-1234")
 
-    // 3. OpenDiaryNew navigates to My -> Diary, clears Match Detail, computes YMD from now_ms, pre-fills title
+    // 3. OpenDiaryNew navigates to My -> Diary, clears Match Detail, computes local YMD from now_ms + timezone, pre-fills title
     apply_msg(mut s, Msg.OpenMatch("m_epl_ars_liv"))
     let _ = s.drain_pending_actions()
     apply_msg(mut s, Msg.OpenDiaryNew("football"))
@@ -246,7 +271,7 @@ test "hardening wiring: SavePitchKey, OpenDiaryNew navigation, CloseMatch Unwatc
     assert(s.selected_match_id.is_none())
     assert(s.diary_editor_open)
     assert(s.diary_draft.title == "Arsenal — Liverpool")
-    assert(s.diary_draft.watched_on == "2026-04-14")
+    assert(s.diary_draft.watched_on == "2026-04-15")
     let diary_acts = s.drain_pending_actions()
     assert(diary_acts.contains(PendingIoAction.UnwatchMatch))
 
@@ -295,4 +320,171 @@ test "hardening wiring: SavePitchKey, OpenDiaryNew navigation, CloseMatch Unwatc
         false
     }
     assert(found_atm)
+}
+
+test "AppState.initial_live starts completely clean with zero demo data and renders all sections" {
+    let s = AppState.initial_live()
+    assert(s.is_live_mode)
+    assert(s.matches.is_empty())
+    assert(s.all_matches.is_empty())
+    assert(s.live_matches.is_empty())
+    assert(s.kino_channels.is_empty())
+    assert(s.events.is_empty())
+    assert(s.catchup.is_none())
+    assert(s.diary.entries.is_empty())
+    assert(s.tactics.schemes.is_empty())
+    assert(s.predictions.entries.is_empty())
+    assert(s.f1_calendar.is_empty())
+    assert(s.competitions.len() == 10u64)
+
+    // Render empty live state across Home, F1, Watch, My, Settings, and MiniWindow without traps
+    let w = ui.Scene.open<Msg>(1024, 1440.0, 960.0)
+    for sec in [Section.Home, Section.Today, Section.Football, Section.F1, Section.Watch, Section.My, Section.Settings] {
+        s.section = sec
+        step_headless(s, mut w, draw_main_window)
+        assert(w.slab.v.decl.len() > 10u64)
+    }
+    let mw = ui.Scene.open<Msg>(256, 330.0, 460.0)
+    step_headless(s, mut mw, draw_mini_window)
+    assert(mw.slab.v.decl.len() > 6u64)
+}
+
+test "parse_global_hotkey parses modifiers, letters, digits, function keys, and safe fallback" {
+    let (vk1, m1) = parse_global_hotkey("Ctrl+Shift+L")
+    assert(vk1 == 76u32)
+    assert(m1.cmd && m1.shift && !m1.opt && !m1.ctrl)
+
+    let (vk2, m2) = parse_global_hotkey("Alt+F9")
+    assert(vk2 == 120u32)
+    assert(!m2.cmd && !m2.shift && m2.opt && !m2.ctrl)
+
+    let (vk3, m3) = parse_global_hotkey("Win+Ctrl+0")
+    assert(vk3 == 48u32)
+    assert(m3.cmd && !m3.shift && !m3.opt && m3.ctrl)
+
+    let (vk4, m4) = parse_global_hotkey("   ")
+    assert(vk4 == 76u32)
+    assert(m4.cmd && m4.shift)
+
+    let (vk5, m5) = parse_global_hotkey("InvalidKey")
+    assert(vk5 == 76u32)
+    assert(m5.cmd && m5.shift)
+}
+
+test "Watch filters, search, view toggle, Diary dedicated JSON export/import, and Tactical Board pointer drag + CRUD" {
+    let s = AppState.initial_demo()
+    let _ = s.drain_pending_actions()
+
+    // Watch filters & Grid/List toggle
+    apply_msg(mut s, Msg.SetWatchFilter(.Sport))
+    assert(s.watch_filter is .Sport)
+    apply_msg(mut s, Msg.SetWatchFilter(.Favorites))
+    assert(s.watch_filter is .Favorites)
+    apply_msg(mut s, Msg.SetWatchFilter(.Recents))
+    assert(s.watch_filter is .Recents)
+    apply_msg(mut s, Msg.SetWatchSearch("матч"))
+    assert(s.watch_search == "матч")
+    assert(s.watch_grid)
+    apply_msg(mut s, Msg.ToggleWatchView)
+    assert(!s.watch_grid)
+    assert(s.settings.watch_view == "list")
+
+    // Dedicated Diary JSON Export & Import actions (distinct from ExportProfile)
+    let _ = s.drain_pending_actions()
+    apply_msg(mut s, Msg.ExportDiary)
+    apply_msg(mut s, Msg.ImportDiary)
+    let diary_io = s.drain_pending_actions()
+    assert(diary_io.contains(PendingIoAction.ExportDiaryJson))
+    assert(diary_io.contains(PendingIoAction.ImportDiaryJson))
+    assert(!diary_io.contains(PendingIoAction.ExportProfile))
+
+    // Tactical Board direct pointer drag on pitch (TacticPitchDown -> Move -> Up)
+    assert(!s.tactics.schemes.is_empty())
+    let p0 = s.tactics.schemes[0u64].players[0u64].clone()
+    assert(p0.position.is_some())
+    let start_pos = p0.position ?? sportsdesk.domain.PitchPoint { x: 0.1, y: 0.5 }
+    s.tactic_arrow_mode = false
+    apply_msg(mut s, Msg.TacticPitchDown { x: start_pos.x, y: start_pos.y })
+    assert(s.tactic_dragging)
+    assert(s.selected_player_key == .Some(p0.key))
+    apply_msg(mut s, Msg.TacticPitchMove { x: 0.42, y: 0.61 })
+    apply_msg(mut s, Msg.TacticPitchUp { x: 0.48, y: 0.66 })
+    assert(!s.tactic_dragging)
+    let moved_pos = s.tactics.schemes[0u64].players[0u64].position ?? sportsdesk.domain.PitchPoint { x: 0.0, y: 0.0 }
+    assert(moved_pos.x > 0.45 && moved_pos.y > 0.63)
+
+    // Tactical Board Rename, Duplicate & Delete
+    let orig_count = s.tactics.schemes.len()
+    apply_msg(mut s, Msg.TacticSetRenameInput("Высокий прессинг 4-3-3"))
+    apply_msg(mut s, Msg.TacticRenameScheme)
+    assert(s.tactics.schemes[0u64].title == "Высокий прессинг 4-3-3")
+
+    apply_msg(mut s, Msg.TacticDuplicateScheme)
+    assert(s.tactics.schemes.len() == orig_count + 1u64)
+    let dup_id = s.selected_scheme_id.clone()
+    apply_msg(mut s, Msg.TacticDeleteScheme(dup_id))
+    assert(s.tactics.schemes.len() == orig_count)
+}
+
+test "P0/P1/P2 audit fixes: ambient volume, F1 latest podium isolation + telemetry reload, OpenMatch dedup, PCM scaling, Home day strip" {
+    let s = AppState.initial_demo()
+    let _ = s.drain_pending_actions()
+
+    // 1. Ambient volume adjustment uses AudioSetAmbientVolume without restarting ambient stream
+    apply_msg(mut s, Msg.ToggleAmbient)
+    let _ = s.drain_pending_actions()
+    apply_msg(mut s, Msg.SetAmbientVolume(0.4))
+    let vol_acts = s.drain_pending_actions()
+    assert(vol_acts.contains(PendingIoAction.AudioSetAmbientVolume { volume: 0.4 }))
+    assert(!vol_acts.contains(PendingIoAction.AudioStartAmbient { kind: s.atmosphere.ambient_kind.clone(), volume: 0.4 }))
+
+    // 2. OpenMatch queues single LoadMatchDetail without duplicate H2H load
+    apply_msg(mut s, Msg.OpenMatch("m_epl_ars_liv"))
+    let om_acts = s.drain_pending_actions()
+    assert(om_acts.len() == 1u64)
+    assert(om_acts[0u64] == PendingIoAction.LoadMatchDetail { match_id: "m_epl_ars_liv" })
+    apply_msg(mut s, Msg.CloseMatch)
+    let _ = s.drain_pending_actions()
+
+    // 3. F1 Overview "Открыть уик-энд" switches to Calendar, keeps f1_latest_results intact, and reloads telemetry for new round
+    s.section = .F1
+    s.f1_tab = .Overview
+    assert(s.f1_latest_round == 4u64)
+    assert(s.f1_latest_results.len() == 3u64)
+    apply_msg(mut s, Msg.SelectF1Round(5u64))
+    assert(s.f1_tab is .Calendar)
+    assert(s.selected_f1_round == 5u64)
+    assert(s.f1_latest_round == 4u64)
+    assert(s.f1_latest_results.len() == 3u64)
+    assert(s.f1_laps.is_empty())
+    assert(s.f1_session_loaded_round == 0u64)
+    let _ = s.drain_pending_actions()
+    apply_msg(mut s, Msg.SetF1Tab(.Analysis))
+    let an_acts = s.drain_pending_actions()
+    assert(an_acts.contains(PendingIoAction.LoadF1Session { season: "2026", round: 5u64 }))
+
+    // 4. RefreshNow outside Home/Today does not force LoadHomeWeek
+    s.section = .Football
+    apply_msg(mut s, Msg.RefreshNow)
+    let fb_ref = s.drain_pending_actions()
+    assert(fb_ref.len() == 1u64)
+    assert(fb_ref[0u64] == PendingIoAction.RefreshAll)
+
+    // 5. scale_pcm16_le scales signed 16-bit LE samples cleanly
+    let raw_pcm: Vec<u8> = [0x10u8, 0x27u8, 0xf0u8, 0xd8u8] // +10000, -10000
+    let half = scale_pcm16_le(raw_pcm.view_of(), 0.5)
+    assert(half.len() == 4u64)
+    let p_pos = half[0u64].to_u16() + half[1u64].to_u16() * 256u16
+    let p_neg = half[2u64].to_u16() + half[3u64].to_u16() * 256u16
+    assert(p_pos == 5000u16)
+    assert(p_neg == 60536u16)
+    let mute = scale_pcm16_le(raw_pcm.view_of(), 0.0)
+    assert(mute[0u64] == 0u8 && mute[1u64] == 0u8 && mute[2u64] == 0u8 && mute[3u64] == 0u8)
+
+    // 6. Home WeekTrack day selection renders cleanly
+    s.section = .Home
+    apply_msg(mut s, Msg.SelectHomeDay(1))
+    let w = ui.Scene.open<Msg>(1024, 1440.0, 960.0)
+    step_headless(s, mut w, draw_main_window)
+    assert(w.slab.v.decl.len() > 20u64)
 }

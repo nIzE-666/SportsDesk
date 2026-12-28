@@ -21,8 +21,11 @@ pub enum AccentTheme {
     Bundesliga
     Ligue1
     Mls
-    F1
     Ucl
+    Uel
+    Uecl
+    WorldCup
+    F1
 }
 
 /// Semantic badge tone for status pills and chips.
@@ -118,9 +121,30 @@ pub fn accent_for_competition(comp_id: str) -> AccentTheme {
         "l_1isor4" | "bundesliga" => .Bundesliga
         "l_3fjful" | "ligue1" => .Ligue1
         "l_0eg6c9" | "mls" => .Mls
+        "l_0bfbko" | "ucl" => .Ucl
+        "l_38d9ha" | "uel" => .Uel
+        "l_2wz2tt" | "uecl" => .Uecl
+        "l_1xltp0" | "wc" => .WorldCup
         "f1" | "formula1" => .F1
-        "l_0bfbko" | "l_38d9ha" | "l_2wz2tt" | "l_1xltp0" | "ucl" | "uel" | "uecl" | "wc" => .Ucl
         _ => .Neutral
+    }
+}
+
+/// Short Russian subtitle tag for each competition / F1 theme.
+pub fn accent_display_tag(theme: AccentTheme) -> str {
+    match theme {
+        .Neutral => "Футбол и Формула 1"
+        .Epl => "Английская Премьер-лига"
+        .LaLiga => "Чемпионат Испании"
+        .SerieA => "Чемпионат Италии"
+        .Bundesliga => "Чемпионат Германии"
+        .Ligue1 => "Чемпионат Франции"
+        .Mls => "Высшая лига футбола"
+        .Ucl => "Лига чемпионов УЕФА"
+        .Uel => "Лига Европы УЕФА"
+        .Uecl => "Лига конференций УЕФА"
+        .WorldCup => "Чемпионат мира ФИФА"
+        .F1 => "Формула 1"
     }
 }
 
@@ -134,10 +158,13 @@ priv fn accent_tokens(scheme: Scheme, accent: AccentTheme) -> (ui.Color, ui.Colo
                 .LaLiga => (color_hex(0xb8ef70u32, 1.0), color_hex(0x26311fu32, 1.0), on_dark)
                 .SerieA => (color_hex(0x54c7f0u32, 1.0), color_hex(0x1b2d36u32, 1.0), on_dark)
                 .Bundesliga => (color_hex(0xff7a59u32, 1.0), color_hex(0x332220u32, 1.0), on_dark)
-                .Ligue1 => (color_hex(0xcdd2ffu32, 1.0), color_hex(0x292b3au32, 1.0), on_dark)
-                .Mls => (color_hex(0x7ce2cdu32, 1.0), color_hex(0x1f312fu32, 1.0), on_dark)
-                .F1 => (color_hex(0xff615bu32, 1.0), color_hex(0x342022u32, 1.0), on_dark)
-                .Ucl => (color_hex(0xb1a6ffu32, 1.0), color_hex(0x282638u32, 1.0), on_dark)
+                .Ligue1 => (color_hex(0xa5b4fcu32, 1.0), color_hex(0x25273au32, 1.0), on_dark)
+                .Mls => (color_hex(0x5eead4u32, 1.0), color_hex(0x1a302du32, 1.0), on_dark)
+                .Ucl => (color_hex(0x9b8cffu32, 1.0), color_hex(0x25223bu32, 1.0), on_dark)
+                .Uel => (color_hex(0xfb923cu32, 1.0), color_hex(0x332419u32, 1.0), on_dark)
+                .Uecl => (color_hex(0x34d399u32, 1.0), color_hex(0x193028u32, 1.0), on_dark)
+                .WorldCup => (color_hex(0xfacc15u32, 1.0), color_hex(0x322c17u32, 1.0), on_dark)
+                .F1 => (color_hex(0xff453au32, 1.0), color_hex(0x36191au32, 1.0), on_dark)
             }
         }
         .Light => {
@@ -150,8 +177,11 @@ priv fn accent_tokens(scheme: Scheme, accent: AccentTheme) -> (ui.Color, ui.Colo
                 .Bundesliga => (color_hex(0xb33f1bu32, 1.0), color_hex(0xf5e4dfu32, 1.0), on_light)
                 .Ligue1 => (color_hex(0x3a3f8fu32, 1.0), color_hex(0xe3e5f2u32, 1.0), on_light)
                 .Mls => (color_hex(0x0b7361u32, 1.0), color_hex(0xdceee9u32, 1.0), on_light)
-                .F1 => (color_hex(0xc22b24u32, 1.0), color_hex(0xf7e2e1u32, 1.0), on_light)
                 .Ucl => (color_hex(0x4a3fa8u32, 1.0), color_hex(0xe6e4f4u32, 1.0), on_light)
+                .Uel => (color_hex(0xb8520au32, 1.0), color_hex(0xf7e8dcu32, 1.0), on_light)
+                .Uecl => (color_hex(0x0e7a52u32, 1.0), color_hex(0xddf1eau32, 1.0), on_light)
+                .WorldCup => (color_hex(0x9a6d00u32, 1.0), color_hex(0xf5eed8u32, 1.0), on_light)
+                .F1 => (color_hex(0xc81d18u32, 1.0), color_hex(0xfae3e2u32, 1.0), on_light)
             }
         }
     }
@@ -896,6 +926,583 @@ pub fn form_badges<Msg>(mut v: ui.View<Msg>, key: str, form: [str], p: Palette) 
             }
             v.row("f$i", ui.Box { w: ui.Sizing.fixed(20.0), h: ui.Sizing.fixed(20.0), align: .Center, justify: .Center, style: cell_bg }) { mut v =>
                 v.text_box("t", lbl, ui.Sizing.hug(), ui.Sizing.hug(), txt_st)
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Density Spacing, Team Monograms, Club Crests, Editorial Tabs & Motif Art
+// ---------------------------------------------------------------------------
+
+/// Vertical/horizontal spacing derived from user density preference.
+pub fn density_gap(s: AppState) -> f32 {
+    if s.settings.density == "compact" { 8.0 } else { 14.0 }
+}
+
+/// Container padding derived from user density preference.
+pub fn density_pad(s: AppState) -> f32 {
+    if s.settings.density == "compact" { 10.0 } else { 16.0 }
+}
+
+/// Safely extracts 2 uppercase letters using Unicode scalar iteration (never slicing UTF-8 bytes).
+/// Two-word names take initial 1 + initial 2 (`"Real Madrid"` -> `"RM"`, `"Bayern München"` -> `"BM"`);
+/// single-word names take the first 2 characters (`"Arsenal"` -> `"AR"`, `"Chelsea"` -> `"CH"`).
+pub fn team_monogram(name: str) -> str {
+    let first_of_w1: Option<u32> = .None
+    let second_of_w1: Option<u32> = .None
+    let first_of_w2: Option<u32> = .None
+    let word_idx: u64 = 0u64
+    let in_word = false
+
+    for ch in name.chars() {
+        if std.text.is_alphanumeric(ch) {
+            let up: u32 = std.text.upper_char(ch)
+            if !in_word {
+                in_word = true
+                word_idx += 1u64
+                if word_idx == 1u64 {
+                    first_of_w1 = .Some(up)
+                } else if word_idx == 2u64 {
+                    first_of_w2 = .Some(up)
+                    break
+                }
+            } else if word_idx == 1u64 && second_of_w1.is_none() {
+                second_of_w1 = .Some(up)
+            }
+        } else {
+            in_word = false
+        }
+    }
+
+    let out = std.bytes.Bytes.with_capacity(8u64)
+    if first_of_w1 is .Some(c1) {
+        let _ = out.push_scalar(c1)
+        if first_of_w2 is .Some(c2) {
+            let _ = out.push_scalar(c2)
+        } else if second_of_w1 is .Some(c2) {
+            let _ = out.push_scalar(c2)
+        }
+    }
+    let res = out.into_str() ?? ""
+    if res.is_empty() { "SD" } else { res }
+}
+
+/// Renders a crisp circular (`>= 40px`) or squircle (`<= 32px`) club/driver monogram crest badge.
+/// Wraps text in a styled `v.row` because `v.text_box` does not paint `Style.bg`.
+pub fn club_crest_badge<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    name: str,
+    size: f32,
+    col: ui.Color,
+    p: Palette,
+) {
+    let safe_sz = std.f32.max(size, 18.0)
+    let is_large = safe_sz >= 40.0
+    let corner_r = if is_large { 999.0 } else { safe_sz * 0.28 }
+    let corner_shape = if is_large { ui.CornerShape.Circle } else { ui.CornerShape.Squircle }
+    let font_pt = std.f32.clamp(safe_sz * 0.36, 9.5, 22.0)
+    let fg_col = if is_large { p.text } else { ui.Color.mix_srgb(p.text, col, 0.32) }
+
+    let badge_st = v.style(ui.Style {
+        bg: .Some(ui.Color.with_alpha(col, 0.14))
+        border: .Some(ui.Color.with_alpha(col, 0.45))
+        border_w: if is_large { 1.4 } else { 1.0 }
+        radius: corner_r
+        squircle: !is_large
+        corners: corner_shape
+    })
+    let txt_st = v.style(ui.Style {
+        color: .Some(fg_col)
+        font: ui.Font.aligned(font_pt, ui.FACE_BOLD, ui.TextAlign.Center)
+    })
+    let mono = team_monogram(name)
+
+    v.row(key, ui.Box {
+        w: ui.Sizing.fixed(safe_sz)
+        h: ui.Sizing.fixed(safe_sz)
+        align: .Center
+        justify: .Center
+        style: badge_st
+    }) { mut v =>
+        v.text_box("m", mono, ui.Sizing.hug(), ui.Sizing.hug(), txt_st)
+    }
+}
+
+/// Renders a clean editorial underline tab (semibold active label above a crisp 2.5px accent bar).
+pub fn draw_underline_tab<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    active: bool,
+    p: Palette,
+    move msg: Msg,
+) {
+    let hov_bg = ui.Color.with_alpha(p.text, 0.04)
+    let wrap_st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(hov_bg)
+        radius: 6.0
+        pad: ui.Insets { left: 6.0, right: 6.0, top: 6.0, bottom: 0.0, specified: true }
+    })
+    let txt_st = v.style(ui.Style {
+        color: .Some(if active { p.text } else { p.text_secondary })
+        hover_color: .Some(p.text)
+        font: ui.Font.sized(13.5, if active { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM })
+    })
+    let bar_st = v.style(ui.Style {
+        bg: .Some(if active { p.accent } else { ui.Color.clear() })
+        radius: 2.0
+    })
+
+    v.col(key, ui.Box {
+        w: ui.Sizing.hug()
+        h: ui.Sizing.hug()
+        align: .Center
+        gap: 7.0
+        style: wrap_st
+    }) { mut v =>
+        v.on_click(move msg)
+        v.text_box("lbl", label, ui.Sizing.hug(), ui.Sizing.hug(), txt_st)
+        v.rect("ind", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.fixed(2.5), min_w: 24.0, style: bar_st })
+    }
+}
+
+priv fn paint_quad_tri(
+    mut c: ui.canvas.Ctx,
+    p0: ui.canvas.Pt,
+    p1: ui.canvas.Pt,
+    p2: ui.canvas.Pt,
+    p3: ui.canvas.Pt,
+    ink: ui.Color,
+) {
+    c.tri_solid(p0, p1, p2, ink, 0u32)
+    c.tri_solid(p0, p2, p3, ink, 0u32)
+}
+
+/// Restrained native D3D12 Canvas architectural strip per competition / F1 theme.
+/// Strictly within `<= 40` strokes and `<= 24` triangles at subtle 8-16% opacity.
+pub fn draw_competition_motif_canvas<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    theme: AccentTheme,
+    w: f32,
+    h: f32,
+    p: Palette,
+) {
+    let safe_w = std.f32.max(w, 120.0)
+    let safe_h = std.f32.max(h, 28.0)
+    let is_dark = p.scheme is .Dark
+    let wash_a: f32 = if is_dark { 0.08 } else { 0.06 }
+    let line_a: f32 = if is_dark { 0.14 } else { 0.16 }
+    let hi_a: f32 = if is_dark { 0.24 } else { 0.22 }
+
+    let wrap_st = v.style(ui.Style {
+        bg: .Some(p.surface1)
+        border: .Some(p.glass_border)
+        border_w: 1.0
+        radius: 12.0
+        squircle: true
+        clip_children: true
+    })
+
+    v.canvas_static_styled(key, ui.Size { w: safe_w, h: safe_h }, wrap_st) { mut c =>
+        let cw = c.bounds.w
+        let ch = c.bounds.h
+        let acc_wash = ui.Color.with_alpha(p.accent, wash_a)
+        let acc_line = ui.Color.with_alpha(p.accent, line_a)
+        let acc_hi = ui.Color.with_alpha(p.accent, hi_a)
+        let txt_soft = ui.Color.with_alpha(p.text, if is_dark { 0.11 } else { 0.12 })
+        let st_thin = ui.canvas.StrokeStyle { width: 1.1, ink: acc_line, caps: ui.CAP_ROUND }
+        let st_med = ui.canvas.StrokeStyle { width: 1.5, ink: acc_hi, caps: ui.CAP_ROUND }
+        let st_soft = ui.canvas.StrokeStyle { width: 1.0, ink: txt_soft, caps: ui.CAP_ROUND }
+
+        match theme {
+            .F1 => {
+                // Carbon dark wash on right half (2 tris)
+                let carbon = ui.Color.with_alpha(p.accent, if is_dark { 0.09 } else { 0.07 })
+                paint_quad_tri(
+                    mut c,
+                    ui.canvas.Pt.new(cw * 0.42, 0.0),
+                    ui.canvas.Pt.new(cw, 0.0),
+                    ui.canvas.Pt.new(cw, ch),
+                    ui.canvas.Pt.new(cw * 0.28, ch),
+                    carbon,
+                )
+                // Red-and-white segmented racing kerb along the bottom (8 segs = 16 tris)
+                let kerb_y0 = ch - 6.0
+                let kerb_y1 = ch - 1.0
+                let seg_w = (cw * 0.56) / 8.0
+                let start_x = cw * 0.42
+                let red_k = ui.Color.with_alpha(p.accent, if is_dark { 0.50 } else { 0.42 })
+                let wht_k = ui.Color.with_alpha(p.text, if is_dark { 0.28 } else { 0.22 })
+                for i in 0u64..8u64 {
+                    let x0 = start_x + i.to_f32() * seg_w
+                    let x1 = x0 + seg_w - 2.0
+                    let ink = if i % 2u64 == 0u64 { red_k } else { wht_k }
+                    paint_quad_tri(
+                        mut c,
+                        ui.canvas.Pt.new(x0 + 3.0, kerb_y0),
+                        ui.canvas.Pt.new(x1 + 3.0, kerb_y0),
+                        ui.canvas.Pt.new(x1, kerb_y1),
+                        ui.canvas.Pt.new(x0, kerb_y1),
+                        ink,
+                    )
+                }
+                // Checkered accent squares on far right (3 squares = 6 tris; total 24 tris)
+                let sq: f32 = std.f32.clamp(ch * 0.16, 6.0, 11.0)
+                let chk_ink = ui.Color.with_alpha(p.text, if is_dark { 0.14 } else { 0.12 })
+                let rx = cw - sq * 2.8
+                let ry = ch * 0.18
+                paint_quad_tri(mut c, ui.canvas.Pt.new(rx, ry), ui.canvas.Pt.new(rx + sq, ry), ui.canvas.Pt.new(rx + sq, ry + sq), ui.canvas.Pt.new(rx, ry + sq), chk_ink)
+                paint_quad_tri(mut c, ui.canvas.Pt.new(rx + sq, ry + sq), ui.canvas.Pt.new(rx + sq * 2.0, ry + sq), ui.canvas.Pt.new(rx + sq * 2.0, ry + sq * 2.0), ui.canvas.Pt.new(rx + sq, ry + sq * 2.0), chk_ink)
+                paint_quad_tri(mut c, ui.canvas.Pt.new(rx, ry + sq * 2.0), ui.canvas.Pt.new(rx + sq, ry + sq * 2.0), ui.canvas.Pt.new(rx + sq, ry + sq * 3.0), ui.canvas.Pt.new(rx, ry + sq * 3.0), chk_ink)
+                // Crisp red telemetry curve + subtle pace echo (2 strokes)
+                let tel_st = ui.canvas.StrokeStyle { width: 1.8, ink: ui.Color.with_alpha(p.accent, 0.44), caps: ui.CAP_ROUND }
+                c.cubic_bezier(
+                    ui.canvas.Pt.new(cw * 0.06, ch * 0.72),
+                    ui.canvas.Pt.new(cw * 0.34, ch * 0.24),
+                    ui.canvas.Pt.new(cw * 0.62, ch * 0.68),
+                    ui.canvas.Pt.new(cw * 0.90, ch * 0.22),
+                    tel_st,
+                )
+                c.quad_bezier(
+                    ui.canvas.Pt.new(cw * 0.12, ch * 0.78),
+                    ui.canvas.Pt.new(cw * 0.54, ch * 0.36),
+                    ui.canvas.Pt.new(cw * 0.88, ch * 0.40),
+                    st_soft,
+                )
+            }
+            .Ucl => {
+                // Starry indigo wash (2 tris) + starball constellation & orbital arcs (15 strokes)
+                paint_quad_tri(mut c, ui.canvas.Pt.new(cw * 0.52, 0.0), ui.canvas.Pt.new(cw, 0.0), ui.canvas.Pt.new(cw, ch), ui.canvas.Pt.new(cw * 0.38, ch), acc_wash)
+                let cx = cw * 0.84
+                let cy = ch * 0.50
+                let rad = std.f32.max(ch * 0.42, 18.0)
+                c.arc(ui.canvas.Pt.new(cx, cy), rad, 0.0, std.f32.TAU, st_thin)
+                c.arc(ui.canvas.Pt.new(cx, cy), rad * 1.48, 0.0, std.f32.TAU, st_soft)
+                c.arc(ui.canvas.Pt.new(cx, cy), rad * 0.45, 0.0, std.f32.TAU, st_med)
+                for i in 0u64..8u64 {
+                    let ang = (i.to_f32() / 8.0) * std.f32.TAU
+                    let px = cx + std.f32.cos(ang) * rad * 1.12
+                    let py = cy + std.f32.sin(ang) * rad * 1.12
+                    c.line(ui.canvas.Pt.new(cx, cy), ui.canvas.Pt.new(px, py), st_thin)
+                }
+                c.arc(ui.canvas.Pt.new(cw * 0.66, ch * 0.28), 2.0, 0.0, std.f32.TAU, st_med)
+                c.arc(ui.canvas.Pt.new(cw * 0.72, ch * 0.74), 1.8, 0.0, std.f32.TAU, st_med)
+                c.arc(ui.canvas.Pt.new(cw * 0.93, ch * 0.24), 1.8, 0.0, std.f32.TAU, st_med)
+                c.arc(ui.canvas.Pt.new(cw * 0.58, ch * 0.62), 1.5, 0.0, std.f32.TAU, st_soft)
+            }
+            .Uel => {
+                // Warm amber diagonal pulse waves (2 tris, 7 strokes)
+                paint_quad_tri(mut c, ui.canvas.Pt.new(cw * 0.56, 0.0), ui.canvas.Pt.new(cw, 0.0), ui.canvas.Pt.new(cw, ch), ui.canvas.Pt.new(cw * 0.44, ch), acc_wash)
+                for i in 0u64..6u64 {
+                    let ox = cw * (0.46 + i.to_f32() * 0.09)
+                    let st = if i == 2u64 { st_med } else { st_thin }
+                    c.quad_bezier(
+                        ui.canvas.Pt.new(ox - 18.0, ch),
+                        ui.canvas.Pt.new(ox + 16.0, ch * 0.48),
+                        ui.canvas.Pt.new(ox + 44.0, 0.0),
+                        st,
+                    )
+                }
+                c.line(ui.canvas.Pt.new(0.0, ch - 1.5), ui.canvas.Pt.new(cw, ch - 1.5), st_soft)
+            }
+            .Uecl => {
+                // Emerald concentric arc lines (2 tris, 7 strokes)
+                paint_quad_tri(mut c, ui.canvas.Pt.new(cw * 0.58, 0.0), ui.canvas.Pt.new(cw, 0.0), ui.canvas.Pt.new(cw, ch), ui.canvas.Pt.new(cw * 0.48, ch), acc_wash)
+                let ox = cw * 0.92
+                let oy = ch * 0.88
+                for i in 0u64..6u64 {
+                    let r = ch * (0.35 + i.to_f32() * 0.24)
+                    c.arc(ui.canvas.Pt.new(ox, oy), r, std.f32.PI, std.f32.PI * 1.55, if i == 1u64 { st_med } else { st_thin })
+                }
+                c.line(ui.canvas.Pt.new(cw * 0.45, ch * 0.88), ui.canvas.Pt.new(cw, ch * 0.88), st_soft)
+            }
+            .WorldCup => {
+                // Gold globe meridians & arcs (2 tris, 10 strokes)
+                paint_quad_tri(mut c, ui.canvas.Pt.new(cw * 0.56, 0.0), ui.canvas.Pt.new(cw, 0.0), ui.canvas.Pt.new(cw, ch), ui.canvas.Pt.new(cw * 0.44, ch), acc_wash)
+                let gx = cw * 0.84
+                let gy = ch * 0.50
+                let gr = std.f32.max(ch * 0.46, 20.0)
+                c.arc(ui.canvas.Pt.new(gx, gy), gr, 0.0, std.f32.TAU, st_med)
+                c.line(ui.canvas.Pt.new(gx - gr, gy), ui.canvas.Pt.new(gx + gr, gy), st_thin)
+                c.line(ui.canvas.Pt.new(gx, gy - gr), ui.canvas.Pt.new(gx, gy + gr), st_thin)
+                c.quad_bezier(ui.canvas.Pt.new(gx, gy - gr), ui.canvas.Pt.new(gx - gr * 0.65, gy), ui.canvas.Pt.new(gx, gy + gr), st_thin)
+                c.quad_bezier(ui.canvas.Pt.new(gx, gy - gr), ui.canvas.Pt.new(gx + gr * 0.65, gy), ui.canvas.Pt.new(gx, gy + gr), st_thin)
+                c.quad_bezier(ui.canvas.Pt.new(gx - gr * 0.86, gy - gr * 0.46), ui.canvas.Pt.new(gx, gy - gr * 0.22), ui.canvas.Pt.new(gx + gr * 0.86, gy - gr * 0.46), st_soft)
+                c.quad_bezier(ui.canvas.Pt.new(gx - gr * 0.86, gy + gr * 0.46), ui.canvas.Pt.new(gx, gy + gr * 0.22), ui.canvas.Pt.new(gx + gr * 0.86, gy + gr * 0.46), st_soft)
+            }
+            .Epl => {
+                // Classic architectural football pitch lines (2 tris, 10 strokes)
+                paint_quad_tri(mut c, ui.canvas.Pt.new(cw * 0.54, 0.0), ui.canvas.Pt.new(cw, 0.0), ui.canvas.Pt.new(cw, ch), ui.canvas.Pt.new(cw * 0.46, ch), acc_wash)
+                let py0 = ch * 0.12
+                let py1 = ch * 0.88
+                let mid_x = cw * 0.68
+                let mid_y = ch * 0.50
+                c.line(ui.canvas.Pt.new(cw * 0.46, py0), ui.canvas.Pt.new(cw * 0.96, py0), st_thin)
+                c.line(ui.canvas.Pt.new(cw * 0.46, py1), ui.canvas.Pt.new(cw * 0.96, py1), st_thin)
+                c.line(ui.canvas.Pt.new(cw * 0.96, py0), ui.canvas.Pt.new(cw * 0.96, py1), st_thin)
+                c.line(ui.canvas.Pt.new(mid_x, py0), ui.canvas.Pt.new(mid_x, py1), st_thin)
+                c.arc(ui.canvas.Pt.new(mid_x, mid_y), ch * 0.24, 0.0, std.f32.TAU, st_med)
+                let bx = cw * 0.86
+                c.line(ui.canvas.Pt.new(bx, ch * 0.26), ui.canvas.Pt.new(cw * 0.96, ch * 0.26), st_soft)
+                c.line(ui.canvas.Pt.new(bx, ch * 0.26), ui.canvas.Pt.new(bx, ch * 0.74), st_soft)
+                c.line(ui.canvas.Pt.new(bx, ch * 0.74), ui.canvas.Pt.new(cw * 0.96, ch * 0.74), st_soft)
+            }
+            .LaLiga => {
+                // Sunlit diagonal architectural rays + corner arc (2 tris, 8 strokes)
+                paint_quad_tri(mut c, ui.canvas.Pt.new(cw * 0.55, 0.0), ui.canvas.Pt.new(cw, 0.0), ui.canvas.Pt.new(cw, ch), ui.canvas.Pt.new(cw * 0.42, ch), acc_wash)
+                let sx = cw * 0.96
+                let sy: f32 = 0.0
+                for i in 0u64..6u64 {
+                    let tx = cw * (0.44 + i.to_f32() * 0.10)
+                    c.line(ui.canvas.Pt.new(sx, sy), ui.canvas.Pt.new(tx, ch), if i == 2u64 { st_med } else { st_thin })
+                }
+                c.arc(ui.canvas.Pt.new(sx, sy), ch * 0.52, std.f32.PI * 0.5, std.f32.PI, st_soft)
+                c.arc(ui.canvas.Pt.new(sx, sy), ch * 0.88, std.f32.PI * 0.5, std.f32.PI, st_soft)
+            }
+            .SerieA => {
+                // Clean vertical stadium rib lines + classical arch (2 tris, 10 strokes)
+                paint_quad_tri(mut c, ui.canvas.Pt.new(cw * 0.56, 0.0), ui.canvas.Pt.new(cw, 0.0), ui.canvas.Pt.new(cw, ch), ui.canvas.Pt.new(cw * 0.56, ch), acc_wash)
+                for i in 0u64..8u64 {
+                    let rx = cw * (0.58 + i.to_f32() * 0.052)
+                    c.line(ui.canvas.Pt.new(rx, ch * 0.14), ui.canvas.Pt.new(rx, ch * 0.88), st_thin)
+                }
+                c.quad_bezier(ui.canvas.Pt.new(cw * 0.54, ch * 0.86), ui.canvas.Pt.new(cw * 0.76, ch * 0.06), ui.canvas.Pt.new(cw * 0.98, ch * 0.86), st_med)
+                c.line(ui.canvas.Pt.new(cw * 0.54, ch * 0.86), ui.canvas.Pt.new(cw * 0.98, ch * 0.86), st_soft)
+            }
+            .Bundesliga => {
+                // Bold subtle chevron rib stripes (2 tris, 12 strokes)
+                paint_quad_tri(mut c, ui.canvas.Pt.new(cw * 0.54, 0.0), ui.canvas.Pt.new(cw, 0.0), ui.canvas.Pt.new(cw, ch), ui.canvas.Pt.new(cw * 0.46, ch), acc_wash)
+                let mid_y = ch * 0.50
+                for i in 0u64..6u64 {
+                    let cx = cw * (0.52 + i.to_f32() * 0.078)
+                    let st = if i == 3u64 { st_med } else { st_thin }
+                    c.line(ui.canvas.Pt.new(cx - 14.0, 4.0), ui.canvas.Pt.new(cx + 8.0, mid_y), st)
+                    c.line(ui.canvas.Pt.new(cx + 8.0, mid_y), ui.canvas.Pt.new(cx - 14.0, ch - 4.0), st)
+                }
+            }
+            .Ligue1 => {
+                // Crisp geometric diamond lattice (2 tris, 10 strokes)
+                paint_quad_tri(mut c, ui.canvas.Pt.new(cw * 0.56, 0.0), ui.canvas.Pt.new(cw, 0.0), ui.canvas.Pt.new(cw, ch), ui.canvas.Pt.new(cw * 0.46, ch), acc_wash)
+                for i in 0u64..4u64 {
+                    let x = cw * (0.54 + i.to_f32() * 0.11)
+                    c.line(ui.canvas.Pt.new(x, 0.0), ui.canvas.Pt.new(x + ch * 0.7, ch), st_thin)
+                    c.line(ui.canvas.Pt.new(x + ch * 0.7, 0.0), ui.canvas.Pt.new(x, ch), st_thin)
+                }
+                c.line(ui.canvas.Pt.new(cw * 0.52, ch * 0.50), ui.canvas.Pt.new(cw * 0.98, ch * 0.50), st_soft)
+            }
+            .Mls => {
+                // Angled stadium stripes (2 tris, 9 strokes)
+                paint_quad_tri(mut c, ui.canvas.Pt.new(cw * 0.52, 0.0), ui.canvas.Pt.new(cw, 0.0), ui.canvas.Pt.new(cw, ch), ui.canvas.Pt.new(cw * 0.44, ch), acc_wash)
+                for i in 0u64..8u64 {
+                    let x = cw * (0.48 + i.to_f32() * 0.068)
+                    c.line(ui.canvas.Pt.new(x + 14.0, 0.0), ui.canvas.Pt.new(x - 10.0, ch), if i % 3u64 == 0u64 { st_med } else { st_thin })
+                }
+                c.line(ui.canvas.Pt.new(cw * 0.44, ch - 2.0), ui.canvas.Pt.new(cw, ch - 2.0), st_soft)
+            }
+            .Neutral => {
+                // Hybrid football pitch lines meeting a sleek racing kerb (12 tris, 9 strokes)
+                let mid_x = cw * 0.52
+                let mid_y = ch * 0.50
+                c.line(ui.canvas.Pt.new(cw * 0.34, ch * 0.14), ui.canvas.Pt.new(cw * 0.72, ch * 0.14), st_soft)
+                c.line(ui.canvas.Pt.new(cw * 0.34, ch * 0.86), ui.canvas.Pt.new(cw * 0.72, ch * 0.86), st_soft)
+                c.line(ui.canvas.Pt.new(mid_x, ch * 0.14), ui.canvas.Pt.new(mid_x, ch * 0.86), st_soft)
+                c.arc(ui.canvas.Pt.new(mid_x, mid_y), ch * 0.24, 0.0, std.f32.TAU, st_thin)
+                c.line(ui.canvas.Pt.new(cw * 0.70, 0.0), ui.canvas.Pt.new(cw * 0.64, ch), st_thin)
+                let kerb_y0 = ch - 5.5
+                let kerb_y1 = ch - 1.5
+                let seg_w = (cw * 0.32) / 6.0
+                let k_acc = ui.Color.with_alpha(p.accent, 0.36)
+                let k_wht = ui.Color.with_alpha(p.text, 0.22)
+                for i in 0u64..6u64 {
+                    let x0 = cw * 0.66 + i.to_f32() * seg_w
+                    let x1 = x0 + seg_w - 2.0
+                    let ink = if i % 2u64 == 0u64 { k_acc } else { k_wht }
+                    paint_quad_tri(
+                        mut c,
+                        ui.canvas.Pt.new(x0 + 2.0, kerb_y0),
+                        ui.canvas.Pt.new(x1 + 2.0, kerb_y0),
+                        ui.canvas.Pt.new(x1, kerb_y1),
+                        ui.canvas.Pt.new(x0, kerb_y1),
+                        ink,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/// D3D12 Canvas artwork for the Home Showcase banner (emerald football pitch + racing kerb for
+/// All/Football matching `home-dark.png`, or crimson asphalt + red-white kerb + telemetry for F1).
+/// Strictly bounded to `<= 32` strokes and `<= 32` triangles.
+pub fn draw_showcase_hero_canvas<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    theme: AccentTheme,
+    is_f1: bool,
+    w: f32,
+    h: f32,
+    p: Palette,
+) {
+    let safe_w = std.f32.max(w, 280.0)
+    let safe_h = std.f32.max(h, 120.0)
+    let f1_mode = is_f1 || (theme is .F1)
+    let is_dark = p.scheme is .Dark
+
+    let bg_col = if f1_mode {
+        if is_dark { color_hex(0x161113u32, 1.0) } else { color_hex(0xfaf2f2u32, 1.0) }
+    } else {
+        if is_dark { color_hex(0x0c1411u32, 1.0) } else { color_hex(0xf0f6f3u32, 1.0) }
+    }
+    let wrap_st = v.style(ui.Style {
+        bg: .Some(bg_col)
+        radius: 16.0
+        squircle: true
+        clip_children: true
+    })
+
+    v.canvas_static_styled(key, ui.Size { w: safe_w, h: safe_h }, wrap_st) { mut c =>
+        let cw = c.bounds.w
+        let ch = c.bounds.h
+
+        if f1_mode {
+            // Crimson asphalt atmospheric wash (4 tris)
+            let crim_hi = color_hex(0xff453au32, if is_dark { 0.14 } else { 0.10 })
+            let crim_lo = color_hex(0xff453au32, if is_dark { 0.05 } else { 0.03 })
+            paint_quad_tri(
+                mut c,
+                ui.canvas.Pt.new(cw * 0.44, 0.0),
+                ui.canvas.Pt.new(cw, 0.0),
+                ui.canvas.Pt.new(cw, ch),
+                ui.canvas.Pt.new(cw * 0.34, ch),
+                crim_lo,
+            )
+            paint_quad_tri(
+                mut c,
+                ui.canvas.Pt.new(cw * 0.66, 0.0),
+                ui.canvas.Pt.new(cw, 0.0),
+                ui.canvas.Pt.new(cw, ch * 0.84),
+                ui.canvas.Pt.new(cw * 0.56, ch * 0.84),
+                crim_hi,
+            )
+
+            // Curved red-and-white racing kerb sweeping bottom-right (10 segs = 20 tris)
+            let k_red = color_hex(0xff453au32, if is_dark { 0.78 } else { 0.70 })
+            let k_wht = ui.Color.with_alpha(p.text, if is_dark { 0.62 } else { 0.38 })
+            let x_start = cw * 0.52
+            let x_span = cw * 0.48
+            for i in 0u64..10u64 {
+                let t0 = i.to_f32() / 10.0
+                let t1 = (i.to_f32() + 0.86) / 10.0
+                let x0 = x_start + t0 * x_span
+                let x1 = x_start + t1 * x_span
+                let y0 = ch * (0.90 - t0 * t0 * 0.14)
+                let y1 = ch * (0.90 - t1 * t1 * 0.14)
+                let ink = if i % 2u64 == 0u64 { k_red } else { k_wht }
+                paint_quad_tri(
+                    mut c,
+                    ui.canvas.Pt.new(x0, y0 - 5.0),
+                    ui.canvas.Pt.new(x1, y1 - 5.0),
+                    ui.canvas.Pt.new(x1 - 2.0, y1 + 1.5),
+                    ui.canvas.Pt.new(x0 - 2.0, y0 + 1.5),
+                    ink,
+                )
+            }
+
+            // Sweeping telemetry & speed guide lines (8 strokes)
+            let st_red = ui.canvas.StrokeStyle { width: 2.0, ink: color_hex(0xff453au32, 0.52), caps: ui.CAP_ROUND }
+            let st_faint = ui.canvas.StrokeStyle { width: 1.1, ink: ui.Color.with_alpha(p.text, 0.12), caps: ui.CAP_ROUND }
+            let st_cut = ui.canvas.StrokeStyle { width: 1.3, ink: color_hex(0xff453au32, 0.28), caps: ui.CAP_ROUND }
+            c.line(ui.canvas.Pt.new(cw * 0.62, 0.0), ui.canvas.Pt.new(cw * 0.54, ch), st_cut)
+            c.line(ui.canvas.Pt.new(cw * 0.65, 0.0), ui.canvas.Pt.new(cw * 0.57, ch), st_faint)
+            c.cubic_bezier(
+                ui.canvas.Pt.new(cw * 0.36, ch * 0.78),
+                ui.canvas.Pt.new(cw * 0.56, ch * 0.24),
+                ui.canvas.Pt.new(cw * 0.74, ch * 0.66),
+                ui.canvas.Pt.new(cw * 0.96, ch * 0.18),
+                st_red,
+            )
+            c.quad_bezier(
+                ui.canvas.Pt.new(cw * 0.40, ch * 0.84),
+                ui.canvas.Pt.new(cw * 0.68, ch * 0.42),
+                ui.canvas.Pt.new(cw * 0.98, ch * 0.34),
+                st_faint,
+            )
+            c.line(ui.canvas.Pt.new(cw * 0.06, ch * 0.88), ui.canvas.Pt.new(cw * 0.52, ch * 0.88), st_faint)
+        } else {
+            // Emerald stadium pitch + motorsport kerb hybrid matching `home-dark.png`
+            let turf_tint = color_hex(0x22c55eu32, if is_dark { 0.08 } else { 0.06 })
+            let turf_glow = color_hex(0x22c55eu32, if is_dark { 0.13 } else { 0.09 })
+            paint_quad_tri(
+                mut c,
+                ui.canvas.Pt.new(cw * 0.48, 0.0),
+                ui.canvas.Pt.new(cw, 0.0),
+                ui.canvas.Pt.new(cw, ch),
+                ui.canvas.Pt.new(cw * 0.40, ch),
+                turf_tint,
+            )
+            paint_quad_tri(
+                mut c,
+                ui.canvas.Pt.new(cw * 0.64, 0.0),
+                ui.canvas.Pt.new(cw, 0.0),
+                ui.canvas.Pt.new(cw, ch * 0.82),
+                ui.canvas.Pt.new(cw * 0.58, ch * 0.82),
+                turf_glow,
+            )
+
+            // Architectural football pitch lines (center circle, halfway, right penalty box: 14 strokes)
+            let p_ink = ui.Color.with_alpha(p.text, if is_dark { 0.11 } else { 0.13 })
+            let p_em = color_hex(0x34d399u32, if is_dark { 0.24 } else { 0.22 })
+            let st_pitch = ui.canvas.StrokeStyle { width: 1.2, ink: p_ink, caps: ui.CAP_ROUND }
+            let st_cut = ui.canvas.StrokeStyle { width: 1.5, ink: p_em, caps: ui.CAP_ROUND }
+            let py0 = ch * 0.08
+            let py1 = ch * 0.92
+            let mid_x = cw * 0.30
+            let mid_y = ch * 0.50
+            let box_r = cw * 0.56
+            c.line(ui.canvas.Pt.new(cw * 0.04, py0), ui.canvas.Pt.new(box_r, py0), st_pitch)
+            c.line(ui.canvas.Pt.new(cw * 0.04, py1), ui.canvas.Pt.new(box_r, py1), st_pitch)
+            c.line(ui.canvas.Pt.new(box_r, py0), ui.canvas.Pt.new(box_r, py1), st_pitch)
+            c.line(ui.canvas.Pt.new(mid_x, py0), ui.canvas.Pt.new(mid_x, py1), st_pitch)
+            c.arc(ui.canvas.Pt.new(mid_x, mid_y), ch * 0.22, 0.0, std.f32.TAU, st_pitch)
+            c.arc(ui.canvas.Pt.new(mid_x, mid_y), 2.0, 0.0, std.f32.TAU, st_pitch)
+            // Penalty area + 6-yard box
+            let pen_l = box_r - cw * 0.085
+            let six_l = box_r - cw * 0.032
+            c.line(ui.canvas.Pt.new(pen_l, ch * 0.26), ui.canvas.Pt.new(box_r, ch * 0.26), st_pitch)
+            c.line(ui.canvas.Pt.new(pen_l, ch * 0.26), ui.canvas.Pt.new(pen_l, ch * 0.74), st_pitch)
+            c.line(ui.canvas.Pt.new(pen_l, ch * 0.74), ui.canvas.Pt.new(box_r, ch * 0.74), st_pitch)
+            c.line(ui.canvas.Pt.new(six_l, ch * 0.38), ui.canvas.Pt.new(box_r, ch * 0.38), st_pitch)
+            c.line(ui.canvas.Pt.new(six_l, ch * 0.38), ui.canvas.Pt.new(six_l, ch * 0.62), st_pitch)
+            c.line(ui.canvas.Pt.new(six_l, ch * 0.62), ui.canvas.Pt.new(box_r, ch * 0.62), st_pitch)
+            // Angled divider line + subtle horizontal crest guide
+            c.line(ui.canvas.Pt.new(cw * 0.65, 0.0), ui.canvas.Pt.new(cw * 0.59, ch), st_cut)
+            c.line(ui.canvas.Pt.new(cw * 0.56, ch * 0.62), ui.canvas.Pt.new(cw * 0.96, ch * 0.62), st_pitch)
+
+            // Sweeping curved green-and-white racing kerb along bottom-right (10 segs = 20 tris)
+            let k_em = color_hex(0x22c55eu32, if is_dark { 0.76 } else { 0.66 })
+            let k_wht = ui.Color.with_alpha(p.text, if is_dark { 0.66 } else { 0.42 })
+            let x_start = cw * 0.56
+            let x_span = cw * 0.44
+            for i in 0u64..10u64 {
+                let t0 = i.to_f32() / 10.0
+                let t1 = (i.to_f32() + 0.86) / 10.0
+                let x0 = x_start + t0 * x_span
+                let x1 = x_start + t1 * x_span
+                let y0 = ch * (0.91 - t0 * t0 * 0.14)
+                let y1 = ch * (0.91 - t1 * t1 * 0.14)
+                let ink = if i % 2u64 == 0u64 { k_em } else { k_wht }
+                paint_quad_tri(
+                    mut c,
+                    ui.canvas.Pt.new(x0, y0 - 4.5),
+                    ui.canvas.Pt.new(x1, y1 - 4.5),
+                    ui.canvas.Pt.new(x1 - 2.0, y1 + 1.5),
+                    ui.canvas.Pt.new(x0 - 2.0, y0 + 1.5),
+                    ink,
+                )
             }
         }
     }

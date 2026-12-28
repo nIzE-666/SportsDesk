@@ -650,3 +650,188 @@ pub fn draw_stint_bars<Msg>(
         }
     }
 }
+
+priv struct F1CompareDriverTrack {
+    label: str
+    color: ui.Color
+    rounds: Vec<f32>
+    points: Vec<f32>
+    last_pts: f64
+}
+
+/// Multi-driver Formula 1 cumulative championship points progression chart across Grand Prix rounds.
+/// Layers one canvas per driver to remain strictly inside `CTX_STROKES = 256` and `CTX_TRIS = 128`.
+pub fn draw_f1_compare_chart<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    width: f32,
+    height: f32,
+    p: Palette,
+    points: [sportsdesk.domain.F1ComparePoint],
+    driver_ids: [str],
+    driver_labels: [str],
+) {
+    let safe_w = std.f32.max(width, 200.0)
+    let safe_h = std.f32.max(height, 130.0)
+    let muted_st = st_muted(mut v, p)
+    let mono_st = st_mono_stat(mut v, p)
+    let sub_st = st_subhead(mut v, p)
+    let plot_st = v.style(ui.Style {
+        bg: .Some(p.surface2)
+        border: .Some(p.glass_border)
+        border_w: 1.0
+        radius: 12.0
+        squircle: true
+        clip_children: true
+    })
+
+    let tracks: Vec<F1CompareDriverTrack> = []
+    let min_round: f32 = 1.0e9
+    let max_round: f32 = 0.0
+    let max_pts: f32 = 10.0
+
+    let dlim = if driver_ids.len() > 6u64 { 6u64 } else { driver_ids.len() }
+    for di in 0u64..dlim {
+        let want = sportsdesk.domain.ascii_lower(driver_ids[di].trim())
+        if want.is_empty() { continue }
+        let matched: Vec<sportsdesk.domain.F1ComparePoint> = []
+        for pt in points {
+            if sportsdesk.domain.ascii_lower(pt.driver_id.trim()) == want {
+                matched.push(pt.clone())
+            }
+        }
+        if matched.is_empty() { continue }
+        matched.sort_by { a, b =>
+            if a.round < b.round { .Less } else if a.round > b.round { .Greater } else { .Equal }
+        }
+        let rs: Vec<f32> = []
+        let ps: Vec<f32> = []
+        let last_v: f64 = 0.0
+        for pt in matched {
+            let rf = pt.round.to_f32()
+            let pf = if std.f64.is_finite(pt.cumulative_points) { pt.cumulative_points.to_f32() } else { 0.0 }
+            if rf < min_round { min_round = rf }
+            if rf > max_round { max_round = rf }
+            if pf > max_pts { max_pts = pf }
+            rs.push(rf)
+            ps.push(pf)
+            last_v = pt.cumulative_points
+        }
+        let lbl = if di < driver_labels.len() && !driver_labels[di].trim().is_empty() {
+            driver_labels[di].clone()
+        } else {
+            sportsdesk.domain.f1_driver_name_ru(driver_ids[di])
+        }
+        let col = if di == 0u64 { p.accent } else { chart_color(p, di) }
+        tracks.push(F1CompareDriverTrack {
+            label: lbl
+            color: col
+            rounds: rs
+            points: ps
+            last_pts: last_v
+        })
+    }
+
+    if tracks.is_empty() {
+        v.col(key, ui.Box { w: ui.Sizing.fixed(safe_w), style: plot_st, pad: ui.Insets.all(14.0), align: .Center, justify: .Center }) { mut v =>
+            v.text("empty", "Нет данных по очкам выбранных пилотов", muted_st)
+        }
+        return
+    }
+
+    let x_min = if min_round <= max_round { min_round } else { 1.0 }
+    let x_max = if max_round > x_min { max_round } else { x_min + 1.0 }
+    let y_max = std.f32.max(10.0, max_pts * 1.10)
+    let pad_l: f32 = 12.0
+    let pad_r: f32 = 12.0
+    let pad_t: f32 = 12.0
+    let pad_b: f32 = 12.0
+    let plot_w = std.f32.max(20.0, safe_w - pad_l - pad_r)
+    let plot_h = std.f32.max(20.0, safe_h - pad_t - pad_b)
+
+    let first_r = x_min.to_u64()
+    let last_r = max_round.to_u64()
+
+    v.col(key, ui.Box { gap: 8.0 }) { mut v =>
+        v.row("cmp_hdr", ui.Box { w: ui.Sizing.fixed(safe_w), justify: .SpaceBetween, align: .Center }) { mut v =>
+            v.text_box("t", "Накопленные очки чемпионата по этапам", ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
+            v.text_box("mx", "Лидер: ${fmt_f64_fixed(max_pts.to_f64(), 0u64)} очк.", ui.Sizing.hug(), ui.Sizing.hug(), mono_st)
+        }
+
+        v.stack("cmp_plot", ui.Box { w: ui.Sizing.fixed(safe_w), h: ui.Sizing.fixed(safe_h), style: plot_st }) { mut v =>
+            // Grid layer: 5 horizontal lines + up to 24 round ticks = max 29 strokes (< 256).
+            v.canvas_static("cmp_grid", ui.Size { w: safe_w, h: safe_h }) { mut c =>
+                let grid_st = ui.canvas.StrokeStyle { width: 1.0, ink: ui.Color.with_alpha(p.border_strong, 0.55) }
+                for gi in 0u64..5u64 {
+                    let y = pad_t + (gi.to_f32() / 4.0) * plot_h
+                    c.line(ui.canvas.Pt.new(pad_l, y), ui.canvas.Pt.new(pad_l + plot_w, y), grid_st)
+                }
+                let tick_st = ui.canvas.StrokeStyle { width: 1.0, ink: ui.Color.with_alpha(p.border_strong, 0.25) }
+                let span_r = if last_r >= first_r { last_r - first_r } else { 0u64 }
+                let step_r: u64 = if span_r > 23u64 { (span_r + 22u64) / 23u64 } else { 1u64 }
+                let r_cur = first_r
+                let ticks: u64 = 0u64
+                while r_cur <= last_r && ticks < 24u64 {
+                    let rx = map_x(r_cur.to_f32(), x_min, x_max, pad_l, plot_w)
+                    c.line(ui.canvas.Pt.new(rx, pad_t), ui.canvas.Pt.new(rx, pad_t + plot_h), tick_st)
+                    r_cur += step_r
+                    ticks += 1u64
+                }
+            }
+
+            // One canvas per compared driver (max ~120 strokes << 256).
+            for ti in 0u64..tracks.len() {
+                v.canvas_static("drv_$ti", ui.Size { w: safe_w, h: safe_h }) { mut c =>
+                    let n = tracks[ti].rounds.len()
+                    let col = tracks[ti].color
+                    let line_st = ui.canvas.StrokeStyle { width: 2.4, ink: col, caps: ui.CAP_ROUND }
+                    let dot_st = ui.canvas.StrokeStyle { width: 3.4, ink: col }
+                    let step: u64 = if n > 60u64 { (n + 59u64) / 60u64 } else { 1u64 }
+                    let has_prev = false
+                    let prev = ui.canvas.Pt.new(0.0, 0.0)
+                    let idx: u64 = 0u64
+                    let drawn: u64 = 0u64
+                    while idx < n && drawn < 60u64 {
+                        let pt = ui.canvas.Pt.new(
+                            map_x(tracks[ti].rounds[idx], x_min, x_max, pad_l, plot_w),
+                            map_y(tracks[ti].points[idx], 0.0, y_max, pad_t, plot_h),
+                        )
+                        if has_prev {
+                            c.line(prev, pt, line_st)
+                        }
+                        if n <= 30u64 {
+                            c.arc(pt, 2.0, 0.0, std.f32.TAU, dot_st)
+                        }
+                        prev = pt
+                        has_prev = true
+                        idx += step
+                        drawn += 1u64
+                    }
+                    if has_prev {
+                        c.arc(prev, 3.0, 0.0, std.f32.TAU, dot_st)
+                    }
+                }
+            }
+        }
+
+        v.row("cmp_axis", ui.Box { w: ui.Sizing.fixed(safe_w), justify: .SpaceBetween, align: .Center }) { mut v =>
+            v.text_box("r0", "Этап $first_r", ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
+            if last_r > first_r + 1u64 {
+                let mid_r = (first_r + last_r) / 2u64
+                v.text_box("rm", "Этап $mid_r", ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
+            }
+            v.text_box("r1", "Этап $last_r", ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
+        }
+
+        v.row("cmp_legend", ui.Box { gap: 14.0, align: .Center }) { mut v =>
+            for ti in 0u64..tracks.len() {
+                let sw_st = v.style(ui.Style { bg: .Some(tracks[ti].color), radius: 999.0, corners: ui.CornerShape.Circle })
+                v.row_ix(ti, ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 6.0, align: .Center }) { mut v =>
+                    v.rect("sw", ui.Box { w: ui.Sizing.fixed(8.0), h: ui.Sizing.fixed(8.0), style: sw_st })
+                    v.text_box("lbl", tracks[ti].label, ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
+                    v.text_box("val", "${fmt_f64_fixed(tracks[ti].last_pts, 0u64)} очк.", ui.Sizing.hug(), ui.Sizing.hug(), mono_st)
+                }
+            }
+        }
+    }
+}

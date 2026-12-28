@@ -1,15 +1,80 @@
 /// SportsDesk 3.0 — Native Direct3D 12 Multi-Window Application Entrypoint.
 /// Owns all `linear` host resources (`ui.Window`, `std.sync.Channel`, `IoActor` task)
 /// strictly as local variables with `defer` cleanup while keeping `AppState` purely `Discard`.
+/// Runs clean live real-data startup, 960×540 30fps D3D12 video + live waveOut audio,
+/// continuous ambient audio, close-to-tray, customizable global hotkey, Cyrillic Ctrl+Л search,
+/// and a 14-shot automated Direct3D 12 offscreen `--render-tour`.
 namespace sportsdesk.app
 
-priv const VIDEO_W: u64 = 640u64
-priv const VIDEO_H: u64 = 360u64
-priv const VIDEO_BYTES: u64 = 640u64 * 360u64 * 4u64
+priv const VIDEO_W: u64 = 960u64
+priv const VIDEO_H: u64 = 540u64
+priv const VIDEO_BYTES: u64 = 960u64 * 540u64 * 4u64
 priv const HOTKEY_MINI_ID: u32 = 1u32
 
 // ---------------------------------------------------------------------------
-// Synthetic Broadcast Test Card (BGRA8) for `--render-tour` Watch Screenshot
+// Global Shortcut Parser (Windows Win32 VK + pkg/ui Mods Mapping)
+// ---------------------------------------------------------------------------
+
+/// Parses a human-readable global shortcut string (e.g. `"Ctrl+Shift+L"`, `"Alt+F9"`,
+/// `"Win+Ctrl+0"`) into a Win32 virtual key code and `ui.Mods` mask (`cmd`=Ctrl,
+/// `shift`=Shift, `opt`=Alt, `ctrl`=Win). Falls back to `Ctrl+Shift+L` (`76u32`) on invalid input.
+pub fn parse_global_hotkey(shortcut: str) -> (u32, ui.Mods) {
+    let fallback_vk: u32 = 76u32
+    let fallback_mods = ui.Mods { cmd: true, shift: true }
+    let trimmed = shortcut.trim()
+    if trimmed.is_empty() {
+        return (fallback_vk, fallback_mods)
+    }
+
+    let mod_ctrl = false
+    let mod_shift = false
+    let mod_alt = false
+    let mod_win = false
+    let vk: u32 = 0u32
+
+    let parts = trimmed.split("+")
+    for raw_tok in parts {
+        let tok = sportsdesk.domain.ascii_lower(raw_tok.trim())
+        if tok.is_empty() { continue }
+        match tok {
+            "ctrl" | "control" => { mod_ctrl = true }
+            "shift" => { mod_shift = true }
+            "alt" | "opt" | "option" => { mod_alt = true }
+            "win" | "super" | "meta" | "cmd" | "command" => { mod_win = true }
+            "f1" => { vk = 112u32 }
+            "f2" => { vk = 113u32 }
+            "f3" => { vk = 114u32 }
+            "f4" => { vk = 115u32 }
+            "f5" => { vk = 116u32 }
+            "f6" => { vk = 117u32 }
+            "f7" => { vk = 118u32 }
+            "f8" => { vk = 119u32 }
+            "f9" => { vk = 120u32 }
+            "f10" => { vk = 121u32 }
+            "f11" => { vk = 122u32 }
+            "f12" => { vk = 123u32 }
+            _ => {
+                if tok.len() == 1u64 {
+                    let b = tok.byte(0u64)
+                    if b >= 'a' && b <= 'z' {
+                        vk = (b - 'a' + 65u8).to_u32()
+                    } else if b >= '0' && b <= '9' {
+                        vk = b.to_u32()
+                    }
+                }
+            }
+        }
+    }
+
+    let has_mod = mod_ctrl || mod_shift || mod_alt || mod_win
+    if vk == 0u32 || (!has_mod && vk < 112u32) {
+        return (fallback_vk, fallback_mods)
+    }
+    (vk, ui.Mods { cmd: mod_ctrl, shift: mod_shift, opt: mod_alt, ctrl: mod_win })
+}
+
+// ---------------------------------------------------------------------------
+// Synthetic Broadcast Test Card (BGRA8 960x540) for `--render-tour` Watch Shot
 // ---------------------------------------------------------------------------
 
 priv fn build_broadcast_test_card_bgra(w: u64, h: u64) -> Vec<u8> {
@@ -17,7 +82,7 @@ priv fn build_broadcast_test_card_bgra(w: u64, h: u64) -> Vec<u8> {
     for y in 0u64..h {
         for x in 0u64..w {
             let is_pitch = y >= h / 3u64
-            let stripe = ((x / 40u64) % 2u64) == 0u64
+            let stripe = ((x / 60u64) % 2u64) == 0u64
             let cr: u8 = 18u8
             let cg: u8 = 26u8
             let cb: u8 = 44u8
@@ -25,28 +90,26 @@ priv fn build_broadcast_test_card_bgra(w: u64, h: u64) -> Vec<u8> {
                 cr = if stripe { 22u8 } else { 28u8 }
                 cg = if stripe { 98u8 } else { 112u8 }
                 cb = if stripe { 54u8 } else { 62u8 }
-                // White touchline & halfway markers
-                let on_top_line = y == h / 3u64 + 14u64 && x > 40u64 && x < w - 40u64
-                let on_mid = x == w / 2u64 && y > h / 3u64 + 14u64 && y < h - 24u64
+                let on_top_line = y == h / 3u64 + 20u64 && x > 60u64 && x < w - 60u64
+                let on_mid = x == w / 2u64 && y > h / 3u64 + 20u64 && y < h - 32u64
                 if on_top_line || on_mid {
                     cr = 232u8
                     cg = 240u8
                     cb = 246u8
                 }
             } else {
-                // Stadium floodlight gradient sky + score bug band at top-left
                 let sky_t = (y * 3u64 * 60u64) / h
                 cr = (16u64 + sky_t / 4u64).to_u8()
                 cg = (22u64 + sky_t / 2u64).to_u8()
                 cb = (42u64 + sky_t).to_u8()
-                if x >= 24u64 && x <= 216u64 && y >= 18u64 && y <= 50u64 {
+                if x >= 36u64 && x <= 320u64 && y >= 26u64 && y <= 74u64 {
                     cr = 20u8
                     cg = 22u8
                     cb = 28u8
-                    if x >= 24u64 && x <= 30u64 {
+                    if x >= 36u64 && x <= 44u64 {
                         cr = 255u8
-                        cg = 97u8
-                        cb = 91u8
+                        cg = 69u8
+                        cb = 58u8
                     }
                 }
             }
@@ -69,7 +132,13 @@ priv fn state_to_persisted_bundle(s: AppState) -> sportsdesk.core.PersistedBundl
     settings.atmosphere = s.atmosphere.clone()
     settings.onboarding = s.onboarding
     settings.notifications = s.policy.clone()
-    settings.global_hotkey = s.input_shortcut.clone()
+    settings.selected_league = s.selected_comp_id.clone()
+    settings.watch_view = if s.watch_grid { "grid" } else { "list" }
+    settings.global_hotkey = if !s.settings.global_hotkey.trim().is_empty() {
+        s.settings.global_hotkey.clone()
+    } else {
+        s.input_shortcut.clone()
+    }
     settings.video_preset = s.video_preset.clone()
 
     let prios: Vec<sportsdesk.core.ProfileEntry> = []
@@ -115,6 +184,7 @@ priv fn persisted_bundle_has_user_data(b: sportsdesk.core.PersistedBundle) -> bo
         || !b.settings.favorite_team_ids.is_empty()
         || !b.settings.favorite_team_names.is_empty()
         || !b.settings.favorite_f1_drivers.is_empty()
+        || !b.settings.favorite_f1_teams.is_empty()
         || !b.spoilers.entries.is_empty()
         || !b.diary.entries.is_empty()
         || !b.tactics.schemes.is_empty()
@@ -131,7 +201,7 @@ priv fn persisted_bundle_has_user_data(b: sportsdesk.core.PersistedBundle) -> bo
 }
 
 priv fn apply_persisted_bundle(mut s: AppState, b: sportsdesk.core.PersistedBundle) {
-    let replace_all = s.has_bootstrapped || persisted_bundle_has_user_data(b)
+    let replace_all = s.is_live_mode || s.has_bootstrapped || persisted_bundle_has_user_data(b)
 
     s.favorite_players = b.favorite_players.clone()
     s.watch_recents = b.watch_recents.clone()
@@ -150,6 +220,7 @@ priv fn apply_persisted_bundle(mut s: AppState, b: sportsdesk.core.PersistedBund
         s.settings = b.settings.clone()
         s.modules = b.settings.modules
         s.atmosphere = b.settings.atmosphere.clone()
+        s.reduced_motion = s.atmosphere.motion_pref == "reduced" || s.atmosphere.motion_pref == "off"
         s.onboarding = b.settings.onboarding
         s.policy = b.settings.notifications.clone()
         s.spoilers = b.spoilers.clone()
@@ -178,7 +249,6 @@ priv fn apply_persisted_bundle(mut s: AppState, b: sportsdesk.core.PersistedBund
         }
         s.planner_priorities = prios
     } else {
-        // Fresh install without saved profile: keep rich offline demo collections while syncing defaults.
         s.settings.theme_scheme = b.settings.theme_scheme.clone()
         s.settings.density = b.settings.density.clone()
         s.settings.timezone = b.settings.timezone.clone()
@@ -188,11 +258,17 @@ priv fn apply_persisted_bundle(mut s: AppState, b: sportsdesk.core.PersistedBund
         s.settings.video_preset = b.settings.video_preset.clone()
         s.modules = b.settings.modules
         s.atmosphere = b.settings.atmosphere.clone()
+        s.reduced_motion = s.atmosphere.motion_pref == "reduced" || s.atmosphere.motion_pref == "off"
         s.policy = b.settings.notifications.clone()
         s.settings.modules = s.modules
         s.settings.atmosphere = s.atmosphere.clone()
         s.settings.notifications = s.policy.clone()
     }
+
+    if !b.settings.selected_league.is_empty() && sportsdesk.domain.find_competition(b.settings.selected_league).is_some() {
+        s.selected_comp_id = b.settings.selected_league.clone()
+    }
+    s.watch_grid = s.settings.watch_view != "list"
 
     if !b.settings.global_hotkey.is_empty() {
         s.input_shortcut = b.settings.global_hotkey.clone()
@@ -241,6 +317,35 @@ priv fn preset_code(name: str) -> u32 {
     }
 }
 
+/// Scales signed 16-bit little-endian PCM samples by `clamp(volume, 0.0, 1.0)`.
+pub fn scale_pcm16_le(pcm: [u8], volume: f64) -> Vec<u8> {
+    let gain = if std.f64.is_finite(volume) {
+        std.f64.clamp(volume, 0.0, 1.0)
+    } else {
+        1.0
+    }
+    let n = pcm.len()
+    let out = std.bytes.Bytes.with_capacity(n)
+    let i: u64 = 0u64
+    while i + 1u64 < n {
+        let raw_u16: u16 = pcm[i].to_u16() + pcm[i + 1u64].to_u16() * 256u16
+        let signed_val: i64 = if raw_u16 >= 32768u16 {
+            raw_u16.to_i64() - 65536
+        } else {
+            raw_u16.to_i64()
+        }
+        let scaled = std.f64.round(std.f64.clamp(signed_val.to_f64() * gain, -32768.0, 32767.0)).to_i64()
+        let out_u16: u16 = if scaled < 0 {
+            (scaled + 65536).to_u16()
+        } else {
+            scaled.to_u16()
+        }
+        out.push_u16_le(out_u16)
+        i += 2u64
+    }
+    out.into_vec()
+}
+
 priv fn build_h2h(home_id: str, away_id: str, ms: [sportsdesk.domain.Match]) -> MatchH2H {
     let hw: u64 = 0u64
     let dr: u64 = 0u64
@@ -260,6 +365,84 @@ priv fn build_h2h(home_id: str, away_id: str, ms: [sportsdesk.domain.Match]) -> 
         }
     }
     MatchH2H { home_wins: hw, draws: dr, away_wins: aw, matches: out }
+}
+
+// ---------------------------------------------------------------------------
+// Custom Window Event Poller (Hotkey, Close-to-Tray, Cyrillic Ctrl+Л, Space, Esc)
+// ---------------------------------------------------------------------------
+
+priv fn poll_sportsdesk_window(
+    mut sh: ui.Window,
+    wait_ms: u64,
+    mut ev: [ui.engine.HostEvent],
+    mut w: ui.Scene<Msg>,
+    mut state: AppState,
+    text: ui.OutlineText,
+) -> bool needs { ui.WindowHost } {
+    let n = sh.poll_window(wait_ms, mut ev, mut w, text)
+    for i in 0u64..n {
+        let cur = ev[i]
+        if cur.kind == ui.engine.EV_HOTKEY && cur.a.to_u32() == HOTKEY_MINI_ID {
+            state.mini_open = !state.mini_open
+            w.invalidate()
+            continue
+        }
+        if cur.kind == ui.engine.EV_QUIT {
+            if state.settings.close_to_tray {
+                sh.set_visible(false)
+                continue
+            } else {
+                return false
+            }
+        }
+        if cur.kind == ui.engine.EV_KEY {
+            if sh.event_input(cur, 0.0, 0.0) is .Some(ui.Input.Key { key, mods }) {
+                if mods.cmd && !mods.shift && !mods.opt && !mods.ctrl {
+                    if key is ui.KeyIn.Char { ch } {
+                        // Ctrl+K (107 / 75) OR Cyrillic Ctrl+Л (1083 / 1051)
+                        if ch == 107u32 || ch == 75u32 || ch == 1083u32 || ch == 1051u32 {
+                            if (cur.mods & ui.engine.MOD_REPEAT) == 0u32 {
+                                apply_msg(mut state, Msg.ToggleSearch)
+                                w.invalidate()
+                            }
+                            continue
+                        }
+                    }
+                }
+                if key is ui.KeyIn.Escape {
+                    if state.search_open || state.events_open || state.diary_editor_open || state.wizard_open || state.celebration.is_some() {
+                        apply_msg(mut state, Msg.EscapePressed)
+                        w.invalidate()
+                        continue
+                    }
+                }
+                if key is ui.KeyIn.Space {
+                    if (state.section is .My)
+                        && (state.my_tab is .Games)
+                        && (state.games_tab is .StartLights)
+                        && !state.search_open
+                        && !state.events_open
+                        && !state.wizard_open
+                    {
+                        if (cur.mods & ui.engine.MOD_REPEAT) == 0u32 {
+                            apply_msg(mut state, Msg.StartLightsClick)
+                            w.invalidate()
+                        }
+                        continue
+                    }
+                }
+            }
+        }
+        let alive = sh.route_event_with(cur, mut w, mut state, draw_main_window, on_ui_msg)
+        if !alive {
+            if state.settings.close_to_tray {
+                sh.set_visible(false)
+            } else {
+                return false
+            }
+        }
+    }
+    true
 }
 
 // ---------------------------------------------------------------------------
@@ -293,9 +476,25 @@ priv fn dispatch_pending_actions(
                     year: s.selected_f1_season.clone()
                     force: true
                 })
+                if s.selected_match_id is .Some(mid) {
+                    let _ = cmd_ch.try_send(sportsdesk.core.IoCmd.LoadMatchDetail {
+                        match_id: mid.clone()
+                        force: true
+                    })
+                }
+                if s.section is .Football && s.football_tab is .Players {
+                    let rec = recent_finished_match_ids(s, s.selected_comp_id)
+                    let _ = cmd_ch.try_send(sportsdesk.core.IoCmd.LoadPlayers {
+                        comp_id: s.selected_comp_id.clone()
+                        recent_match_ids: rec
+                    })
+                }
             }
             .RefreshLive => {
                 let _ = cmd_ch.try_send(sportsdesk.core.IoCmd.RefreshLiveFeed)
+            }
+            .LoadHomeWeek { disabled_leagues, force } => {
+                let _ = cmd_ch.try_send(sportsdesk.core.IoCmd.LoadHomeWeek { disabled_leagues, force })
             }
             .LoadCompetition { comp_id } => {
                 let _ = cmd_ch.try_send(sportsdesk.core.IoCmd.LoadCompetition { comp_id, force: false })
@@ -307,14 +506,17 @@ priv fn dispatch_pending_actions(
                 })
                 let _ = cmd_ch.try_send(sportsdesk.core.IoCmd.WatchMatch { match_id })
             }
-            .LoadMatchH2H { match_id, .. } => {
-                let _ = cmd_ch.try_send(sportsdesk.core.IoCmd.LoadMatchDetail { match_id, force: false })
+            .LoadPlayers { comp_id, recent_match_ids } => {
+                let _ = cmd_ch.try_send(sportsdesk.core.IoCmd.LoadPlayers { comp_id, recent_match_ids })
             }
             .UnwatchMatch => {
                 let _ = cmd_ch.try_send(sportsdesk.core.IoCmd.UnwatchMatch)
             }
             .LoadF1Season { season } => {
                 let _ = cmd_ch.try_send(sportsdesk.core.IoCmd.LoadF1 { year: season, force: false })
+            }
+            .LoadF1Round { season, round, force } => {
+                let _ = cmd_ch.try_send(sportsdesk.core.IoCmd.LoadF1Round { year: season, round, force })
             }
             .LoadF1Session { season, round } => {
                 let _ = cmd_ch.try_send(sportsdesk.core.IoCmd.LoadF1Session {
@@ -367,10 +569,17 @@ priv fn dispatch_pending_actions(
             .MarkEventsRead => {
                 let _ = cmd_ch.try_send(sportsdesk.core.IoCmd.MarkEventsRead { ids: [] })
             }
+            .ClearEvents => {
+                let _ = cmd_ch.try_send(sportsdesk.core.IoCmd.ClearEvents)
+            }
             .DismissCatchUp => {
                 let _ = cmd_ch.try_send(sportsdesk.core.IoCmd.DismissCatchup)
             }
             .VideoPlay { url, preset, .. } => {
+                if s.atmosphere.ambient_enabled && s.atmosphere.video_policy == "pause" {
+                    sportsdesk.win32.AudioOut.stop_ambient()
+                    s.ambient_playing = false
+                }
                 if sportsdesk.win32.VideoHost.has_ffmpeg() && !url.is_empty() {
                     sportsdesk.win32.VideoHost.stop()
                     video_seq = 0u64
@@ -382,6 +591,7 @@ priv fn dispatch_pending_actions(
                         preset_code(preset),
                     )
                     if ok {
+                        sportsdesk.win32.VideoHost.set_volume(s.video_volume.to_f64(), s.video_muted)
                         s.video_state = .Loading
                         s.video_playing = true
                         s.video_error = ""
@@ -400,42 +610,60 @@ priv fn dispatch_pending_actions(
                 sportsdesk.win32.VideoHost.stop()
                 video_seq = 0u64
                 active_video_url = ""
+                if s.atmosphere.ambient_enabled && !s.ambient_playing && s.atmosphere.video_policy == "pause" {
+                    let pcm = sportsdesk.domain.synth_ambient_slice(s.atmosphere.ambient_kind, 1u64)
+                    if sportsdesk.win32.AudioOut.start_ambient(pcm.view_of(), 44100u32, 1u32, s.atmosphere.volume) {
+                        s.ambient_playing = true
+                    }
+                }
             }
-            .VideoSetVolume { .. } => ()
+            .VideoSetVolume { volume, muted } => {
+                sportsdesk.win32.VideoHost.set_volume(volume.to_f64(), muted)
+            }
             .VideoSetPreset { preset } => {
                 if s.video_playing && !active_video_url.is_empty() && sportsdesk.win32.VideoHost.has_ffmpeg() {
                     sportsdesk.win32.VideoHost.stop()
                     video_seq = 0u64
-                    let _ = sportsdesk.win32.VideoHost.start(
+                    let ok = sportsdesk.win32.VideoHost.start(
                         active_video_url,
                         VIDEO_W.to_u32(),
                         VIDEO_H.to_u32(),
                         preset_code(preset),
                     )
+                    if ok {
+                        sportsdesk.win32.VideoHost.set_volume(s.video_volume.to_f64(), s.video_muted)
+                    }
                 }
             }
-            .AudioPlayCue { kind, .. } => {
-                let pcm = if kind == "radio" || kind == "radio_beep" {
+            .AudioPlayCue { kind, volume } => {
+                let raw_pcm = if kind == "radio" || kind == "radio_beep" {
                     sportsdesk.domain.synth_radio_beep()
                 } else {
                     sportsdesk.domain.synth_goal_horn()
                 }
+                let scaled_pcm = scale_pcm16_le(raw_pcm.view_of(), volume)
                 let _ = sportsdesk.win32.AudioOut.play_pcm(
-                    pcm.view_of(),
+                    scaled_pcm.view_of(),
                     sportsdesk.domain.PCM_SAMPLE_RATE.to_u32(),
                     1u32,
                 )
             }
-            .AudioStartAmbient { kind, .. } => {
-                let pcm = sportsdesk.domain.synth_ambient_slice(kind, s.now_ns)
-                let _ = sportsdesk.win32.AudioOut.play_pcm(
+            .AudioStartAmbient { kind, volume } => {
+                let pcm = sportsdesk.domain.synth_ambient_slice(kind, 1u64)
+                let ok = sportsdesk.win32.AudioOut.start_ambient(
                     pcm.view_of(),
-                    sportsdesk.domain.PCM_SAMPLE_RATE.to_u32(),
+                    44100u32,
                     1u32,
+                    volume,
                 )
+                s.ambient_playing = ok
+            }
+            .AudioSetAmbientVolume { volume } => {
+                sportsdesk.win32.AudioOut.set_ambient_volume(volume)
             }
             .AudioStopAmbient => {
-                sportsdesk.win32.AudioOut.shutdown()
+                sportsdesk.win32.AudioOut.stop_ambient()
+                s.ambient_playing = false
             }
             .ExportIcs { ics_content } => {
                 if sportsdesk.win32.DesktopHost.save_file_dialog(
@@ -451,18 +679,62 @@ priv fn dispatch_pending_actions(
                     }
                 }
             }
+            .ExportDiaryJson => {
+                if sportsdesk.win32.DesktopHost.save_file_dialog(
+                    "Экспорт дневника просмотров (JSON)",
+                    "sportsdesk-diary.json",
+                    "json",
+                ) is .Some(path) {
+                    let _ = cmd_ch.try_send(sportsdesk.core.IoCmd.ExportDiaryJson {
+                        path
+                        diary: s.diary.clone()
+                    })
+                }
+            }
+            .ImportDiaryJson => {
+                if sportsdesk.win32.DesktopHost.open_file_dialog(
+                    "Импорт дневника просмотров (JSON)",
+                    "json",
+                ) is .Some(path) {
+                    let _ = cmd_ch.try_send(sportsdesk.core.IoCmd.ImportDiaryJson { path })
+                }
+            }
             .ExportProfile => {
                 if sportsdesk.win32.DesktopHost.pick_folder("Папка для резервной копии SportsDesk") is .Some(folder) {
                     let _ = cmd_ch.try_send(sportsdesk.core.IoCmd.CreateBackup { folder })
                 }
             }
             .ImportProfile => {
-                if sportsdesk.win32.DesktopHost.open_file_dialog("Восстановить резервную копию", "json") is .Some(path) {
+                if sportsdesk.win32.DesktopHost.open_file_dialog("Восстановить профиль из файла", "json") is .Some(path) {
+                    let _ = cmd_ch.try_send(sportsdesk.core.IoCmd.RestoreBackup { path })
+                }
+            }
+            .PickBackupFolder => {
+                if sportsdesk.win32.DesktopHost.pick_folder("Папка для автобэкапов SportsDesk") is .Some(folder) {
+                    apply_msg(mut s, Msg.BackupFolderPicked { folder })
+                    need_save_profile = true
+                }
+            }
+            .CreateBackupNow { folder } => {
+                let target_folder: Option<str> = if !folder.trim().is_empty() {
+                    .Some(folder)
+                } else {
+                    sportsdesk.win32.DesktopHost.pick_folder("Папка для резервной копии SportsDesk")
+                }
+                if target_folder is .Some(dir) {
+                    let _ = cmd_ch.try_send(sportsdesk.core.IoCmd.CreateBackup { folder: dir })
+                }
+            }
+            .RestoreBackupFile => {
+                if sportsdesk.win32.DesktopHost.open_file_dialog("Восстановить резервную копию (.sdbackup.json)", "json") is .Some(path) {
                     let _ = cmd_ch.try_send(sportsdesk.core.IoCmd.RestoreBackup { path })
                 }
             }
             .SaveOfflineSeason { comp_id, season } => {
                 let _ = cmd_ch.try_send(sportsdesk.core.IoCmd.OfflineSave { comp_id, season })
+            }
+            .PinOfflineSeason { comp_id, season, pinned } => {
+                let _ = cmd_ch.try_send(sportsdesk.core.IoCmd.OfflinePin { comp_id, season, pinned })
             }
             .DeleteOfflineSeason { comp_id, season } => {
                 let _ = cmd_ch.try_send(sportsdesk.core.IoCmd.OfflineRemove { comp_id, season })
@@ -492,9 +764,10 @@ priv fn dispatch_pending_actions(
                     apply_msg(mut s, Msg.ShowToast { text: "Не удалось открыть ссылку в браузере", is_error: true })
                 }
             }
-            .RegisterGlobalHotkey { .. } => {
+            .RegisterGlobalHotkey { shortcut } => {
+                let (vk, mods) = parse_global_hotkey(shortcut)
                 let _ = main_sh.unregister_hotkey(HOTKEY_MINI_ID)
-                let _ = main_sh.register_hotkey(HOTKEY_MINI_ID, 76u32, ui.Mods { cmd: true, shift: true })
+                let _ = main_sh.register_hotkey(HOTKEY_MINI_ID, vk, mods)
             }
             .SetMiniWindowOpen { .. } => ()
             .ShowNativeNotification { title, body } => {
@@ -520,9 +793,7 @@ priv fn ingest_io_event(
     match move evt {
         .Bootstrapped { bundle, events, catchup, secret_status, offline_list } => {
             apply_persisted_bundle(mut s, bundle)
-            if events.len() > 0u64 {
-                s.events = events
-            }
+            s.events = events
             if catchup.is_some() {
                 s.catchup = catchup
             }
@@ -531,9 +802,6 @@ priv fn ingest_io_event(
                 kino: secret_status.kino
                 kino_client: secret_status.kino_client
             })
-            if secret_status.kino {
-                let _ = cmd_ch.try_send(sportsdesk.core.IoCmd.KinoLoadChannels)
-            }
             let items: Vec<OfflineSeasonItem> = []
             for o in offline_list {
                 items.push(OfflineSeasonItem {
@@ -542,10 +810,35 @@ priv fn ingest_io_event(
                     season: o.season.clone()
                     match_count: o.matches
                     saved_at: o.fetched_at.clone()
+                    pinned: o.pinned
                 })
             }
-            if items.len() > 0u64 {
-                s.offline_seasons = items
+            s.offline_seasons = items
+
+            // Priority startup queue: active league -> Live TV -> home week -> F1
+            let _ = cmd_ch.try_send(sportsdesk.core.IoCmd.LoadCompetition {
+                comp_id: s.selected_comp_id.clone()
+                force: false
+            })
+            if secret_status.kino {
+                let _ = cmd_ch.try_send(sportsdesk.core.IoCmd.KinoLoadChannels)
+            }
+            let _ = cmd_ch.try_send(sportsdesk.core.IoCmd.LoadHomeWeek {
+                disabled_leagues: s.settings.disabled_leagues.clone()
+                force: false
+            })
+            let _ = cmd_ch.try_send(sportsdesk.core.IoCmd.LoadF1 {
+                year: s.selected_f1_season.clone()
+                force: false
+            })
+            s.pending_actions.push(PendingIoAction.RegisterGlobalHotkey {
+                shortcut: s.settings.global_hotkey.clone()
+            })
+            if s.atmosphere.ambient_enabled && s.modules.atmosphere {
+                s.pending_actions.push(PendingIoAction.AudioStartAmbient {
+                    kind: s.atmosphere.ambient_kind.clone()
+                    volume: s.atmosphere.volume
+                })
             }
         }
         .LiveFeedUpdated { matches, stale, .. } => {
@@ -553,6 +846,9 @@ priv fn ingest_io_event(
             if matches.len() > 0u64 {
                 apply_msg(mut s, Msg.LiveMatchesUpdated(matches))
             }
+        }
+        .HomeWeekLoaded { matches, stale, fetched_at_ms } => {
+            apply_msg(mut s, Msg.HomeWeekLoaded { matches, stale, fetched_at_ms })
         }
         .CompetitionLoaded { comp_id, matches, standings, stale, error } => {
             s.is_stale = stale
@@ -579,29 +875,52 @@ priv fn ingest_io_event(
                 apply_msg(mut s, Msg.ShowToast { text: msg, is_error: true })
             }
         }
+        .PlayersLoaded { comp_id, players, form } => {
+            apply_msg(mut s, Msg.PlayersLoaded { comp_id, players, form })
+        }
         .F1Loaded { bundle, stale, error } => {
-            s.is_stale = stale
-            if bundle.calendar.len() > 0u64 || bundle.drivers.len() > 0u64 {
-                apply_msg(mut s, Msg.F1DataLoaded {
-                    calendar: bundle.calendar
-                    drivers: bundle.drivers
-                    constructors: bundle.constructors
-                    results: bundle.latest_results
-                })
-            }
+            apply_msg(mut s, Msg.F1SeasonExtendedLoaded {
+                calendar: bundle.calendar
+                drivers: bundle.drivers
+                constructors: bundle.constructors
+                latest_results: bundle.latest_results
+                latest_round: bundle.latest_round
+                latest_qualifying: bundle.latest_qualifying
+                latest_sprint: bundle.latest_sprint
+                compare_points: bundle.compare_points
+                stale
+            })
             if error is .Some(msg) {
                 if !msg.is_empty() {
                     apply_msg(mut s, Msg.ShowToast { text: msg, is_error: true })
                 }
             }
         }
-        .F1SessionLoaded { analysis, .. } => {
+        .F1RoundLoaded { round, error } => {
+            apply_msg(mut s, Msg.F1RoundLoaded {
+                round: round.round
+                results: round.results
+                qualifying: round.qualifying
+                sprint: round.sprint
+            })
+            if error is .Some(msg) {
+                if !msg.is_empty() {
+                    apply_msg(mut s, Msg.ShowToast { text: msg, is_error: true })
+                }
+            }
+        }
+        .F1SessionLoaded { analysis, error } => {
             if analysis is .Some(a) {
-                apply_msg(mut s, Msg.F1TelemetryLoaded {
-                    laps: a.clean_laps
+                apply_msg(mut s, Msg.F1SessionLoaded {
+                    laps: a.raw_laps
                     stints: a.stints
                     pits: a.pits
+                    drivers: a.drivers
                 })
+            } else if error is .Some(msg) {
+                if !msg.is_empty() {
+                    apply_msg(mut s, Msg.ShowToast { text: msg, is_error: true })
+                }
             }
         }
         .KinoAuthStarted { device, error } => {
@@ -634,13 +953,11 @@ priv fn ingest_io_event(
             s.events = events
         }
         .GoalNotification { title, body, hidden, .. } => {
-            // OS toast is already sent once by IoActor; TriggerGoalCelebration queues the single audio cue.
             if !hidden && s.modules.atmosphere {
                 apply_msg(mut s, Msg.TriggerGoalCelebration { title, subtitle: body })
             }
         }
         .F1FinishCelebration { finish } => {
-            // TriggerF1Celebration queues the single F1 Team Radio audio cue.
             if s.modules.atmosphere {
                 apply_msg(mut s, Msg.TriggerF1Celebration(finish))
             }
@@ -657,6 +974,7 @@ priv fn ingest_io_event(
                     season: o.season.clone()
                     match_count: o.matches
                     saved_at: o.fetched_at.clone()
+                    pinned: o.pinned
                 })
             }
             s.offline_seasons = out
@@ -669,6 +987,9 @@ priv fn ingest_io_event(
         }
         .IcsExported { ok, message } => {
             apply_msg(mut s, Msg.ShowToast { text: message, is_error: !ok })
+        }
+        .DiaryImported { diary } => {
+            apply_msg(mut s, Msg.DiaryImported { diary })
         }
         .SecretStatusChanged { pitch, kino, kino_client } => {
             apply_msg(mut s, Msg.SecretsStatusLoaded { pitch, kino, kino_client })
@@ -694,7 +1015,7 @@ priv fn on_ui_msg(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui
 }
 
 // ---------------------------------------------------------------------------
-// Automated D3D12 Offscreen Screenshot Tour (`--render-tour <out_dir>`)
+// Automated 14-Shot D3D12 Offscreen Screenshot Tour (`--render-tour <out_dir>`)
 // ---------------------------------------------------------------------------
 
 priv fn render_one_shot(
@@ -768,86 +1089,118 @@ priv fn run_render_tour(out_dir: str) -> u8 needs { ui.WindowHost, std.sys.Fs, s
     state.video_playing = true
     state.video_state = .Playing
     state.live_connected = true
+    let saved_epl_standings = state.standings.clone()
 
     let ok_all = true
     let report = std.bytes.Bytes.new()
 
-    // 01: Home (Dark)
+    // 01: Home «Всё» (Dark)
     state.section = .Home
+    state.home_filter = .All
     state.selected_match_id = .None
     let (ok1, nz1) = render_one_shot(mut sh, mut scene, state, draw_main_window, "$out_dir/01_home_dark.png")
     ok_all = ok_all && ok1 && nz1 > 100u64
     report.push_str("01_home_dark: saved=$ok1 nonzero=$nz1\n")
 
-    // 02: Today -> Viewing Planner (with Conflict Detection)
+    // 02: Today -> Plan (Dark)
     state.section = .Today
     state.today_tab = .Plan
     let (ok2, nz2) = render_one_shot(mut sh, mut scene, state, draw_main_window, "$out_dir/02_today_plan_dark.png")
     ok_all = ok_all && ok2 && nz2 > 100u64
     report.push_str("02_today_plan_dark: saved=$ok2 nonzero=$nz2\n")
 
-    // 03: Football -> Standings (EPL Accent)
+    // 03: Premier League Blue Standings (Dark)
     state.section = .Football
     state.football_tab = .Standings
     state.selected_comp_id = "l_4WFCIZ"
-    let (ok3, nz3) = render_one_shot(mut sh, mut scene, state, draw_main_window, "$out_dir/03_football_standings_dark.png")
+    state.standings = saved_epl_standings.clone()
+    let (ok3, nz3) = render_one_shot(mut sh, mut scene, state, draw_main_window, "$out_dir/03_epl_standings_dark.png")
     ok_all = ok_all && ok3 && nz3 > 100u64
-    report.push_str("03_football_standings_dark: saved=$ok3 nonzero=$nz3\n")
+    report.push_str("03_epl_standings_dark: saved=$ok3 nonzero=$nz3\n")
 
-    // 04: Match Detail -> Analysis (ShotMap + xG + Momentum GPU Canvas)
-    state.selected_match_id = .Some("m_epl_ars_liv")
-    state.match_detail_tab = .Analysis
-    let (ok4, nz4) = render_one_shot(mut sh, mut scene, state, draw_main_window, "$out_dir/04_match_analysis_dark.png")
+    // 04: LaLiga Lime Matches (Dark)
+    state.section = .Football
+    state.football_tab = .Matches
+    state.selected_comp_id = "l_0ErfuF"
+    let (ok4, nz4) = render_one_shot(mut sh, mut scene, state, draw_main_window, "$out_dir/04_laliga_matches_dark.png")
     ok_all = ok_all && ok4 && nz4 > 100u64
-    report.push_str("04_match_analysis_dark: saved=$ok4 nonzero=$nz4\n")
+    report.push_str("04_laliga_matches_dark: saved=$ok4 nonzero=$nz4\n")
 
-    // 05: Formula 1 -> Analysis (Race Pace + Pit Stops)
+    // 05: Champions League Starry Indigo Standings (Dark)
+    state.section = .Football
+    state.football_tab = .Standings
+    state.selected_comp_id = "l_0bfbkO"
+    let ucl_calc = sportsdesk.domain.compute_standings(state.comp_matches("l_0bfbkO").view_of(), "l_0bfbkO", "all")
+    if !ucl_calc.is_empty() {
+        state.standings = ucl_calc
+    }
+    let (ok5, nz5) = render_one_shot(mut sh, mut scene, state, draw_main_window, "$out_dir/05_ucl_standings_dark.png")
+    ok_all = ok_all && ok5 && nz5 > 100u64
+    report.push_str("05_ucl_standings_dark: saved=$ok5 nonzero=$nz5\n")
+
+    // 06: Match Detail Overview + Club Crests (Dark)
+    state.selected_comp_id = "l_4WFCIZ"
+    state.standings = saved_epl_standings
+    state.selected_match_id = .Some("m_epl_ars_liv")
+    state.match_detail_tab = .Overview
+    let (ok6, nz6) = render_one_shot(mut sh, mut scene, state, draw_main_window, "$out_dir/06_match_detail_dark.png")
+    ok_all = ok_all && ok6 && nz6 > 100u64
+    report.push_str("06_match_detail_dark: saved=$ok6 nonzero=$nz6\n")
+
+    // 07: Formula 1 RED Overview (Dark)
     state.selected_match_id = .None
+    state.section = .F1
+    state.f1_tab = .Overview
+    let (ok7, nz7) = render_one_shot(mut sh, mut scene, state, draw_main_window, "$out_dir/07_f1_overview_dark.png")
+    ok_all = ok_all && ok7 && nz7 > 100u64
+    report.push_str("07_f1_overview_dark: saved=$ok7 nonzero=$nz7\n")
+
+    // 08: Formula 1 RED Analysis (Dark)
     state.section = .F1
     state.f1_tab = .Analysis
     state.f1_analysis_tab = .Pace
-    let (ok5, nz5) = render_one_shot(mut sh, mut scene, state, draw_main_window, "$out_dir/05_f1_analysis_dark.png")
-    ok_all = ok_all && ok5 && nz5 > 100u64
-    report.push_str("05_f1_analysis_dark: saved=$ok5 nonzero=$nz5\n")
+    let (ok8, nz8) = render_one_shot(mut sh, mut scene, state, draw_main_window, "$out_dir/08_f1_analysis_dark.png")
+    ok_all = ok_all && ok8 && nz8 > 100u64
+    report.push_str("08_f1_analysis_dark: saved=$ok8 nonzero=$nz8\n")
 
-    // 06: Watch TV (D3D12 ExternalSlot Broadcast Surface)
+    // 09: Watch Live TV 960x540 (Dark)
     state.section = .Watch
-    let (ok6, nz6) = render_one_shot(mut sh, mut scene, state, draw_main_window, "$out_dir/06_watch_tv_dark.png")
-    ok_all = ok_all && ok6 && nz6 > 100u64
-    report.push_str("06_watch_tv_dark: saved=$ok6 nonzero=$nz6\n")
+    let (ok9, nz9) = render_one_shot(mut sh, mut scene, state, draw_main_window, "$out_dir/09_watch_tv_dark.png")
+    ok_all = ok_all && ok9 && nz9 > 100u64
+    report.push_str("09_watch_tv_dark: saved=$ok9 nonzero=$nz9\n")
 
-    // 07: My -> Tactical Board (Canvas Pitch + Arrows)
+    // 10: Interactive Tactical Board (Dark)
     state.section = .My
     state.my_tab = .Schemes
-    let (ok7, nz7) = render_one_shot(mut sh, mut scene, state, draw_main_window, "$out_dir/07_tactics_board_dark.png")
-    ok_all = ok_all && ok7 && nz7 > 100u64
-    report.push_str("07_tactics_board_dark: saved=$ok7 nonzero=$nz7\n")
+    let (ok10, nz10) = render_one_shot(mut sh, mut scene, state, draw_main_window, "$out_dir/10_tactics_board_dark.png")
+    ok_all = ok_all && ok10 && nz10 > 100u64
+    report.push_str("10_tactics_board_dark: saved=$ok10 nonzero=$nz10\n")
 
-    // 08: My -> Games (F1 Start Lights)
+    // 11: My -> Games (F1 Start Lights)
     state.my_tab = .Games
     state.games_tab = .StartLights
     state.start_lights.start(state.now_ms, 0.42)
     state.start_lights.tick(state.now_ms + 2500)
-    let (ok8, nz8) = render_one_shot(mut sh, mut scene, state, draw_main_window, "$out_dir/08_my_games_dark.png")
-    ok_all = ok_all && ok8 && nz8 > 100u64
-    report.push_str("08_my_games_dark: saved=$ok8 nonzero=$nz8\n")
+    let (ok11, nz11) = render_one_shot(mut sh, mut scene, state, draw_main_window, "$out_dir/11_my_games_dark.png")
+    ok_all = ok_all && ok11 && nz11 > 100u64
+    report.push_str("11_my_games_dark: saved=$ok11 nonzero=$nz11\n")
 
-    // 09: Settings (General + Diagnostics)
+    // 12: Settings Data / Auto-Backup / Offline Seasons (Dark)
     state.section = .Settings
-    state.settings_cat = .Sources
-    let (ok9, nz9) = render_one_shot(mut sh, mut scene, state, draw_main_window, "$out_dir/09_settings_dark.png")
-    ok_all = ok_all && ok9 && nz9 > 100u64
-    report.push_str("09_settings_dark: saved=$ok9 nonzero=$nz9\n")
+    state.settings_cat = .Data
+    let (ok12, nz12) = render_one_shot(mut sh, mut scene, state, draw_main_window, "$out_dir/12_settings_dark.png")
+    ok_all = ok_all && ok12 && nz12 > 100u64
+    report.push_str("12_settings_dark: saved=$ok12 nonzero=$nz12\n")
 
-    // 10: Home (Light Scheme)
+    // 13: Home (Light Theme)
     state.section = .Home
     state.settings.theme_scheme = "light"
     let _ = sh.set_theme(ui.tokens.Theme.Light)
-    let (ok10, nz10) = render_one_shot(mut sh, mut scene, state, draw_main_window, "$out_dir/10_home_light.png")
-    ok_all = ok_all && ok10 && nz10 > 100u64
-    report.push_str("10_home_light: saved=$ok10 nonzero=$nz10\n")
+    let (ok13, nz13) = render_one_shot(mut sh, mut scene, state, draw_main_window, "$out_dir/13_home_light.png")
+    ok_all = ok_all && ok13 && nz13 > 100u64
+    report.push_str("13_home_light: saved=$ok13 nonzero=$nz13\n")
 
-    // 11: MiniWindow (330x460 Dark)
+    // 14: MiniWindow (330x460 Dark)
     let mini_sh = ui.Window.open(
         330.0,
         460.0,
@@ -861,12 +1214,12 @@ priv fn run_render_tour(out_dir: str) -> u8 needs { ui.WindowHost, std.sys.Fs, s
         let mini_scene = ui.Scene.open<Msg>(256, 330.0, 460.0)
         mini_scene.prefer(.Instant)
         state.settings.theme_scheme = "dark"
-        let (ok11, nz11) = render_one_shot(mut mini_sh, mut mini_scene, state, draw_mini_window, "$out_dir/11_mini_window.png")
-        ok_all = ok_all && ok11 && nz11 > 100u64
-        report.push_str("11_mini_window: saved=$ok11 nonzero=$nz11\n")
+        let (ok14, nz14) = render_one_shot(mut mini_sh, mut mini_scene, state, draw_mini_window, "$out_dir/14_mini_window.png")
+        ok_all = ok_all && ok14 && nz14 > 100u64
+        report.push_str("14_mini_window: saved=$ok14 nonzero=$nz14\n")
     } else {
         ok_all = false
-        report.push_str("11_mini_window: ERR open failed\n")
+        report.push_str("14_mini_window: ERR open failed\n")
     }
 
     let summary = report.to_str() ?? ""
@@ -879,7 +1232,7 @@ priv fn run_render_tour(out_dir: str) -> u8 needs { ui.WindowHost, std.sys.Fs, s
 }
 
 // ---------------------------------------------------------------------------
-// Live Multi-Window Native Desktop Runtime
+// Live Multi-Window Native Desktop Runtime (Clean Live Startup — Zero Demo Data)
 // ---------------------------------------------------------------------------
 
 priv fn run_desktop(max_frames: u64) -> u8 needs {
@@ -894,10 +1247,15 @@ priv fn run_desktop(max_frames: u64) -> u8 needs {
     sportsdesk.win32.AudioOut,
     sportsdesk.win32.VideoHost,
 } {
-    let state = AppState.initial_demo()
+    let state = AppState.initial_live()
     state.now_ms = sportsdesk.core.wall_now_ms()
     state.now_ns = std.perf.now_ns()
     state.video_has_ffmpeg = sportsdesk.win32.VideoHost.has_ffmpeg()
+    let (cur_year, _, _, _, _, _) = sportsdesk.domain.utc_parts_from_ms(state.now_ms)
+    if cur_year >= 2024 && cur_year <= 2030 {
+        state.selected_f1_season = "$cur_year"
+    }
+    state.offline_season_picker = sportsdesk.core.current_football_season(state.now_ms)
 
     let data_dir = sportsdesk.win32.DesktopHost.app_data_dir()
     let init_scheme = state.current_scheme()
@@ -914,9 +1272,11 @@ priv fn run_desktop(max_frames: u64) -> u8 needs {
     }
     defer main_sh.close()
     let _ = main_sh.font(ui.FACE_USER, "Segoe UI", 2u8)
-    let _ = main_sh.register_hotkey(HOTKEY_MINI_ID, 76u32, ui.Mods { cmd: true, shift: true })
+    let (init_vk, init_mods) = parse_global_hotkey(state.settings.global_hotkey)
+    let _ = main_sh.register_hotkey(HOTKEY_MINI_ID, init_vk, init_mods)
     let _ = sportsdesk.win32.DesktopHost.tray_init(true)
     defer sportsdesk.win32.DesktopHost.tray_shutdown()
+    defer sportsdesk.win32.AudioOut.stop_ambient()
     defer sportsdesk.win32.AudioOut.shutdown()
     defer sportsdesk.win32.VideoHost.stop()
 
@@ -956,10 +1316,6 @@ priv fn run_desktop(max_frames: u64) -> u8 needs {
         let _ = cmd_ch.try_send(sportsdesk.core.IoCmd.Bootstrap)
         let _ = cmd_ch.try_send(sportsdesk.core.IoCmd.ReadDiagnostics)
         let _ = cmd_ch.try_send(sportsdesk.core.IoCmd.RefreshLiveFeed)
-        let _ = cmd_ch.try_send(sportsdesk.core.IoCmd.LoadF1 {
-            year: state.selected_f1_season.clone()
-            force: false
-        })
 
         // Initial render frame
         let first_kind = main_scene.step_host_with(state, mut main_sh, draw_main_window)
@@ -970,21 +1326,26 @@ priv fn run_desktop(max_frames: u64) -> u8 needs {
         let running = true
         let frames: u64 = 0u64
         while running {
-            let active_anim = state.video_playing
-                || state.celebration.is_some()
+            let active_anim = state.celebration.is_some()
                 || !(state.start_lights.state is .Idle || state.start_lights.state is .Finished || state.start_lights.state is .FalseStart)
-            let wait_ms: u64 = if active_anim { 16u64 } else { 60u64 }
+            let wait_ms: u64 = if state.video_playing {
+                8u64
+            } else if active_anim {
+                16u64
+            } else {
+                60u64
+            }
 
             let main_open = {
                 let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev_main, 0u64, 32u64)
-                main_sh.poll_inputs_with(wait_ms, mut into, mut main_scene, mut state, text, draw_main_window, on_ui_msg)
+                poll_sportsdesk_window(mut main_sh, wait_ms, mut into, mut main_scene, mut state, text)
             }
             if !main_open {
                 running = false
                 break
             }
 
-            // Clock tick for Start Lights & spoiler TTL
+            // Clock tick for Start Lights, KinoPub Device Auth auto-poll & spoiler TTL
             let now_ms = sportsdesk.core.wall_now_ms()
             let now_ns = std.perf.now_ns()
             apply_msg(mut state, Msg.ClockTick { now_ms, now_ns })
@@ -993,6 +1354,7 @@ priv fn run_desktop(max_frames: u64) -> u8 needs {
             let tray_act = sportsdesk.win32.DesktopHost.tray_poll()
             if tray_act == sportsdesk.win32.TRAY_ACTION_SHOW {
                 main_sh.set_visible(true)
+                main_scene.invalidate()
             } else if tray_act == sportsdesk.win32.TRAY_ACTION_QUIT {
                 running = false
                 break
@@ -1037,7 +1399,7 @@ priv fn run_desktop(max_frames: u64) -> u8 needs {
                 last_scheme = cur_scheme
             }
 
-            // Non-blocking D3D12 ExternalSlot video frame upload
+            // Non-blocking D3D12 ExternalSlot 960x540 30fps video frame upload
             if state.video_playing && main_sh.has_cap(ui.CAP_EXTERNAL_TEX) {
                 let poll = {
                     let dst: [u8] = std.buf.slice_u8_mut(mut video_buf, 0u64, VIDEO_BYTES)

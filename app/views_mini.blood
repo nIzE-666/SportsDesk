@@ -1,28 +1,12 @@
 /// Compact floating Live Scoreboard Mini-Window (`330x460`) for SportsDesk 3.0.
-/// Shows live and upcoming matches with tabular monospace scores, spoiler masking,
-/// favorites filtering, and one-click jump into the main window Match Detail view.
+/// Shows live matches, upcoming matches in the user's configured IANA timezone,
+/// the next Formula 1 session, spoiler masking, favorites filtering, and one-click jump
+/// into the main window Match Detail or Formula 1 view.
 namespace sportsdesk.app
-
-priv fn mini_tz_offset_hours(tz: str) -> i64 {
-    match tz.trim() {
-        "Asia/Yakutsk" => 9
-        "Europe/Moscow" => 3
-        "Asia/Almaty" => 5
-        "Europe/Berlin" => 2
-        "Europe/London" => 1
-        _ => 0
-    }
-}
-
-priv fn mini_pad2(n: i64) -> str {
-    if n < 10 { "0$n" } else { "$n" }
-}
 
 priv fn mini_format_kickoff(m: sportsdesk.domain.Match, tz: str) -> str {
     if m.kickoff_ms > 0 {
-        let off = mini_tz_offset_hours(tz)
-        let (_, _, _, hh, mm, _) = sportsdesk.domain.utc_parts_from_ms(m.kickoff_ms + off * sportsdesk.domain.MS_PER_HOUR)
-        return "${mini_pad2(hh)}:${mini_pad2(mm)}"
+        return sportsdesk.domain.format_local_hm(m.kickoff_ms, tz)
     }
     if !m.date.is_empty() { m.date.clone() } else { "Скоро" }
 }
@@ -48,6 +32,96 @@ priv fn mini_comp_short(m: sportsdesk.domain.Match) -> str {
         m.competition_name.clone()
     } else {
         "Футбол"
+    }
+}
+
+priv struct MiniNextF1Session {
+    gp_title: str
+    round: u64
+    session_label: str
+    start_ms: i64
+}
+
+priv fn mini_find_next_f1_session(
+    calendar: [sportsdesk.domain.F1RaceWeekend],
+    now_ms: i64,
+) -> Option<MiniNextF1Session> {
+    let best: Option<MiniNextF1Session> = .None
+    for wk in calendar {
+        let gp_title = if !wk.title_ru.is_empty() {
+            wk.title_ru.clone()
+        } else {
+            sportsdesk.domain.translate_gp_name(wk.race_name)
+        }
+        for sess in wk.sessions {
+            if sess.start_ms >= now_ms {
+                let take = if best is .Some(cur) { sess.start_ms < cur.start_ms } else { true }
+                if take {
+                    best = .Some(MiniNextF1Session {
+                        gp_title: gp_title.clone()
+                        round: wk.round
+                        session_label: sess.label_ru.clone()
+                        start_ms: sess.start_ms
+                    })
+                }
+            }
+        }
+        if wk.sessions.is_empty() && wk.race_start_ms >= now_ms {
+            let take = if best is .Some(cur) { wk.race_start_ms < cur.start_ms } else { true }
+            if take {
+                best = .Some(MiniNextF1Session {
+                    gp_title: gp_title.clone()
+                    round: wk.round
+                    session_label: "Гонка"
+                    start_ms: wk.race_start_ms
+                })
+            }
+        }
+    }
+    best
+}
+
+priv fn draw_mini_f1_card(
+    next_f1: MiniNextF1Session,
+    tz: str,
+    scheme: Scheme,
+    mut v: ui.View<Msg>,
+) {
+    let fp = palette(scheme, .F1)
+    let card_st = v.style(ui.Style {
+        bg: .Some(ui.Color.over_srgb(fp.surface1, fp.accent, 0.10))
+        hover_bg: .Some(ui.Color.over_srgb(fp.surface1, fp.accent, 0.16))
+        pressed_bg: .Some(ui.Color.over_srgb(fp.surface1, fp.accent, 0.22))
+        border: .Some(ui.Color.with_alpha(fp.accent, 0.48))
+        border_w: 1.0
+        radius: 12.0
+        squircle: true
+        pad: ui.Insets.xy(10.0, 8.0)
+    })
+    let tag_st = v.style(ui.Style {
+        color: .Some(fp.accent)
+        font: ui.Font.sized(10.5, ui.FACE_BOLD)
+    })
+    let title_st = v.style(ui.Style {
+        color: .Some(fp.text)
+        font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD)
+    })
+    let meta_st = v.style(ui.Style {
+        color: .Some(fp.text_secondary)
+        font: ui.Font.sized(11.0, ui.FACE_TABULAR_MONO)
+    })
+
+    let when_txt = sportsdesk.domain.format_local_day_time(next_f1.start_ms, tz)
+    let wd_txt = sportsdesk.domain.format_local_weekday_short(next_f1.start_ms, tz)
+
+    v.col("mini_f1_next", ui.Box { w: ui.Sizing.fill(), style: card_st, gap: 4.0 }) { mut v =>
+        v.on_click(Msg.GoSection(.F1))
+        v.row("f1_top", ui.Box { w: ui.Sizing.fill(), justify: .SpaceBetween, align: .Center }) { mut v =>
+            v.text_box("tag", "ФОРМУЛА 1 · ЭТАП ${next_f1.round}", ui.Sizing.hug(), ui.Sizing.hug(), tag_st)
+            v.text_box("tm", "$wd_txt, $when_txt", ui.Sizing.hug(), ui.Sizing.hug(), meta_st)
+        }
+        v.text_box("gp", next_f1.gp_title, ui.Sizing.fill(), ui.Sizing.hug(), title_st)
+        v.text_box("sess", next_f1.session_label, ui.Sizing.fill(), ui.Sizing.hug(), meta_st)
     }
 }
 
@@ -172,7 +246,7 @@ pub fn draw_mini_window(s: AppState, mut v: ui.View<Msg>) {
         corners: ui.CornerShape.Circle
     })
 
-    // Partition matches into Live, Upcoming, and Finished (respecting favorites filter)
+    // Partition matches into Live (from s.live_matches), Upcoming (from s.all_matches fallback s.matches), and Finished
     let fav_only = s.planner_only_favorites
     let live_list: Vec<sportsdesk.domain.Match> = []
     let seen_live_ids: Vec<str> = []
@@ -187,9 +261,20 @@ pub fn draw_mini_window(s: AppState, mut v: ui.View<Msg>) {
         }
     }
 
-    for m in s.matches {
+    let pool: [sportsdesk.domain.Match] = if !s.all_matches.is_empty() {
+        s.all_matches.view_of()
+    } else {
+        s.matches.view_of()
+    }
+
+    for m in pool {
         if fav_only && !mini_is_favorite_match(s, m) { continue }
-        match m.phase {
+        let ph = if m.phase is .Unknown {
+            sportsdesk.domain.classify_status(m.status, m.status_text)
+        } else {
+            m.phase
+        }
+        match ph {
             .Live => {
                 if !seen_live_ids.contains(m.id) {
                     seen_live_ids.push(m.id.clone())
@@ -200,6 +285,12 @@ pub fn draw_mini_window(s: AppState, mut v: ui.View<Msg>) {
             .Finished => finished_list.push(m.clone())
             _ => ()
         }
+    }
+
+    let next_f1: Option<MiniNextF1Session> = if s.modules.f1 {
+        mini_find_next_f1_session(s.f1_calendar.view_of(), s.now_ms)
+    } else {
+        .None
     }
 
     let conn_lbl = if s.is_stale {
@@ -240,14 +331,14 @@ pub fn draw_mini_window(s: AppState, mut v: ui.View<Msg>) {
 
         v.rect("mini_top_div", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.fixed(1.0), style: div_st })
 
-        // Compact Scrollable Match List
+        // Compact Scrollable Match & Next F1 Session List
         v.scroll("mini_scroll", ui.Box {
             w: ui.Sizing.fill()
             h: ui.Sizing.fill()
             pad: ui.Insets.all(10.0)
             gap: 8.0
         }) { mut v =>
-            let has_any = !live_list.is_empty() || !upcoming_list.is_empty() || !finished_list.is_empty()
+            let has_any = !live_list.is_empty() || !upcoming_list.is_empty() || !finished_list.is_empty() || next_f1.is_some()
             if !has_any {
                 empty_card(
                     mut v,
@@ -265,6 +356,11 @@ pub fn draw_mini_window(s: AppState, mut v: ui.View<Msg>) {
                         draw_mini_match_card(s, live_list[i], row_idx, p, mut v)
                         row_idx += 1u64
                     }
+                }
+
+                if next_f1 is .Some(nf1) {
+                    v.text("sec_f1", "БЛИЖАЙШАЯ СЕССИЯ Ф1", sec_lbl_st)
+                    draw_mini_f1_card(nf1, s.settings.timezone, s.current_scheme(), mut v)
                 }
 
                 if !upcoming_list.is_empty() {
@@ -298,7 +394,7 @@ pub fn draw_mini_window(s: AppState, mut v: ui.View<Msg>) {
         }) { mut v =>
             v.row("mf_l", ui.Box { w: ui.Sizing.hug(), align: .Center, gap: 6.0 }) { mut v =>
                 v.rect("cdot", ui.Box { w: ui.Sizing.fixed(6.0), h: ui.Sizing.fixed(6.0), style: conn_dot_st })
-                v.text_box("clbl", conn_lbl, ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
+                v.text_box("clbl", "$conn_lbl · ${sportsdesk.domain.tz_display_label(s.settings.timezone)}", ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
             }
             v.text_box("hk", s.settings.global_hotkey, ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
         }

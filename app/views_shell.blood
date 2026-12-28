@@ -1,7 +1,8 @@
 /// Main window shell for SportsDesk 3.0 (Native Blood + Direct3D 12):
-/// Left collapsible NavRail, Top Liquid Glass PageHeader, Silent Catch-Up banner,
-/// Scrollable route viewport, Floating TV Mini-PiP overlay, Toast pill, Celebrations,
-/// and stacked modal/drawer overlays (Event Center, Ctrl+K Search, Onboarding Wizard).
+/// Slim 78pt vertical NavRail matching SportsDesk 2.3.0, minimalist 52pt PageHeader,
+/// silent Catch-Up banner (rendered only when real unseen events exist), density-aware
+/// scrollable route viewport with clean footer, floating TV Mini-PiP, toast, celebrations,
+/// and topmost overlays (Event Center drawer, Ctrl+K Search, Onboarding Wizard).
 namespace sportsdesk.app
 
 priv fn shell_section_title_ru(sec: Section) -> str {
@@ -16,175 +17,170 @@ priv fn shell_section_title_ru(sec: Section) -> str {
     }
 }
 
-priv fn shell_active_subtitle_ru(s: AppState) -> str {
+priv fn shell_resolve_match_comp_name(s: AppState, mid: str) -> str {
+    if s.match_detail is .Some(b) && b.fixture.id == mid {
+        if sportsdesk.domain.find_competition(b.fixture.competition_id) is .Some(c) {
+            return c.name_ru
+        }
+        if !b.fixture.competition_name.is_empty() {
+            return b.fixture.competition_name.clone()
+        }
+    }
+    let pool: [sportsdesk.domain.Match] = if !s.all_matches.is_empty() {
+        s.all_matches.view_of()
+    } else {
+        s.matches.view_of()
+    }
+    for i in 0u64..pool.len() {
+        if pool[i].id == mid {
+            if sportsdesk.domain.find_competition(pool[i].competition_id) is .Some(c) {
+                return c.name_ru
+            }
+            if !pool[i].competition_name.is_empty() {
+                return pool[i].competition_name.clone()
+            }
+            break
+        }
+    }
+    if sportsdesk.domain.find_competition(s.selected_comp_id) is .Some(c) {
+        c.name_ru
+    } else {
+        "Футбол"
+    }
+}
+
+priv fn shell_page_header_title(s: AppState) -> (str, str) {
     if s.selected_match_id is .Some(mid) {
-        for m in s.matches {
-            if m.id == mid {
-                return "${m.home.name} — ${m.away.name} · ${m.competition_name}"
-            }
-        }
-        return "Карточка матча"
+        return (shell_resolve_match_comp_name(s, mid), " · Матч")
     }
-    match s.section {
-        .Home => "Обзор недели и главные события"
-        .Today => {
-            match s.today_tab {
-                .Today => "Расписание на сегодня"
-                .Week => "Календарь недели"
-                .Plan => "Мой спортивный план"
-            }
+    if s.section is .Football {
+        if sportsdesk.domain.find_competition(s.selected_comp_id) is .Some(c) {
+            return (c.name_ru, "")
         }
-        .Football => {
-            let comp_name = if sportsdesk.domain.find_competition(s.selected_comp_id) is .Some(c) {
-                c.name_ru
-            } else {
-                "Турниры"
-            }
-            let tab_name = match s.football_tab {
-                .Matches => "Матчи"
-                .Standings => "Таблица"
-                .Bracket => "Сетка плей-офф"
-                .Clubs => "Клубы"
-                .Players => "Игроки"
-            }
-            "$comp_name · $tab_name"
-        }
-        .F1 => {
-            let tab_name = match s.f1_tab {
-                .Overview => "Обзор уик-энда"
-                .Calendar => "Календарь"
-                .Standings => "Зачёты"
-                .Analysis => "Телеметрия и темп"
-            }
-            "Сезон ${s.selected_f1_season} · $tab_name"
-        }
-        .Watch => {
-            if s.active_channel_id is .Some(cid) {
-                for ch in s.kino_channels {
-                    if ch.id == cid {
-                        return "Эфир · ${ch.title}"
-                    }
-                }
-            }
-            "ТВ-каналы KinoPub"
-        }
-        .My => {
-            match s.my_tab {
-                .Favorites => "Избранные клубы и пилоты"
-                .Diary => "Личный дневник просмотров"
-                .Games => "Игры и прогнозы"
-                .Schemes => "Тактическая доска"
-            }
-        }
-        .Settings => {
-            match s.settings_cat {
-                .General => "Общие параметры"
-                .Favorites => "Управление избранным"
-                .Notifications => "Уведомления и тихие часы"
-                .Appearance => "Тема и плотность"
-                .Modules => "Модули и атмосфера"
-                .Watch => "Просмотр и KinoPub"
-                .Data => "Резервные копии и офлайн-сезоны"
-                .Sources => "Источники и диагностика"
-                .About => "О программе"
-            }
-        }
+        return ("Футбол", "")
     }
+    (shell_section_title_ru(s.section), "")
 }
 
 priv fn shell_active_channel_title(s: AppState) -> str {
     if s.active_channel_id is .Some(cid) {
-        for ch in s.kino_channels {
-            if ch.id == cid {
-                return ch.title.clone()
+        for i in 0u64..s.kino_channels.len() {
+            if s.kino_channels[i].id == cid {
+                return s.kino_channels[i].title.clone()
             }
         }
     }
     "Прямой эфир"
 }
 
-priv fn draw_nav_entry(
+priv fn draw_rail_item(
     mut v: ui.View<Msg>,
     key: str,
+    glyph: str,
     label: str,
-    short_lbl: str,
     active: bool,
-    collapsed: bool,
     badge_count: u64,
+    badge_is_live: bool,
     p: Palette,
-    sec: Section,
+    move msg: Msg,
 ) {
-    let item_st = if active { st_nav_item_active(mut v, p) } else { st_nav_item(mut v, p) }
-    let bar_st = v.style(ui.Style {
-        bg: .Some(if active { p.accent } else { ui.Color.clear() })
-        radius: 999.0
+    let active_border = if p.scheme is .Dark {
+        ui.Color.over_srgb(p.text, p.accent, 0.20)
+    } else {
+        p.accent
+    }
+    let item_st = if active {
+        v.style(ui.Style {
+            bg: .Some(p.surface2)
+            hover_bg: .Some(ui.Color.over_srgb(p.surface2, p.text, 0.05))
+            border: .Some(active_border)
+            border_w: 1.5
+            radius: 12.0
+            squircle: true
+            pad: ui.Insets.xy(4.0, 5.0)
+        })
+    } else {
+        v.style(ui.Style {
+            bg: .Some(ui.Color.clear())
+            hover_bg: .Some(ui.Color.over_srgb(p.surface1, p.text, 0.06))
+            pressed_bg: .Some(ui.Color.over_srgb(p.surface1, p.text, 0.12))
+            radius: 12.0
+            squircle: true
+            pad: ui.Insets.xy(4.0, 5.0)
+        })
+    }
+    let glyph_st = v.style(ui.Style {
+        color: .Some(if active { p.text } else { p.text_secondary })
+        font: ui.Font.aligned(15.0, if active { ui.FACE_BOLD } else { ui.FACE_MEDIUM }, ui.TextAlign.Center)
     })
     let lbl_st = v.style(ui.Style {
-        color: .Some(if active { p.accent } else { p.text_secondary })
-        font: ui.Font.sized(13.5, if active { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM })
-    })
-    let short_st = v.style(ui.Style {
-        color: .Some(if active { p.accent } else { p.text_secondary })
-        font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD)
+        color: .Some(if active { p.text } else { p.text_secondary })
+        font: ui.Font.aligned(10.0, if active { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }, ui.TextAlign.Center)
     })
 
-    if collapsed {
-        v.row(key, ui.Box {
-            w: ui.Sizing.fill()
-            h: ui.Sizing.fixed(38.0)
-            style: item_st
-            align: .Center
-            justify: .Center
-        }) { mut v =>
-            v.on_click(Msg.GoSection(sec))
-            v.text_box("short", short_lbl, ui.Sizing.hug(), ui.Sizing.hug(), short_st)
-        }
+    let badge_bg = if badge_is_live { p.live } else { p.accent }
+    let badge_fg = if badge_is_live {
+        ui.Color.srgb(255u8, 255u8, 255u8, 1.0)
     } else {
-        v.row(key, ui.Box {
-            w: ui.Sizing.fill()
-            h: ui.Sizing.fixed(38.0)
-            style: item_st
-            align: .Center
-            justify: .SpaceBetween
-            gap: 8.0
-        }) { mut v =>
-            v.on_click(Msg.GoSection(sec))
-            v.row("left", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), align: .Center, gap: 9.0 }) { mut v =>
-                v.rect("bar", ui.Box { w: ui.Sizing.fixed(3.0), h: ui.Sizing.fixed(16.0), style: bar_st })
-                v.text_box("lbl", label, ui.Sizing.hug(), ui.Sizing.hug(), lbl_st)
-            }
+        p.on_accent
+    }
+    let badge_box_st = v.style(ui.Style {
+        bg: .Some(badge_bg)
+        radius: 999.0
+        corners: ui.CornerShape.Capsule
+        pad: ui.Insets.xy(4.0, 1.0)
+    })
+    let badge_txt_st = v.style(ui.Style {
+        color: .Some(badge_fg)
+        font: ui.Font.sized(9.0, ui.FACE_TABULAR_MONO)
+    })
+    let badge_lbl = if badge_count > 99u64 { "99+" } else { "$badge_count" }
+
+    v.col(key, ui.Box {
+        w: ui.Sizing.fixed(62.0)
+        h: ui.Sizing.fixed(52.0)
+        style: item_st
+        align: .Center
+        justify: .Center
+        gap: 3.0
+    }) { mut v =>
+        v.on_click(move msg)
+        v.row("icon_row", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), align: .Center, justify: .Center, gap: 3.0 }) { mut v =>
+            v.text_box("glyph", glyph, ui.Sizing.hug(), ui.Sizing.hug(), glyph_st)
             if badge_count > 0u64 {
-                pill_badge(mut v, "cnt", "$badge_count", p, .Live)
+                v.row("cnt_pill", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), align: .Center, justify: .Center, style: badge_box_st }) { mut v =>
+                    v.text_box("cnt_txt", badge_lbl, ui.Sizing.hug(), ui.Sizing.hug(), badge_txt_st)
+                }
             }
         }
+        v.text_box("lbl", label, ui.Sizing.fill(), ui.Sizing.hug(), lbl_st)
     }
 }
 
 priv fn draw_nav_rail(s: AppState, p: Palette, mut v: ui.View<Msg>) {
-    let collapsed = s.sidebar_collapsed
-    let rail_w: f32 = if collapsed { 68.0 } else { 220.0 }
     let rail_st = v.style(ui.Style {
         bg: .Some(p.surface1)
-        pad: ui.Insets.xy(if collapsed { 10.0 } else { 12.0 }, 14.0)
+        pad: ui.Insets.xy(8.0, 12.0)
     })
-    let brand_dot_st = v.style(ui.Style {
-        bg: .Some(p.accent)
-        radius: 999.0
-        corners: ui.CornerShape.Circle
+    let sd_box_st = v.style(ui.Style {
+        bg: .Some(p.surface1)
+        hover_bg: .Some(p.surface2)
+        pressed_bg: .Some(p.surface3)
+        border: .Some(p.border_strong)
+        border_w: 1.0
+        radius: 10.0
+        squircle: true
     })
-    let brand_title_st = v.style(ui.Style {
+    let sd_txt_st = v.style(ui.Style {
         color: .Some(p.text)
-        font: ui.Font.sized(15.5, ui.FACE_BOLD)
+        font: ui.Font.aligned(13.0, ui.FACE_BOLD, ui.TextAlign.Center)
     })
-    let ver_st = v.style(ui.Style {
-        color: .Some(p.text_tertiary)
-        font: ui.Font.sized(11.0, ui.FACE_TABULAR_MONO)
-    })
-    let collapse_btn_st = st_btn_ghost(mut v, p)
     let div_st = st_divider(mut v, p)
 
-    let has_live = !s.live_matches.is_empty()
     let live_cnt = s.live_matches.len()
+    let has_live = live_cnt > 0u64
+    let unread = s.unread_events_count()
+
     let status_dot_col = if has_live {
         p.live
     } else if s.live_connected && !s.is_stale {
@@ -199,190 +195,195 @@ priv fn draw_nav_rail(s: AppState, p: Palette, mut v: ui.View<Msg>) {
         radius: 999.0
         corners: ui.CornerShape.Circle
     })
-    let status_lbl = if has_live {
-        "LIVE · $live_cnt"
-    } else if s.is_stale {
-        "Кэш"
-    } else if s.live_connected {
-        "В сети"
-    } else {
-        "Офлайн"
-    }
-    let status_st = v.style(ui.Style {
-        color: .Some(if has_live { p.live } else { p.text_secondary })
-        font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD)
+    let status_wrap_st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(ui.Color.over_srgb(p.surface1, p.text, 0.06))
+        radius: 999.0
+        corners: ui.CornerShape.Capsule
+        pad: ui.Insets.xy(8.0, 4.0)
     })
-    let status_box_st = v.style(ui.Style {
-        bg: .Some(p.surface2)
-        border: .Some(p.glass_border)
-        border_w: 1.0
-        radius: 10.0
-        squircle: true
-        pad: ui.Insets.xy(10.0, 7.0)
+    let status_txt_st = v.style(ui.Style {
+        color: .Some(if has_live { p.live } else { p.text_tertiary })
+        font: ui.Font.sized(9.5, ui.FACE_TABULAR_MONO)
     })
 
     v.col("nav_rail", ui.Box {
-        w: ui.Sizing.fixed(rail_w)
+        w: ui.Sizing.fixed(78.0)
         h: ui.Sizing.fill()
         style: rail_st
-        gap: 6.0
+        align: .Center
+        gap: 4.0
     }) { mut v =>
-        // Top Brand Mark + Collapse Toggle
-        if collapsed {
-            v.col("brand_col", ui.Box { w: ui.Sizing.fill(), align: .Center, gap: 8.0 }) { mut v =>
-                v.rect("brand_dot", ui.Box { w: ui.Sizing.fixed(10.0), h: ui.Sizing.fixed(10.0), style: brand_dot_st })
-                v.button_box("toggle_sb", "»", ui.Sizing.fixed(36.0), ui.Sizing.fixed(28.0), collapse_btn_st, Msg.ToggleSidebar)
-            }
-        } else {
-            v.row("brand_row", ui.Box {
-                w: ui.Sizing.fill()
-                h: ui.Sizing.fixed(36.0)
-                justify: .SpaceBetween
-                align: .Center
-            }) { mut v =>
-                v.row("brand_mark", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), align: .Center, gap: 8.0 }) { mut v =>
-                    v.rect("brand_dot", ui.Box { w: ui.Sizing.fixed(9.0), h: ui.Sizing.fixed(9.0), style: brand_dot_st })
-                    v.text_box("brand_name", "SportsDesk", ui.Sizing.hug(), ui.Sizing.hug(), brand_title_st)
-                    v.text_box("brand_ver", "3.0", ui.Sizing.hug(), ui.Sizing.hug(), ver_st)
-                }
-                v.button_box("toggle_sb", "«", ui.Sizing.hug(), ui.Sizing.hug(), collapse_btn_st, Msg.ToggleSidebar)
-            }
+        // Top Brand Mark [ SD ]
+        v.row("brand_sd", ui.Box {
+            w: ui.Sizing.fixed(54.0)
+            h: ui.Sizing.fixed(34.0)
+            style: sd_box_st
+            align: .Center
+            justify: .Center
+        }) { mut v =>
+            v.on_click(Msg.GoSection(.Home))
+            v.text_box("sd_lbl", "SD", ui.Sizing.hug(), ui.Sizing.hug(), sd_txt_st)
         }
 
-        v.rect("brand_div", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.fixed(1.0), style: div_st })
-        v.spacer("nav_top_sp", ui.Sizing.fill(), ui.Sizing.fixed(4.0))
+        v.spacer("nav_top_sp", ui.Sizing.fill(), ui.Sizing.fixed(6.0))
 
-        // Primary Navigation Items (respecting s.modules)
+        // Primary Navigation Stack
         if s.modules.home {
-            draw_nav_entry(mut v, "nav_home", "Главное", "Гл", s.section is .Home, collapsed, 0u64, p, .Home)
+            draw_rail_item(mut v, "nav_home", "◎", "Главное", s.section is .Home, 0u64, false, p, Msg.GoSection(.Home))
         }
-        draw_nav_entry(mut v, "nav_today", "Сегодня", "Сг", s.section is .Today, collapsed, live_cnt, p, .Today)
+        draw_rail_item(mut v, "nav_today", "▦", "Сегодня", s.section is .Today, live_cnt, true, p, Msg.GoSection(.Today))
         if s.modules.football {
-            draw_nav_entry(mut v, "nav_football", "Футбол", "Фт", s.section is .Football, collapsed, 0u64, p, .Football)
+            draw_rail_item(mut v, "nav_football", "◉", "Футбол", s.section is .Football, 0u64, false, p, Msg.GoSection(.Football))
         }
         if s.modules.f1 {
-            draw_nav_entry(mut v, "nav_f1", "Формула 1", "F1", s.section is .F1, collapsed, 0u64, p, .F1)
+            draw_rail_item(mut v, "nav_f1", "⚑", "Формула 1", s.section is .F1, 0u64, false, p, Msg.GoSection(.F1))
         }
         if s.modules.watch {
-            draw_nav_entry(mut v, "nav_watch", "Смотреть", "ТВ", s.section is .Watch, collapsed, 0u64, p, .Watch)
+            draw_rail_item(mut v, "nav_watch", "▷", "Смотреть", s.section is .Watch, 0u64, false, p, Msg.GoSection(.Watch))
         }
-        draw_nav_entry(mut v, "nav_my", "Моё", "Моё", s.section is .My, collapsed, 0u64, p, .My)
+        draw_rail_item(mut v, "nav_my", "◯", "Моё", s.section is .My, 0u64, false, p, Msg.GoSection(.My))
 
         v.space()
 
-        // Bottom Pinned Section: Settings + Live Status Indicator
-        v.rect("bot_div", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.fixed(1.0), style: div_st })
-        draw_nav_entry(mut v, "nav_settings", "Настройки", "Нс", s.section is .Settings, collapsed, 0u64, p, .Settings)
+        // Bottom Pinned Controls: Events + Settings + Live Status Dot
+        v.rect("bot_div", ui.Box { w: ui.Sizing.fixed(56.0), h: ui.Sizing.fixed(1.0), style: div_st })
+        v.spacer("nav_bot_sp", ui.Sizing.fill(), ui.Sizing.fixed(2.0))
 
-        v.row("live_status_pill", ui.Box {
-            w: ui.Sizing.fill()
-            h: ui.Sizing.hug()
-            style: status_box_st
+        draw_rail_item(mut v, "nav_events", "✦", "События", s.events_open, unread, false, p, Msg.ToggleEventsDrawer)
+        draw_rail_item(mut v, "nav_settings", "⚙", "Настройки", s.section is .Settings, 0u64, false, p, Msg.GoSection(.Settings))
+
+        v.row("rail_status", ui.Box {
+            w: ui.Sizing.hug()
+            h: ui.Sizing.fixed(20.0)
+            style: status_wrap_st
             align: .Center
-            justify: if collapsed { .Center } else { .Start }
-            gap: 8.0
+            justify: .Center
+            gap: 5.0
         }) { mut v =>
             v.on_click(Msg.RefreshNow)
-            v.rect("status_dot", ui.Box { w: ui.Sizing.fixed(8.0), h: ui.Sizing.fixed(8.0), style: status_dot_st })
-            if !collapsed {
-                v.text_box("status_txt", status_lbl, ui.Sizing.hug(), ui.Sizing.hug(), status_st)
+            v.rect("status_dot", ui.Box { w: ui.Sizing.fixed(6.0), h: ui.Sizing.fixed(6.0), style: status_dot_st })
+            if has_live {
+                v.text_box("status_live", "LIVE", ui.Sizing.hug(), ui.Sizing.hug(), status_txt_st)
             }
         }
     }
 }
 
 priv fn draw_page_header(s: AppState, p: Palette, mut v: ui.View<Msg>) {
-    let hdr_st = st_header(mut v, p)
-    let title_st = st_heading(mut v, p)
-    let sub_st = st_muted(mut v, p)
-    let pill_st = st_pill(mut v, p)
-    let pill_act_st = st_pill_active(mut v, p)
-    let ghost_st = st_btn_ghost(mut v, p)
-    let unread = s.unread_events_count()
-
-    let search_pill_st = v.style(ui.Style {
-        bg: .Some(p.surface2)
-        hover_bg: .Some(ui.Color.over_srgb(p.surface2, p.text, 0.07))
-        pressed_bg: .Some(ui.Color.over_srgb(p.surface2, p.text, 0.13))
-        border: .Some(p.border_strong)
+    let hdr_st = v.style(ui.Style {
+        bg: .Some(p.bg)
+        pad: ui.Insets.xy(18.0, 0.0)
+    })
+    let back_st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(p.surface2)
+        pressed_bg: .Some(p.surface3)
+        color: .Some(p.text_secondary)
+        hover_color: .Some(p.text)
+        font: ui.Font.aligned(18.0, ui.FACE_MEDIUM, ui.TextAlign.Center)
+        radius: 8.0
+        squircle: true
+        pad: ui.Insets.xy(6.0, 2.0)
+    })
+    let title_st = v.style(ui.Style {
+        color: .Some(p.text)
+        font: ui.Font.sized(18.0, ui.FACE_BOLD)
+    })
+    let suffix_st = v.style(ui.Style {
+        color: .Some(p.text_tertiary)
+        font: ui.Font.sized(17.0, ui.FACE_MEDIUM)
+    })
+    let search_btn_st = v.style(ui.Style {
+        bg: .Some(p.surface1)
+        hover_bg: .Some(p.surface2)
+        pressed_bg: .Some(p.surface3)
+        border: .Some(p.border)
         border_w: 1.0
         color: .Some(p.text_secondary)
+        hover_color: .Some(p.text)
         font: ui.Font.sized(12.0, ui.FACE_MEDIUM)
-        radius: 999.0
-        corners: ui.CornerShape.Capsule
-        pad: ui.Insets.xy(12.0, 5.0)
+        radius: 10.0
+        squircle: true
+        pad: ui.Insets.xy(11.0, 5.0)
+    })
+    let mini_btn_st = if s.mini_open {
+        v.style(ui.Style {
+            bg: .Some(p.accent_soft)
+            hover_bg: .Some(ui.Color.over_srgb(p.accent_soft, p.accent, 0.12))
+            border: .Some(p.accent)
+            border_w: 1.0
+            color: .Some(p.accent)
+            font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD)
+            radius: 10.0
+            squircle: true
+            pad: ui.Insets.xy(12.0, 5.0)
+        })
+    } else {
+        v.style(ui.Style {
+            bg: .Some(p.surface1)
+            hover_bg: .Some(p.surface2)
+            pressed_bg: .Some(p.surface3)
+            border: .Some(p.border_strong)
+            border_w: 1.0
+            color: .Some(p.text)
+            font: ui.Font.sized(12.0, ui.FACE_MEDIUM)
+            radius: 10.0
+            squircle: true
+            pad: ui.Insets.xy(12.0, 5.0)
+        })
+    }
+    let theme_btn_st = v.style(ui.Style {
+        bg: .Some(p.surface1)
+        hover_bg: .Some(p.surface2)
+        pressed_bg: .Some(p.surface3)
+        border: .Some(p.border)
+        border_w: 1.0
+        color: .Some(p.text_secondary)
+        hover_color: .Some(p.text)
+        font: ui.Font.aligned(13.5, ui.FACE_MEDIUM, ui.TextAlign.Center)
+        radius: 10.0
+        squircle: true
+        pad: ui.Insets.xy(8.0, 4.0)
     })
 
-    let conn_label = if s.is_stale {
-        "Из кэша · Обновить"
-    } else if s.live_connected {
-        "В сети · Обновить"
-    } else {
-        "Обновить"
-    }
-    let conn_tone: BadgeTone = if s.is_stale {
-        .Warn
-    } else if s.live_connected {
-        .Win
-    } else {
-        .Neutral
-    }
-    let conn_st = st_badge_tone(mut v, p, conn_tone)
-
+    let (page_title, page_suffix) = shell_page_header_title(s)
     let next_scheme: Scheme = if s.current_scheme() is .Dark { .Light } else { .Dark }
-    let scheme_lbl = if s.current_scheme() is .Dark { "Тёмная" } else { "Светлая" }
-    let bell_lbl = if unread > 0u64 { "События ($unread)" } else { "События" }
-    let bell_st = if s.events_open || unread > 0u64 { pill_act_st } else { pill_st }
-
-    let page_title = if s.selected_match_id.is_some() {
-        "Матч"
-    } else {
-        shell_section_title_ru(s.section)
-    }
-    let page_sub = shell_active_subtitle_ru(s)
+    let scheme_glyph = if s.current_scheme() is .Dark { "☾" } else { "☀" }
 
     v.row("page_header", ui.Box {
         w: ui.Sizing.fill()
-        h: ui.Sizing.fixed(56.0)
+        h: ui.Sizing.fixed(52.0)
         style: hdr_st
         justify: .SpaceBetween
         align: .Center
         gap: 12.0
     }) { mut v =>
-        // Left: Back (if Match Detail open) + Section Title + Subtitle
-        v.row("hdr_left", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), align: .Center, gap: 10.0 }) { mut v =>
-            if s.selected_match_id.is_some() {
-                v.button_box("back_match", "← Назад", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.CloseMatch)
-            }
-            v.col("hdr_titles", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 1.0 }) { mut v =>
-                v.text_box("hdr_title", page_title, ui.Sizing.hug(), ui.Sizing.hug(), title_st)
-                v.text_box("hdr_sub", page_sub, ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
+        // Left: Back button + Crisp Single-Line Page Title
+        v.row("hdr_left", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), align: .Center, gap: 6.0 }) { mut v =>
+            v.button_box("btn_back", "‹", ui.Sizing.fixed(30.0), ui.Sizing.fixed(30.0), back_st, Msg.GoBack)
+            v.text_box("hdr_title", page_title, ui.Sizing.hug(), ui.Sizing.hug(), title_st)
+            if !page_suffix.is_empty() {
+                v.text_box("hdr_suffix", page_suffix, ui.Sizing.hug(), ui.Sizing.hug(), suffix_st)
             }
         }
 
-        // Right: Action Controls
-        v.row("hdr_actions", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), align: .Center, gap: 7.0 }) { mut v =>
-            v.button_box("btn_search", "Поиск...  Ctrl+K", ui.Sizing.hug(), ui.Sizing.hug(), search_pill_st, Msg.ToggleSearch)
-            v.button_box("btn_refresh", conn_label, ui.Sizing.hug(), ui.Sizing.hug(), conn_st, Msg.RefreshNow)
-            if s.modules.atmosphere {
-                let amb_st = if s.ambient_playing { pill_act_st } else { pill_st }
-                v.button_box("btn_ambient", "Атмосфера", ui.Sizing.hug(), ui.Sizing.hug(), amb_st, Msg.ToggleAmbient)
-            }
-            let mini_st = if s.mini_open { pill_act_st } else { pill_st }
-            v.button_box("btn_mini", "Мини-окно", ui.Sizing.hug(), ui.Sizing.hug(), mini_st, Msg.ToggleMiniWindow)
-            v.button_box("btn_events", bell_lbl, ui.Sizing.hug(), ui.Sizing.hug(), bell_st, Msg.ToggleEventsDrawer)
-            v.button_box("btn_scheme", scheme_lbl, ui.Sizing.hug(), ui.Sizing.hug(), pill_st, Msg.SetScheme(next_scheme))
+        // Right: Compact Search + Live-mini + Theme Toggle
+        v.row("hdr_actions", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), align: .Center, gap: 8.0 }) { mut v =>
+            v.button_box("btn_search", "Поиск  Ctrl+K", ui.Sizing.hug(), ui.Sizing.hug(), search_btn_st, Msg.ToggleSearch)
+            v.button_box("btn_mini", "Live-мини", ui.Sizing.hug(), ui.Sizing.hug(), mini_btn_st, Msg.ToggleMiniWindow)
+            v.button_box("btn_scheme", scheme_glyph, ui.Sizing.fixed(32.0), ui.Sizing.fixed(30.0), theme_btn_st, Msg.SetScheme(next_scheme))
         }
     }
 }
 
 priv fn draw_catchup_banner(summary: sportsdesk.domain.CatchUpSummary, p: Palette, mut v: ui.View<Msg>) {
     let wrap_st = v.style(ui.Style {
-        pad: ui.Insets { left: 24.0, right: 24.0, top: 12.0, bottom: 0.0 }
+        pad: ui.Insets { left: 22.0, right: 22.0, top: 10.0, bottom: 0.0, specified: true }
     })
     let card_st = v.style(ui.Style {
         bg: .Some(ui.Color.over_srgb(p.surface1, p.accent, 0.08))
-        border: .Some(ui.Color.with_alpha(p.accent, 0.32))
+        border: .Some(ui.Color.with_alpha(p.accent, 0.30))
         border_w: 1.0
         radius: 14.0
         squircle: true
@@ -416,6 +417,192 @@ priv fn draw_catchup_banner(summary: sportsdesk.domain.CatchUpSummary, p: Palett
                 }
             }
             v.button_box("cu_dismiss", "Скрыть", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.DismissCatchUp)
+        }
+    }
+}
+
+priv fn draw_shell_footer(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let div_st = st_divider(mut v, p)
+    let brand_st = v.style(ui.Style {
+        color: .Some(p.text_tertiary)
+        font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD)
+    })
+    let dot_st = v.style(ui.Style {
+        bg: .Some(p.accent)
+        radius: 999.0
+        corners: ui.CornerShape.Circle
+    })
+    let tz_st = v.style(ui.Style {
+        color: .Some(p.text_tertiary)
+        font: ui.Font.sized(11.0, ui.FACE_REGULAR)
+    })
+    let tz_label = sportsdesk.domain.tz_display_label(s.settings.timezone)
+
+    v.col("shell_footer", ui.Box {
+        w: ui.Sizing.fill()
+        h: ui.Sizing.hug()
+        gap: 12.0
+        pad: ui.Insets { left: 4.0, right: 4.0, top: 8.0, bottom: 8.0, specified: true }
+    }) { mut v =>
+        v.rect("ftr_div", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.fixed(1.0), style: div_st })
+        v.row("ftr_row", ui.Box {
+            w: ui.Sizing.fill()
+            h: ui.Sizing.hug()
+            justify: .SpaceBetween
+            align: .Center
+        }) { mut v =>
+            v.row("ftr_l", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), align: .Center, gap: 6.0 }) { mut v =>
+                v.text_box("ftr_brand", "SPORTSDESK", ui.Sizing.hug(), ui.Sizing.hug(), brand_st)
+                v.rect("ftr_dot", ui.Box { w: ui.Sizing.fixed(5.0), h: ui.Sizing.fixed(5.0), style: dot_st })
+            }
+            v.text_box("ftr_tz", "Время событий · $tz_label", ui.Sizing.hug(), ui.Sizing.hug(), tz_st)
+        }
+    }
+}
+
+priv fn shell_draw_event_center_drawer(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let scrim_st = v.style(ui.Style {
+        bg: .Some(p.scrim)
+        overlay: true
+        blocks_input: true
+    })
+    let ov_pass = v.style(ui.Style {
+        overlay: true
+        blocks_input: false
+    })
+    let drawer_st = v.style(ui.Style {
+        bg: .Some(p.glass_surface)
+        border: .Some(p.border_strong)
+        border_w: 1.0
+        pad: ui.Insets.all(18.0)
+        shadow_blur: 28.0
+        shadow_alpha: 0.42
+        overlay: true
+        blocks_input: true
+    })
+    let item_st = v.style(ui.Style {
+        bg: .Some(p.surface1)
+        hover_bg: .Some(ui.Color.over_srgb(p.surface1, p.text, 0.06))
+        border: .Some(p.glass_border)
+        border_w: 1.0
+        radius: 12.0
+        squircle: true
+        pad: ui.Insets.all(12.0)
+        overlay: true
+    })
+    let dot_st = v.style(ui.Style {
+        bg: .Some(p.accent)
+        radius: 999.0
+        corners: ui.CornerShape.Circle
+    })
+    let head_st = st_heading(mut v, p)
+    let sub_st = st_subhead(mut v, p)
+    let muted_st = st_muted(mut v, p)
+    let mono_st = st_mono_stat(mut v, p)
+    let ghost_st = st_btn_ghost(mut v, p)
+    let div_st = st_divider(mut v, p)
+    let unread = s.unread_events_count()
+
+    v.stack("event_center_overlay", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.fill() }) { mut v =>
+        v.rect("ev_scrim", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.fill(), style: scrim_st })
+        v.on_click(Msg.ToggleEventsDrawer)
+
+        v.row("ev_wrap", ui.Box {
+            w: ui.Sizing.fill()
+            h: ui.Sizing.fill()
+            justify: .End
+            style: ov_pass
+        }) { mut v =>
+            v.col("ev_panel", ui.Box {
+                w: ui.Sizing.fixed(420.0)
+                h: ui.Sizing.fill()
+                style: drawer_st
+                gap: 12.0
+            }) { mut v =>
+                v.row("ev_hdr", ui.Box { w: ui.Sizing.fill(), justify: .SpaceBetween, align: .Center }) { mut v =>
+                    v.row("ev_tl", ui.Box { w: ui.Sizing.hug(), align: .Center, gap: 8.0 }) { mut v =>
+                        v.text_box("t", "Центр событий", ui.Sizing.hug(), ui.Sizing.hug(), head_st)
+                        if unread > 0u64 {
+                            pill_badge(mut v, "unr", "$unread", p, .Accent)
+                        }
+                    }
+                    v.button_box("ev_close", "Закрыть", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.ToggleEventsDrawer)
+                }
+
+                v.row("ev_acts", ui.Box { w: ui.Sizing.fill(), gap: 8.0 }) { mut v =>
+                    v.button_box("ev_read", "Прочитать все", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.MarkAllEventsRead)
+                    v.button_box("ev_clear_all", "Очистить все", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.ClearAllEvents)
+                }
+
+                v.rect("ev_div", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.fixed(1.0), style: div_st })
+
+                v.scroll("ev_scroll", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.fill(), gap: 8.0 }) { mut v =>
+                    if s.events.is_empty() {
+                        empty_card(mut v, "ev_empty", "Событий пока нет", "Здесь появятся голы, финальные результаты, итоги Ф1 и напоминания.", p)
+                    } else {
+                        for i in 0u64..s.events.len() {
+                            let is_masked = !s.events[i].match_id.is_empty()
+                                && s.spoilers.is_hidden(
+                                    sportsdesk.domain.football_spoiler_key(s.events[i].match_id),
+                                    s.now_ms,
+                                )
+                            let sport_lbl = if s.events[i].sport == "f1" {
+                                "Формула 1"
+                            } else if s.events[i].sport == "football" {
+                                "Футбол"
+                            } else {
+                                "Событие"
+                            }
+                            let sport_tone: BadgeTone = if s.events[i].sport == "f1" {
+                                .Warn
+                            } else if s.events[i].kind == "goal" {
+                                .Live
+                            } else {
+                                .Accent
+                            }
+                            let ts_txt = if s.events[i].occurred_at_ms > 0 {
+                                sportsdesk.domain.format_local_day_time(s.events[i].occurred_at_ms, s.settings.timezone)
+                            } else {
+                                "—"
+                            }
+                            let click_msg = if !s.events[i].match_id.is_empty() {
+                                Msg.OpenMatch(s.events[i].match_id.clone())
+                            } else if s.events[i].sport == "f1" {
+                                Msg.GoSection(.F1)
+                            } else if s.events[i].sport == "football" {
+                                Msg.GoSection(.Football)
+                            } else {
+                                Msg.ToggleEventsDrawer
+                            }
+
+                            v.col_ix(i, ui.Box { w: ui.Sizing.fill(), style: item_st, gap: 6.0 }) { mut v =>
+                                v.on_click(move click_msg)
+                                v.row("meta", ui.Box { w: ui.Sizing.fill(), justify: .SpaceBetween, align: .Center }) { mut v =>
+                                    v.row("l", ui.Box { w: ui.Sizing.hug(), align: .Center, gap: 6.0 }) { mut v =>
+                                        if !s.events[i].read {
+                                            v.rect("dot", ui.Box { w: ui.Sizing.fixed(7.0), h: ui.Sizing.fixed(7.0), style: dot_st })
+                                        }
+                                        pill_badge(mut v, "sp", sport_lbl, p, sport_tone)
+                                        if is_masked {
+                                            pill_badge(mut v, "sp_m", "Спойлер", p, .Warn)
+                                        }
+                                    }
+                                    v.text_box("tm", ts_txt, ui.Sizing.hug(), ui.Sizing.hug(), mono_st)
+                                }
+                                if is_masked {
+                                    v.text("title", "Событие матча скрыто (без спойлеров)", sub_st)
+                                    v.text("body", "Счёт и подробности скрыты. Нажмите, чтобы открыть карточку матча.", muted_st)
+                                } else {
+                                    v.text("title", s.events[i].title, sub_st)
+                                    if !s.events[i].body.is_empty() {
+                                        v.text("body", s.events[i].body, muted_st)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -521,7 +708,7 @@ priv fn draw_toast_overlay(s: AppState, p: Palette, mut v: ui.View<Msg>) {
         h: ui.Sizing.fill()
         justify: .End
         align: .Center
-        pad: ui.Insets { left: 20.0, right: 20.0, top: 20.0, bottom: 22.0 }
+        pad: ui.Insets { left: 20.0, right: 20.0, top: 20.0, bottom: 22.0, specified: true }
         style: ov_pass
     }) { mut v =>
         v.row("toast_pill", ui.Box {
@@ -543,9 +730,10 @@ pub fn draw_main_window(s: AppState, mut v: ui.View<Msg>) {
     let p = s.current_palette()
     let bg_style = v.style(ui.Style { bg: .Some(p.bg) })
     let div_st = st_divider(mut v, p)
+    let pad_v = density_pad(s)
 
     v.stack("window_root", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.fill(), style: bg_style }) { mut v =>
-        // Global Windows Shortcuts (Ctrl maps to ui.Mods { cmd: true } on Windows pkg/ui!)
+        // Global Windows Shortcuts (Ctrl maps to ui.Mods { cmd: true } on Windows pkg/ui)
         v.key(ui.KeyIn.Char { ch: 107u32 }, ui.Mods { cmd: true }, Msg.ToggleSearch)
         v.key(ui.KeyIn.Char { ch: 108u32 }, ui.Mods { cmd: true, shift: true }, Msg.ToggleMiniWindow)
         v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.EscapePressed)
@@ -553,7 +741,7 @@ pub fn draw_main_window(s: AppState, mut v: ui.View<Msg>) {
             v.key(ui.KeyIn.Char { ch: 116u32 }, ui.Mods {}, Msg.VideoToggleTheater)
         }
 
-        // Main Shell Row: Left NavRail + Hairline Divider + Right Content Column
+        // Main Shell Row: Slim 78pt NavRail + Hairline Divider + Right Content Column
         v.row("shell_row", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.fill(), gap: 0.0 }) { mut v =>
             draw_nav_rail(s, p, mut v)
             v.rect("rail_divider", ui.Box { w: ui.Sizing.fixed(1.0), h: ui.Sizing.fill(), style: div_st })
@@ -562,27 +750,30 @@ pub fn draw_main_window(s: AppState, mut v: ui.View<Msg>) {
                 draw_page_header(s, p, mut v)
                 v.rect("hdr_divider", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.fixed(1.0), style: div_st })
 
-                if s.catchup is .Some(summary) {
+                if s.catchup is .Some(summary) && summary.total_events > 0u64 {
                     draw_catchup_banner(summary, p, mut v)
                 }
 
                 v.scroll("route_scroll", ui.Box {
                     w: ui.Sizing.fill()
                     h: ui.Sizing.fill()
-                    pad: ui.Insets.all(24.0)
+                    pad: ui.Insets.xy(pad_v + 6.0, pad_v)
                 }) { mut v =>
-                    if s.selected_match_id is .Some(_) {
-                        draw_match_detail_view(s, p, mut v)
-                    } else {
-                        match s.section {
-                            .Home => draw_home_view(s, p, mut v)
-                            .Today => draw_today_view(s, p, mut v)
-                            .Football => draw_football_view(s, p, mut v)
-                            .F1 => draw_f1_view(s, p, mut v)
-                            .Watch => draw_watch_view(s, p, mut v)
-                            .My => draw_my_view(s, p, mut v)
-                            .Settings => draw_settings_view(s, p, mut v)
+                    v.col("route_wrap", ui.Box { w: ui.Sizing.fill(), gap: 22.0 }) { mut v =>
+                        if s.selected_match_id is .Some(_) {
+                            draw_match_detail_view(s, p, mut v)
+                        } else {
+                            match s.section {
+                                .Home => draw_home_view(s, p, mut v)
+                                .Today => draw_today_view(s, p, mut v)
+                                .Football => draw_football_view(s, p, mut v)
+                                .F1 => draw_f1_view(s, p, mut v)
+                                .Watch => draw_watch_view(s, p, mut v)
+                                .My => draw_my_view(s, p, mut v)
+                                .Settings => draw_settings_view(s, p, mut v)
+                            }
                         }
+                        draw_shell_footer(s, p, mut v)
                     }
                 }
             }
@@ -605,7 +796,7 @@ pub fn draw_main_window(s: AppState, mut v: ui.View<Msg>) {
 
         // Modal & Slide-Over Overlays (topmost z-order)
         if s.events_open {
-            draw_event_center_drawer(s, p, mut v)
+            shell_draw_event_center_drawer(s, p, mut v)
         }
         if s.search_open {
             draw_global_search_overlay(s, p, mut v)
