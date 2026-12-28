@@ -283,15 +283,35 @@ test "memory secret store desktop host audio silent and video stub" {
         assert DesktopHost.tray_poll() == TRAY_ACTION_NONE
         DesktopHost.tray_shutdown()
 
-        // AudioOut.Silent
+        // AudioOut.Silent (short cues + looping ambient)
         let pcm: Vec<u8> = [0, 1, 2, 3]
+        let empty_pcm: Vec<u8> = []
         assert AudioOut.play_pcm(pcm.view_of(), 44100, 1)
         let bad_pcm: Vec<u8> = [0, 1, 2]
         assert !AudioOut.play_pcm(bad_pcm.view_of(), 44100, 1)
+        assert AudioOut.start_ambient(pcm.view_of(), 44100, 1, 0.5)
+        assert AudioOut.start_ambient(pcm.view_of(), 44100, 2, 0.25)
+        assert !AudioOut.start_ambient(empty_pcm.view_of(), 44100, 1, 0.5)
+        assert !AudioOut.start_ambient(bad_pcm.view_of(), 44100, 1, 0.5)
+        assert !AudioOut.start_ambient(pcm.view_of(), 4000, 1, 0.5)
+        assert !AudioOut.start_ambient(pcm.view_of(), 44100, 3, 0.5)
+        AudioOut.set_ambient_volume(0.35)
+        AudioOut.stop_ambient()
         AudioOut.shutdown()
 
-        // VideoHost.Stub
+        // VideoHost.Stub (playback, volume/mute clamping, monotonic seq across restarts)
         assert VideoHost.has_ffmpeg()
+        assert std.f64.abs(VideoStubControl.current_volume() - 1.0) < 0.0001
+        assert !VideoStubControl.is_muted()
+        VideoHost.set_volume(0.4, true)
+        assert std.f64.abs(VideoStubControl.current_volume() - 0.4) < 0.0001
+        assert VideoStubControl.is_muted()
+        VideoHost.set_volume(-0.5, false)
+        assert std.f64.abs(VideoStubControl.current_volume()) < 0.0001
+        assert !VideoStubControl.is_muted()
+        VideoHost.set_volume(2.5, false)
+        assert std.f64.abs(VideoStubControl.current_volume() - 1.0) < 0.0001
+
         assert !VideoHost.start("file:///C:/movie.mp4", 64, 36, VIDEO_PRESET_FAST)
         assert VideoHost.start("https://stream.example.com/live.m3u8", 16, 16, VIDEO_PRESET_SMOOTH)
         assert VideoStubControl.current_url() == "https://stream.example.com/live.m3u8"
@@ -299,10 +319,15 @@ test "memory secret store desktop host audio silent and video stub" {
         let p0 = VideoHost.poll(0, mut dst.slice_mut(0, 16))
         assert !p0.updated && p0.state == VIDEO_STATE_BUFFERING
         let frame: Vec<u8> = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
-        VideoStubControl.push_frame(frame)
+        VideoStubControl.push_frame(frame.clone())
         let p1 = VideoHost.poll(0, mut dst.slice_mut(0, 16))
         assert p1.updated && p1.seq == 1 && p1.state == VIDEO_STATE_PLAYING
         assert dst.byte(0) == 1 && dst.byte(15) == 16
+        VideoHost.stop()
+        assert VideoHost.start("https://stream.example.com/live2.m3u8", 16, 16, VIDEO_PRESET_MAX)
+        VideoStubControl.push_frame(frame)
+        let p2 = VideoHost.poll(p1.seq, mut dst.slice_mut(0, 16))
+        assert p2.updated && p2.seq == 2 && p2.state == VIDEO_STATE_PLAYING
         VideoHost.stop()
     }
 }
@@ -325,10 +350,54 @@ test "video ffmpeg probe and url validation" {
         assert Win32Sys.video_start(trailing_bs.view_of(), 640, 360, VIDEO_PRESET_FAST) == 1
         assert Win32Sys.video_start(quote_bs.view_of(), 640, 360, VIDEO_PRESET_FAST) == 1
 
+        // Live volume & mute controls work safely before/after stop with out-of-range clamping.
+        VideoHost.set_volume(0.65, false)
+        VideoHost.set_volume(-0.25, true)
+        VideoHost.set_volume(1.75, false)
+        VideoHost.set_volume(1.0, false)
+
         let dst: std.bytes.Bytes = std.bytes.Bytes.zeroed(64)
         let p = VideoHost.poll(0, mut dst.slice_mut(0, 64))
         assert !p.updated && p.state == VIDEO_STATE_STOPPED
         VideoHost.stop()
+    }
+}
+
+test "audio ambient win32 bridge validation and lifecycle" {
+    provide { Win32Sys, AudioOut.WaveOut, VideoHost.Ffmpeg } {
+        // Invalid ambient arguments return 1 deterministically regardless of audio hardware.
+        let empty: Vec<u8> = []
+        let odd_mono: Vec<u8> = [0, 1, 2]
+        let odd_stereo: Vec<u8> = [0, 1]
+        let four_bytes: Vec<u8> = [0, 0, 0, 0]
+
+        assert Win32Sys.ambient_start(empty.view_of(), 44100, 2, 0.5) == 1
+        assert Win32Sys.ambient_start(odd_mono.view_of(), 44100, 1, 0.5) == 1
+        assert Win32Sys.ambient_start(odd_stereo.view_of(), 44100, 2, 0.5) == 1
+        assert Win32Sys.ambient_start(four_bytes.view_of(), 4000, 2, 0.5) == 1
+        assert Win32Sys.ambient_start(four_bytes.view_of(), 300000, 2, 0.5) == 1
+        assert Win32Sys.ambient_start(four_bytes.view_of(), 44100, 0, 0.5) == 1
+        assert Win32Sys.ambient_start(four_bytes.view_of(), 44100, 3, 0.5) == 1
+
+        assert !AudioOut.start_ambient(empty.view_of(), 44100, 2, 0.5)
+        assert !AudioOut.start_ambient(odd_stereo.view_of(), 44100, 2, 0.5)
+        assert !AudioOut.start_ambient(four_bytes.view_of(), 4000, 2, 0.5)
+
+        // Volume clamping and stop are safe when inactive.
+        AudioOut.set_ambient_volume(-1.0)
+        AudioOut.set_ambient_volume(2.0)
+        AudioOut.set_ambient_volume(0.0)
+        AudioOut.stop_ambient()
+
+        // Silent PCM start succeeds (0) on machines with audio output or returns 2 if headless.
+        let silence: Vec<u8> = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        let rc: i32 = Win32Sys.ambient_start(silence.view_of(), 44100, 2, 0.0)
+        assert rc == 0 || rc == 2
+        AudioOut.set_ambient_volume(0.0)
+        VideoHost.set_volume(0.8, false)
+        VideoHost.set_volume(1.0, false)
+        AudioOut.stop_ambient()
+        AudioOut.shutdown()
     }
 }
 

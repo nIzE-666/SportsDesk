@@ -59,6 +59,9 @@ pub shareable extern service Win32Sys {
     fn tray_shutdown() = "sd_win32_tray_shutdown"
 
     fn play_pcm(pcm: [u8], sample_rate: u32, channels: u32) -> i32 = "sd_win32_play_pcm"
+    fn ambient_start(pcm: [u8], sample_rate: u32, channels: u32, volume: f64) -> i32 = "sd_win32_ambient_start"
+    fn ambient_set_volume(volume: f64) = "sd_win32_ambient_set_volume"
+    fn ambient_stop() = "sd_win32_ambient_stop"
     fn audio_shutdown() = "sd_win32_audio_shutdown"
 
     fn video_has_ffmpeg() -> u32 = "sd_win32_video_has_ffmpeg"
@@ -70,6 +73,7 @@ pub shareable extern service Win32Sys {
         mut out_h: OutU32,
         mut out_state: OutU32,
     ) -> u64 = "sd_win32_video_poll"
+    fn video_set_volume(volume: f64, muted: u32) = "sd_win32_video_set_volume"
     fn video_stop() = "sd_win32_video_stop"
 }
 
@@ -822,17 +826,40 @@ pub layer DesktopHost.Memory: DesktopHost, DesktopMemoryControl {
 }
 
 // =========================================================================
-// 5. AudioOut (waveOut + Silent)
+// 5. AudioOut (waveOut + Looping Ambient + Silent)
 // =========================================================================
+
+priv fn clamp_unit_volume(volume: f64) -> f64 {
+    if std.f64.is_finite(volume) {
+        std.f64.clamp(volume, 0.0, 1.0)
+    } else {
+        0.0
+    }
+}
 
 pub shareable service AudioOut {
     fn play_pcm(pcm: [u8], sample_rate: u32, channels: u32) -> bool
+    fn start_ambient(pcm: [u8], sample_rate: u32, channels: u32, volume: f64) -> bool
+    fn set_ambient_volume(volume: f64)
+    fn stop_ambient()
     fn shutdown()
 }
 
 pub layer AudioOut.WaveOut: AudioOut needs { Win32Sys } {
     fn play_pcm(pcm: [u8], sample_rate: u32, channels: u32) -> bool {
         Win32Sys.play_pcm(pcm, sample_rate, channels) == 0
+    }
+
+    fn start_ambient(pcm: [u8], sample_rate: u32, channels: u32, volume: f64) -> bool {
+        Win32Sys.ambient_start(pcm, sample_rate, channels, volume) == 0
+    }
+
+    fn set_ambient_volume(volume: f64) {
+        Win32Sys.ambient_set_volume(volume)
+    }
+
+    fn stop_ambient() {
+        Win32Sys.ambient_stop()
     }
 
     fn shutdown() {
@@ -851,13 +878,31 @@ pub layer AudioOut.Silent: AudioOut {
         (pcm.len() % (channels.to_u64() * 2)) == 0
     }
 
+    fn start_ambient(pcm: [u8], sample_rate: u32, channels: u32, _volume: f64) -> bool {
+        if pcm.len() == 0 || pcm.len() > 16777216 || sample_rate < 8000 || sample_rate > 192000 {
+            return false
+        }
+        if channels != 1 && channels != 2 {
+            return false
+        }
+        (pcm.len() % (channels.to_u64() * 2)) == 0
+    }
+
+    fn set_ambient_volume(_volume: f64) {
+        ()
+    }
+
+    fn stop_ambient() {
+        ()
+    }
+
     fn shutdown() {
         ()
     }
 }
 
 // =========================================================================
-// 6. VideoHost (Job-Object ffmpeg.exe BGRA8 Reader + Stub)
+// 6. VideoHost (Job-Object ffmpeg.exe BGRA8 Video + waveOut Audio + Stub)
 // =========================================================================
 
 pub const VIDEO_STATE_STOPPED: u32 = 0
@@ -882,6 +927,7 @@ pub shareable service VideoHost {
     fn has_ffmpeg() -> bool
     fn start(url: str, w: u32, h: u32, preset: u32) -> bool
     fn poll(last_seq: u64, mut dst: [u8]) -> VideoPoll
+    fn set_volume(volume: f64, muted: bool)
     fn stop()
 }
 
@@ -915,6 +961,11 @@ pub layer VideoHost.Ffmpeg: VideoHost needs { Win32Sys } {
         }
     }
 
+    fn set_volume(volume: f64, muted: bool) {
+        let muted_flag: u32 = if muted { 1 } else { 0 }
+        Win32Sys.video_set_volume(volume, muted_flag)
+    }
+
     fn stop() {
         Win32Sys.video_stop()
     }
@@ -929,12 +980,16 @@ priv struct StubVideoState {
     state: u32
     seq: u64
     frame: Vec<u8>
+    volume: f64
+    muted: bool
 }
 
 pub shareable service VideoStubControl {
     fn set_ffmpeg_available(avail: bool)
     fn push_frame(frame: Vec<u8>)
     fn current_url() -> str
+    fn current_volume() -> f64
+    fn is_muted() -> bool
 }
 
 pub layer VideoHost.Stub: VideoHost, VideoStubControl {
@@ -948,6 +1003,8 @@ pub layer VideoHost.Stub: VideoHost, VideoStubControl {
             state: VIDEO_STATE_STOPPED
             seq: 0
             frame: []
+            volume: 1.0
+            muted: false
         })
 
     fn has_ffmpeg() -> bool {
@@ -992,6 +1049,14 @@ pub layer VideoHost.Stub: VideoHost, VideoStubControl {
         }
     }
 
+    fn set_volume(volume: f64, muted: bool) {
+        let clamped: f64 = clamp_unit_volume(volume)
+        std.sync.Shared.with_mutex(state) { mut st =>
+            st.volume = clamped
+            st.muted = muted
+        }
+    }
+
     fn stop() {
         std.sync.Shared.with_mutex(state) { mut st =>
             st.url = ""
@@ -1016,5 +1081,13 @@ pub layer VideoHost.Stub: VideoHost, VideoStubControl {
 
     fn current_url() -> str {
         std.sync.Shared.with_mutex(state) { mut st => st.url.clone() }
+    }
+
+    fn current_volume() -> f64 {
+        std.sync.Shared.with_mutex(state) { mut st => st.volume }
+    }
+
+    fn is_muted() -> bool {
+        std.sync.Shared.with_mutex(state) { mut st => st.muted }
     }
 }

@@ -987,17 +987,17 @@ test "loaders merge live scores into pitchapi fixtures, compute fallback standin
 
         // Jolpica F1 season + OpenF1 session analysis
         sportsdesk.win32.NetStubControl.stub_text(
-            "https://api.jolpi.ca/ergast/f1/2026.json",
+            "https://api.jolpi.ca/ergast/f1/2026.json?limit=100",
             200,
             "{\"MRData\":{\"RaceTable\":{\"Races\":[{\"season\":\"2026\",\"round\":\"1\",\"raceName\":\"Australian Grand Prix\",\"date\":\"2026-03-08\",\"time\":\"05:00:00Z\"}]}}}",
         )
         sportsdesk.win32.NetStubControl.stub_text(
-            "https://api.jolpi.ca/ergast/f1/2026/driverStandings.json",
+            "https://api.jolpi.ca/ergast/f1/2026/driverStandings.json?limit=100",
             200,
             "{\"MRData\":{\"StandingsTable\":{\"StandingsLists\":[{\"DriverStandings\":[{\"position\":\"1\",\"points\":\"25\",\"wins\":\"1\",\"Driver\":{\"driverId\":\"norris\",\"code\":\"NOR\",\"givenName\":\"Lando\",\"familyName\":\"Norris\"},\"Constructors\":[{\"constructorId\":\"mclaren\",\"name\":\"McLaren\"}]}]}]}}}",
         )
         sportsdesk.win32.NetStubControl.stub_text(
-            "https://api.jolpi.ca/ergast/f1/2026/constructorStandings.json",
+            "https://api.jolpi.ca/ergast/f1/2026/constructorStandings.json?limit=100",
             200,
             "{\"MRData\":{\"StandingsTable\":{\"StandingsLists\":[{\"ConstructorStandings\":[{\"position\":\"1\",\"points\":\"25\",\"wins\":\"1\",\"Constructor\":{\"constructorId\":\"mclaren\",\"name\":\"McLaren\"}}]}]}}}",
         )
@@ -1514,5 +1514,486 @@ test "poll_live_once preserves last_live on empty feed, propagates stale, and on
         }
         assert(!saw_end_goal_evt)
         assert(saw_end_events_upd)
+    }
+}
+
+// =========================================================================
+// 8. Wave A Real 2.3.0 Migration, CacheDb CamelCase, SportScore/KinoPub & Diary Tests
+// =========================================================================
+
+test "profile 2.3.0 migration parses favDrivers, catalogue resolution, object players, atmosphere, video_preset guard, and re-hydrates" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("sd-core-230-mig-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path()
+
+        let w = std.json.Writer.new()
+        w.begin_object()
+        w.field_str("app", "SportsDesk")
+        w.field_u64("version", 1)
+        w.field_str("exportedAt", "2026-12-01T10:00:00Z")
+        w.key("settings")
+        w.begin_object()
+        w.field_str("sportsdesk.league", "l_0ErfuF")
+        w.field_str("sportsdesk.f1.favDrivers", "[\"max_verstappen\",\"norris\"]")
+        w.field_str("sportsdesk.f1.favTeams", "[\"mclaren\",\"ferrari\"]")
+        w.field_str("sportsdesk.football.catalogue", "{\"t_ars\":\"Arsenal\",\"t_liv\":\"Liverpool\"}")
+        w.field_str("sportsdesk.football.favorites.teams", "[\"t_ars\",\"t_liv\"]")
+        w.field_str(
+            "sportsdesk.football.favorites.players",
+            "[{\"id\":\"p_7\",\"name\":\"Bukayo Saka\",\"teamId\":\"t_ars\",\"teamName\":\"Arsenal\"}]",
+        )
+        w.field_str(
+            "sportsdesk.view.atmosphere",
+            "{\"soundsEnabled\":true,\"ambientEnabled\":true,\"ambientKind\":\"engine\",\"ambientVolume\":0.75,\"celebrations\":false,\"videoPolicy\":\"muted\",\"hiddenPolicy\":\"blur\",\"motion\":\"reduced\"}",
+        )
+        w.field_str("sportsdesk.watch.preferred", "{}")
+        w.field_str("sportsdesk.watch.view", "list")
+        w.field_str("sportsdesk.modules", "{\"europe\":false,\"f1\":true,\"league.l_0eg6C9\":false}")
+        w.field_str("sportsdesk.notifications.enabled", "true")
+        w.field_str("sportsdesk.notifications.f1", "false")
+        w.field_str("sportsdesk.notifications.f1.radio", "true")
+        w.field_str("sportsdesk.notifications.f1.radioName", "Bono")
+        w.field_str("sportsdesk.notifications.quiet", "{\"enabled\":true,\"start\":\"22:30\",\"end\":\"07:30\"}")
+        w.field_str("sportsdesk.notifications.teams", "{\"t_ars\":{\"enabled\":false,\"goals\":false}}")
+        w.field_str("sportsdesk.planner.priorities", "[\"ev_1\",\"ev_2\"]")
+        w.field_str("sportsdesk.home.hideInterest", "true")
+        w.field_str("sportsdesk.view.games.startLights", "{\"bestMs\":218,\"history\":[240,218]}")
+        w.field_str("sportsdesk.view.spoilers", "{\"entries\":[{\"id\":\"football:m55\",\"hiddenUntil\":1760604800000}]}")
+        w.end_object()
+        w.end_object()
+        let mirror_bytes = w.finish_bytes()
+        std.sys.Fs.write_atomic(std.path.join(dir, "profile-mirror.json"), mirror_bytes.view_of())?
+
+        let loaded = load_profile(dir)
+        assert(loaded.settings.selected_league == "l_0ErfuF")
+        assert(loaded.settings.favorite_f1_drivers.len() == 2)
+        assert(loaded.settings.favorite_f1_drivers[0] == "max_verstappen")
+        assert(loaded.settings.favorite_f1_teams.len() == 2)
+        assert(loaded.settings.team_catalogue.len() == 2)
+        assert(loaded.settings.favorite_team_ids.len() == 2)
+        assert(loaded.settings.favorite_team_names.contains("Arsenal"))
+        assert(loaded.settings.favorite_team_names.contains("Liverpool"))
+        assert(loaded.settings.favorite_players_full.len() == 1)
+        assert(loaded.settings.favorite_players_full[0].id == "p_7")
+        assert(loaded.settings.favorite_players_full[0].team_name == "Arsenal")
+        assert(loaded.favorite_players.len() == 1 && loaded.favorite_players[0] == "Bukayo Saka")
+        assert(loaded.settings.atmosphere.sounds_enabled)
+        assert(loaded.settings.atmosphere.ambient_enabled)
+        assert(loaded.settings.atmosphere.ambient_kind == "engine")
+        assert(!loaded.settings.atmosphere.celebrations_enabled)
+        assert(loaded.settings.atmosphere.video_policy == "muted")
+        assert(loaded.settings.atmosphere.hidden_policy == "blur")
+        assert(loaded.settings.atmosphere.motion_pref == "reduced")
+        assert(loaded.settings.video_preset == "smooth")
+        assert(loaded.settings.watch_preferred_slug.is_empty())
+        assert(loaded.settings.watch_view == "list")
+        assert(!loaded.settings.modules.europe)
+        assert(loaded.settings.disabled_leagues.contains("l_0eg6C9"))
+        assert(loaded.settings.notifications.enabled)
+        assert(!loaded.settings.notifications.f1_reminders)
+        assert(loaded.settings.notifications.f1_radio)
+        assert(loaded.settings.notifications.f1_radio_name == "Bono")
+        assert(loaded.settings.notifications.quiet_enabled)
+        assert(loaded.settings.notifications.quiet_start == "22:30")
+        assert(loaded.settings.notifications.quiet_end == "07:30")
+        assert(loaded.settings.notifications.team_overrides.len() == 1)
+        assert(loaded.planner_priorities.len() == 2 && loaded.planner_priorities[0].key == "ev_1")
+        assert(loaded.settings.home_hide_interest)
+        assert(loaded.start_lights.personal_best_ms == .Some(218u64))
+        assert(loaded.start_lights.history_ms.len() == 2)
+        assert(loaded.spoilers.is_hidden("football:m55", 1_760_500_000_000))
+        assert(!loaded.spoilers.is_hidden("football:m55", 1_760_700_000_000))
+
+        // Re-hydration test: broken 3.0 profile.json with video_preset="{}" and unmigrated raw_extra_settings
+        // recovers keys and fills missing user fields from profile-mirror.json without overwriting 3.0 theme edit.
+        let dir2 = tmp.join("rehydrate")?
+        std.sys.Fs.make_dir_all(dir2)?
+        std.sys.Fs.write_atomic(std.path.join(dir2, "profile-mirror.json"), mirror_bytes.view_of())?
+
+        let partial = PersistedBundle {}
+        partial.settings.theme_scheme = "light"
+        partial.settings.video_preset = "{}"
+        partial.raw_extra_settings = [
+            ProfileEntry { key: "sportsdesk.watch.preferred", value: "match-premier" }
+            ProfileEntry { key: "sportsdesk.league", value: "l_4WFCIZ" }
+        ]
+        save_profile(dir2, partial)?
+
+        let hydrated = load_profile(dir2)
+        assert(hydrated.settings.theme_scheme == "light")
+        assert(hydrated.settings.video_preset == "smooth")
+        assert(hydrated.settings.watch_preferred_slug == "match-premier")
+        assert(hydrated.settings.selected_league == "l_4WFCIZ")
+        assert(hydrated.settings.favorite_f1_drivers.contains("max_verstappen"))
+        assert(hydrated.settings.favorite_team_names.contains("Arsenal"))
+    }
+}
+
+test "cache_db decodes 2.3.0 camelCase event_center and catchup_summary and supports clear_events" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Fixed } {
+        let tmp = std.r#test.TempDir.with_prefix("sd-core-cache230-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db_path = tmp.join("cache.sqlite3")?
+
+        {
+            let db = CacheDb.open(db_path)?
+            CacheDb.close(move db)
+        }
+        {
+            let raw = bsqlite.Database.open_rw(db_path)?
+            defer bsqlite.Database.close(move raw)
+            let ev_json = "{\"id\":\"ev_230\",\"sport\":\"football\",\"kind\":\"goal\",\"title\":\"Гол Сака\",\"body\":\"1 : 0\",\"occurredAt\":1760000005000,\"matchId\":\"m_77\",\"leagueId\":\"l_4WFCIZ\"}"
+            let cu_json = "{\"from\":1760000000000,\"to\":1760000010000,\"items\":[{\"sport\":\"football\",\"kind\":\"goal\",\"title\":\"Сака открыл счёт\"},{\"sport\":\"football\",\"kind\":\"end\",\"title\":\"Арсенал выиграл\"}]}"
+            let ev_params: Vec<bsqlite.OwnedVal> = [
+                bsqlite.OwnedVal.text("ev_230")
+                bsqlite.OwnedVal.text(ev_json)
+                bsqlite.OwnedVal.Int(1_760_000_005_000)
+                bsqlite.OwnedVal.Int(0)
+            ]
+            let _ = raw.exec_params(
+                "INSERT INTO event_center (id, payload, occurred_at, read) VALUES (?1, ?2, ?3, ?4)",
+                ev_params.view_of(),
+            )?
+            let cu_params: Vec<bsqlite.OwnedVal> = [
+                bsqlite.OwnedVal.text(cu_json)
+                bsqlite.OwnedVal.Int(1_760_000_010_000)
+            ]
+            let _ = raw.exec_params(
+                "INSERT INTO catchup_summary (id, payload, updated_at) VALUES (1, ?1, ?2)",
+                cu_params.view_of(),
+            )?
+        }
+
+        let db = CacheDb.open(db_path)?
+        defer CacheDb.close(move db)
+
+        let events = db.list_events()?
+        assert(events.len() == 1)
+        assert(events[0].id == "ev_230")
+        assert(events[0].occurred_at_ms == 1_760_000_005_000)
+        assert(events[0].match_id == "m_77")
+        assert(events[0].league_id == "l_4WFCIZ")
+        assert(!events[0].read)
+
+        let .Some(cu) = db.get_catchup()? else {
+            assert(false)
+            return
+        }
+        assert(cu.total_events == 2)
+        assert(cu.goals == 1)
+        assert(cu.results == 1)
+        assert(cu.since_ms == 1_760_000_000_000)
+        assert(cu.headlines.len() == 2)
+        assert(cu.headlines[0] == "Сака открыл счёт")
+
+        db.clear_events()?
+        assert(db.list_events()?.is_empty())
+    }
+}
+
+test "sportscore standings uses 2.3.0 query url and kinopub supports snake_case, seconds expires_at, and device refresh fallback" {
+    provide {
+        std.sys.SystemFs,
+        std.sys.Clock.Fixed,
+        sportsdesk.win32.NetClient.Stub,
+        sportsdesk.win32.SecretStore.Memory,
+    } {
+        let cache = CacheDb.open_memory()?
+        defer CacheDb.close(move cache)
+        let bridge = ApiBridge.new()
+        let now_ms: i64 = 1_760_000_000_000
+
+        // SportScore exact 2.3.0 standings URL: standings/?sport=football&slug=...
+        sportsdesk.win32.NetStubControl.stub_text(
+            "https://sportscore.com/api/widget/standings/?sport=football&slug=english-premier-league",
+            200,
+            "{\"tables\":[{\"rows\":[{\"pos\":1,\"team\":\"Arsenal\",\"team_slug\":\"arsenal\",\"p\":10,\"w\":8,\"d\":1,\"l\":1,\"gf\":24,\"ga\":7,\"pts\":25}]}]}",
+        )
+        let empty_matches: Vec<sportsdesk.domain.Match> = []
+        let rows = load_standings(mut bridge, mut cache, "l_4WFCIZ", empty_matches.view_of(), false, now_ms)
+        assert(rows.len() == 1)
+        assert(rows[0].team_name == "Arsenal" && rows[0].points == 25)
+
+        // KinoPub snake_case client config + trailing slash + epoch-seconds expires_at + /oauth2/device refresh fallback
+        sportsdesk.win32.SecretStore.write_secret(
+            "kinoclient",
+            "{\"base_url\":\"https://api.kino.test/\",\"client_id\":\"cid_s\",\"client_secret\":\"csec_s\"}",
+        )?
+        sportsdesk.win32.SecretStore.write_secret(
+            "kino",
+            "{\"access_token\":\"old_tok\",\"refresh_token\":\"ref_s\",\"expires_at\":1759999000,\"base_url\":\"https://api.kino.test/\"}",
+        )?
+        let .Some(tok) = load_kino_tokens() else {
+            assert(false)
+            return
+        }
+        assert(tok.expires_at_ms == 1_759_999_000_000)
+
+        // Primary /oauth2/token fails -> fallback /oauth2/device (action=refresh_token) succeeds.
+        sportsdesk.win32.NetStubControl.stub_text("https://api.kino.test/oauth2/token", 404, "{}")
+        sportsdesk.win32.NetStubControl.stub_text(
+            "https://api.kino.test/oauth2/device",
+            200,
+            "{\"access_token\":\"new_tok_fb\",\"refresh_token\":\"ref_s2\",\"expires_in\":3600}",
+        )
+        sportsdesk.win32.NetStubControl.stub_text(
+            "https://api.kino.test/v1/tv",
+            200,
+            "{\"items\":[{\"id\":11,\"title\":\"Матч! Футбол 1\",\"stream\":\"https://hls.test/f1.m3u8\"}]}",
+        )
+        let chs = kino_load_channels(now_ms)?
+        assert(chs.len() == 1 && chs[0].id == 11)
+    }
+}
+
+test "dedicated diary json export and import roundtrip supports 3.0 and 2.3.0 camelCase" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("sd-core-diary-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+
+        let store = sportsdesk.domain.DiaryStore.new()
+        store.upsert(sportsdesk.domain.DiaryEntry {
+            id: "d_1"
+            sport: "football"
+            title: "Arsenal — Liverpool"
+            season: "2026/2027"
+            event_date: "2026-10-18"
+            ref_match_id: "m_101"
+            ref_league_id: "l_4WFCIZ"
+            watched_on: "2026-10-18"
+            note: "Отличный матч"
+            tags: ["дерби", "АПЛ"]
+            rating: .Some(9)
+            created_at: "2026-10-18T20:00:00Z"
+            updated_at: "2026-10-18T20:05:00Z"
+        })?
+
+        let out_path = tmp.join("diary-export.json")?
+        export_diary_json_file(out_path, store)?
+        let imported = import_diary_json_file(out_path)?
+        assert(imported.entries.len() == 1)
+        assert(imported.entries[0].id == "d_1")
+        assert(imported.entries[0].ref_match_id == "m_101")
+        assert(imported.entries[0].rating == .Some(9u64))
+
+        // Import 2.3.0 camelCase diary JSON file.
+        let leg_path = tmp.join("diary-230.json")?
+        let leg_json = """
+        {
+            "version": 1,
+            "entries": [
+                {
+                    "id": "d_legacy_f1",
+                    "sport": "f1",
+                    "title": "Гран-при Австралии",
+                    "season": "2026",
+                    "f1Round": 1,
+                    "watchedAt": "2026-03-08T09:30:00Z",
+                    "createdAt": "2026-03-08T10:00:00Z",
+                    "note": "Дождевая гонка",
+                    "tags": ["дождь"],
+                    "rating": 10
+                }
+            ]
+        }
+        """
+        std.sys.Fs.write_atomic(leg_path, std.bytes.of_str(leg_json).view_of())?
+        let leg_imp = import_diary_json_file(leg_path)?
+        assert(leg_imp.entries.len() == 1)
+        assert(leg_imp.entries[0].id == "d_legacy_f1")
+        assert(leg_imp.entries[0].ref_f1_round == 1)
+        assert(leg_imp.entries[0].watched_on == "2026-03-08")
+        assert(leg_imp.entries[0].created_at == "2026-03-08T10:00:00Z")
+        assert(leg_imp.entries[0].rating == .Some(10u64))
+    }
+}
+
+test "migrated_v23_mirror recovers Raphinha once, persists profile.json, and never resurrects deleted favorites" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("sd-core-v23-once-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path()
+
+        let w = std.json.Writer.new()
+        w.begin_object()
+        w.field_str("app", "SportsDesk")
+        w.field_u64("version", 1)
+        w.field_str("exportedAt", "2026-12-01T10:00:00Z")
+        w.key("settings")
+        w.begin_object()
+        w.field_str("sportsdesk.onboarding", "{\"version\":1,\"status\":\"completed\",\"step\":4}")
+        w.field_str("sportsdesk.tray.mode", "0")
+        w.field_str("sportsdesk.density", "default")
+        w.field_str("sportsdesk.league", "l_0ErfuF")
+        w.field_str(
+            "sportsdesk.football.catalogue",
+            "{\"t_bar\":{\"id\":\"t_bar\",\"name\":\"Barcelona\",\"imageUrl\":\"https://img.test/barca.png\"}}",
+        )
+        w.field_str("sportsdesk.football.favorites.teams", "[\"t_bar\"]")
+        w.field_str(
+            "sportsdesk.football.favorites.players",
+            "[{\"id\":\"p_raph\",\"name\":\"Raphinha\",\"teamId\":\"t_bar\",\"teamName\":\"Barcelona\"}]",
+        )
+        w.end_object()
+        w.end_object()
+        let mirror_bytes = w.finish_bytes()
+        std.sys.Fs.write_atomic(std.path.join(dir, "profile-mirror.json"), mirror_bytes.view_of())?
+
+        // Existing 3.0 profile.json before one-time v2.3 mirror migration (migrated_v23_mirror defaults false).
+        let existing = PersistedBundle {}
+        existing.settings.selected_league = "l_4WFCIZ"
+        existing.settings.onboarding.completed = false
+        existing.settings.video_preset = "{}"
+        save_profile(dir, existing)?
+
+        // First load recovers Raphinha, catalogue imageUrl, onboarding, selected_league, and persists profile.json.
+        let first = load_profile(dir)
+        assert(first.migrated_v23_mirror)
+        assert(first.settings.video_preset == "smooth")
+        assert(first.settings.onboarding.completed)
+        assert(first.settings.selected_league == "l_0ErfuF")
+        assert(first.settings.team_catalogue.len() == 1)
+        assert(first.settings.team_catalogue[0].logo_url == "https://img.test/barca.png")
+        assert(first.settings.favorite_players_full.len() == 1)
+        assert(first.settings.favorite_players_full[0].id == "p_raph")
+        assert(first.settings.favorite_players_full[0].name == "Raphinha")
+        assert(first.favorite_players.len() == 1 && first.favorite_players[0] == "Raphinha")
+
+        let persisted_raw = std.sys.Fs.read_text(std.path.join(dir, "profile.json"))?
+        let .Some(persisted_bundle) = (try std.json.decode<PersistedBundle>(persisted_raw)).ok() else {
+            assert(false)
+            return
+        }
+        assert(persisted_bundle.migrated_v23_mirror)
+        assert(persisted_bundle.settings.favorite_players_full.len() == 1)
+        assert(persisted_bundle.settings.favorite_players_full[0].name == "Raphinha")
+
+        // User intentionally deletes Raphinha and favorite teams in 3.0 and saves.
+        first.settings.favorite_players_full = []
+        first.favorite_players = []
+        first.settings.favorite_team_ids = []
+        first.settings.favorite_team_names = []
+        save_profile(dir, first)?
+
+        // Second load MUST NOT resurrect deleted favorites even though profile-mirror.json is still present.
+        let second = load_profile(dir)
+        assert(second.migrated_v23_mirror)
+        assert(second.settings.favorite_players_full.is_empty())
+        assert(second.favorite_players.is_empty())
+        assert(second.settings.favorite_team_ids.is_empty())
+        assert(second.settings.favorite_team_names.is_empty())
+
+        // Verify 2.3.0 envelope formats: tray numeric booleans, density "default", onboarding "done",
+        // and explicit empty {"ids":[],"names":[]} clearing favorites on restore.
+        let env = ProfileEnvelope {
+            app: "SportsDesk"
+            version: 1
+            exported_at: "2026-12-01T10:00:00Z"
+            settings: [
+                ProfileEntry { key: "sportsdesk.onboarding", value: "{\"version\":1,\"status\":\"done\"}" }
+                ProfileEntry { key: "sportsdesk.tray.mode", value: "0" }
+                ProfileEntry { key: "sportsdesk.density", value: "default" }
+                ProfileEntry { key: "sportsdesk.football.favorites.teams", value: "{\"ids\":[],\"names\":[]}" }
+            ]
+        }
+        let populated = PersistedBundle {}
+        populated.settings.close_to_tray = true
+        populated.settings.favorite_team_ids = ["t_bar"]
+        populated.settings.favorite_team_names = ["Barcelona"]
+        let applied = apply_profile_envelope(env, populated)
+        assert(applied.settings.onboarding.completed)
+        assert(!applied.settings.close_to_tray)
+        assert(applied.settings.density == "comfortable")
+        assert(applied.settings.favorite_team_ids.is_empty())
+        assert(applied.settings.favorite_team_names.is_empty())
+
+        let env_tray_on = ProfileEnvelope {
+            app: "SportsDesk"
+            version: 1
+            exported_at: ""
+            settings: [ProfileEntry { key: "sportsdesk.tray.mode", value: "1" }]
+        }
+        let applied_on = apply_profile_envelope(env_tray_on, applied)
+        assert(applied_on.settings.close_to_tray)
+    }
+}
+
+test "check_app_update accepts query string manifest URLs and load_home_week_matches uses 3 date queries + 1 live feed" {
+    provide {
+        std.sys.SystemFs,
+        std.sys.Clock.Fixed,
+        sportsdesk.win32.NetClient.Stub,
+        sportsdesk.win32.SecretStore.Memory,
+    } {
+        // 1. Update checker accepts https URLs with ? and & query parameters and rejects unsafe URLs.
+        let q_url = "https://example.com/latest.json?channel=stable"
+        sportsdesk.win32.NetStubControl.stub_text(
+            q_url,
+            200,
+            "{\"version\":\"3.2.0\",\"notes\":\"Query URL support\",\"url\":\"https://example.com/releases/3.2.0?arch=x64\"}",
+        )
+        let .Some(upd) = check_app_update(q_url, "3.0.0")? else {
+            assert(false)
+            return
+        }
+        assert(upd.latest_version == "3.2.0")
+        assert(upd.download_url == "https://example.com/releases/3.2.0?arch=x64")
+
+        assert((try check_app_update("http://example.com/latest.json?channel=stable", "3.0.0")).is_err())
+        assert((try check_app_update("https://user:pass@example.com/latest.json", "3.0.0")).is_err())
+        assert((try check_app_update("https://example.com/latest.json#frag", "3.0.0")).is_err())
+        assert((try check_app_update("https://?channel=stable", "3.0.0")).is_err())
+
+        // 2. load_home_week_matches fetches ONLY 3 PitchAPI date endpoints + 1 LiveScore live feed (4 calls total).
+        let cache = CacheDb.open_memory()?
+        defer CacheDb.close(move cache)
+        let history = HistoryDb.open_memory()?
+        defer HistoryDb.close(move history)
+        let bridge = ApiBridge.new()
+        let now_ms: i64 = sportsdesk.domain.parse_utc_ms("2026-10-18T16:00:00Z") ?? 1_792_339_200_000
+        sportsdesk.win32.SecretStore.write_secret("pitchapi", "fast_home_key")?
+
+        let calls_before = sportsdesk.win32.NetStubControl.stub_calls().len()
+        sportsdesk.win32.NetStubControl.stub_text(
+            "https://api.pitchapi.dev/v1/date/2026-10-17?status=all",
+            200,
+            "{\"data\":{\"league\":{\"id\":\"l_4WFCIZ\",\"name\":\"Premier League\",\"season\":\"2026/2027\"},\"matches\":[{\"id\":\"m_yest\",\"date\":\"2026-10-17\",\"time_utc\":\"2026-10-17T14:00:00Z\",\"status\":\"finished\",\"score_home\":2,\"score_away\":1,\"home_team\":{\"id\":\"t_ars\",\"name\":\"Arsenal\"},\"away_team\":{\"id\":\"t_che\",\"name\":\"Chelsea\"}}]}}",
+        )
+        sportsdesk.win32.NetStubControl.stub_text(
+            "https://api.pitchapi.dev/v1/date/2026-10-18?status=all",
+            200,
+            "{\"data\":{\"league\":{\"id\":\"l_4WFCIZ\",\"name\":\"Premier League\",\"season\":\"2026/2027\"},\"matches\":[{\"id\":\"m_today\",\"date\":\"2026-10-18\",\"time_utc\":\"2026-10-18T15:30:00Z\",\"status\":\"scheduled\",\"home_team\":{\"id\":\"t_liv\",\"name\":\"Liverpool\"},\"away_team\":{\"id\":\"t_mci\",\"name\":\"Manchester City\"}}]}}",
+        )
+        sportsdesk.win32.NetStubControl.stub_text(
+            "https://api.pitchapi.dev/v1/date/2026-10-19?status=all",
+            200,
+            "{\"data\":{\"league\":{\"id\":\"l_0ErfuF\",\"name\":\"La Liga\",\"season\":\"2026/2027\"},\"matches\":[{\"id\":\"m_tom\",\"date\":\"2026-10-19\",\"time_utc\":\"2026-10-19T19:00:00Z\",\"status\":\"scheduled\",\"home_team\":{\"id\":\"t_bar\",\"name\":\"Barcelona\"},\"away_team\":{\"id\":\"t_rma\",\"name\":\"Real Madrid\"}}]}}",
+        )
+        sportsdesk.win32.NetStubControl.stub_text(
+            "https://prod-public-api.livescore.com/v1/api/app/live/soccer/0?MD=1",
+            200,
+            "{\"Stages\":[{\"CompD\":\"England\",\"CompN\":\"Premier League\",\"Events\":[{\"Eid\":\"555\",\"Esd\":\"20261018153000\",\"Eps\":\"60'\",\"Tr1\":\"1\",\"Tr2\":\"0\",\"T1\":[{\"Nm\":\"Liverpool\"}],\"T2\":[{\"Nm\":\"Manchester City\"}]}]}]}",
+        )
+
+        let disabled: Vec<str> = []
+        let (home_matches, home_stale) = load_home_week_matches(
+            mut bridge,
+            mut cache,
+            mut history,
+            disabled.view_of(),
+            "livescore",
+            false,
+            now_ms,
+        )
+        let calls_after = sportsdesk.win32.NetStubControl.stub_calls().len()
+        assert(calls_after - calls_before == 4)
+        assert(!home_stale)
+        assert(home_matches.len() == 3)
+        assert(home_matches[0].id == "m_yest")
+        assert(home_matches[1].id == "m_today" && home_matches[1].phase is .Live)
+        assert(home_matches[1].score_home == .Some(1u64))
+        assert(home_matches[2].id == "m_tom")
+        assert(history.season_matches("l_4WFCIZ", "2026/2027")?.len() == 1)
     }
 }

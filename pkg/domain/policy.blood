@@ -15,9 +15,19 @@ pub struct TeamNotificationOverride {
     pub reminder: bool = true
 }
 
+/// Persisted favorite football player reference.
+@derive(std.Json, Eq, Show)
+pub struct FavoritePlayer {
+    pub id: str
+    pub name: str
+    pub team_id: str = ""
+    pub team_name: str = ""
+}
+
 /// Global and per-team notification preferences including quiet hours.
 @derive(std.Json, Eq, Show)
 pub struct NotificationPolicy {
+    pub enabled: bool = true
     pub goals: bool = true
     pub start: bool = true
     pub end: bool = true
@@ -26,6 +36,9 @@ pub struct NotificationPolicy {
     pub quiet_enabled: bool = false
     pub quiet_start: str = "23:00"
     pub quiet_end: str = "08:00"
+    pub f1_reminders: bool = true
+    pub f1_radio: bool = false
+    pub f1_radio_name: str = ""
     pub team_overrides: Vec<TeamNotificationOverride> = []
 }
 
@@ -83,6 +96,7 @@ pub fn should_notify(
     kind: str,
     local_hhmm: str,
 ) -> bool {
+    if !policy.enabled { return false }
     if is_quiet_time(policy, local_hhmm) { return false }
     if !allows_event_kind(policy.goals, policy.start, policy.end, policy.reminder, kind) {
         return false
@@ -169,6 +183,7 @@ pub struct DiagnosticsSnapshot {
 pub struct ModulesConfig {
     pub home: bool = true
     pub football: bool = true
+    pub europe: bool = true
     pub ucl: bool = true
     pub f1: bool = true
     pub watch: bool = true
@@ -186,6 +201,10 @@ pub struct AtmosphereConfig {
     pub ambient_enabled: bool = false
     pub ambient_kind: str = "stadium"
     pub volume: f64 = 0.5
+    pub celebrations_enabled: bool = true
+    pub video_policy: str = "pause"
+    pub hidden_policy: str = "pause"
+    pub motion_pref: str = "system"
 }
 
 /// 8-step first-run onboarding wizard progress.
@@ -203,6 +222,7 @@ pub struct AppSettings {
     pub density: str = "comfortable"
     pub timezone: str = "Asia/Yakutsk"
     pub start_section: str = "home"
+    pub selected_league: str = "l_4WFCIZ"
     pub close_to_tray: bool = true
     pub global_hotkey: str = "Ctrl+Shift+L"
     pub live_source: str = "auto"
@@ -210,6 +230,13 @@ pub struct AppSettings {
     pub favorite_team_ids: Vec<str> = []
     pub favorite_team_names: Vec<str> = []
     pub favorite_f1_drivers: Vec<str> = []
+    pub favorite_f1_teams: Vec<str> = []
+    pub favorite_players_full: Vec<FavoritePlayer> = []
+    pub team_catalogue: Vec<TeamRef> = []
+    pub disabled_leagues: Vec<str> = []
+    pub home_hide_interest: bool = false
+    pub watch_view: str = "grid"
+    pub watch_preferred_slug: str = ""
     pub modules: ModulesConfig = ModulesConfig {}
     pub atmosphere: AtmosphereConfig = AtmosphereConfig {}
     pub notifications: NotificationPolicy = NotificationPolicy {}
@@ -256,6 +283,7 @@ priv fn has_allowed_profile_prefix(name: str) -> bool {
     name.starts_with("football.")
         || name.starts_with("f1.")
         || name.starts_with("view.")
+        || name.starts_with("home.")
         || name.starts_with("cup.")
         || name.starts_with("ucl.")
         || name.starts_with("notifications.")

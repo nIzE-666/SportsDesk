@@ -389,7 +389,7 @@ test "football JSON parsers and live score merge" {
     assert ss_rows.len() == 2
     assert ss_rows[0].team_name == "Arsenal"
     assert ss_rows[0].points == 71
-    assert ss_rows[0].zone == "Champions League"
+    assert ss_rows[0].zone == "ucl"
 
     let detail_json = r#"{"data":{"match":{"id":"d1","status":"finished","home_team":{"id":"h","name":"Arsenal"},"away_team":{"id":"a","name":"Liverpool"},"score_home":3,"score_away":2},"stats":[{"key":"xg","title":"xG","home":"2.4","away":"1.8"}]}}"#
     let .Some(det) = parse_pitch_match_detail(detail_json) else { assert false }
@@ -1022,4 +1022,248 @@ test "demo fixture integrity across all 10 competitions and domains" {
     assert demo.tactics.schemes.len() >= 1
     assert demo.events.len() >= 2
     assert detect_conflicts(demo.planner_events).len() == 1
+}
+
+test "timezone IANA offsets EU and US DST rules and Russian formatting" {
+    let tzs = all_supported_timezones()
+    assert tzs.len() == 9
+    assert tz_display_label("Asia/Yakutsk") == "Якутск (UTC+9)"
+    assert tz_display_label("Europe/Moscow") == "Москва (UTC+3)"
+    assert tz_display_label("Europe/London") == "Лондон"
+    assert tz_display_label("Europe/Berlin") == "Берлин"
+    assert tz_display_label("Europe/Madrid") == "Мадрид"
+    assert tz_display_label("America/New_York") == "Нью-Йорк"
+    assert tz_display_label("America/Los_Angeles") == "Лос-Анджелес"
+    assert tz_display_label("Asia/Tokyo") == "Токио (UTC+9)"
+    assert tz_display_label("UTC") == "UTC"
+    assert tz_display_label("") == "Якутск (UTC+9)"
+
+    let winter_ms = parse_utc_ms("2026-01-15T12:00:00Z") ?? 0
+    let summer_ms = parse_utc_ms("2026-07-15T12:00:00Z") ?? 0
+
+    // Fixed offsets & defaults
+    assert tz_offset_seconds("Asia/Yakutsk", winter_ms) == 9 * 3_600
+    assert tz_offset_seconds("Asia/Yakutsk", summer_ms) == 9 * 3_600
+    assert tz_offset_seconds("", winter_ms) == 9 * 3_600
+    assert tz_offset_seconds("Europe/Moscow", winter_ms) == 3 * 3_600
+    assert tz_offset_seconds("Asia/Tokyo", summer_ms) == 9 * 3_600
+    assert tz_offset_seconds("UTC", summer_ms) == 0
+    assert tz_offset_seconds("Unknown/Zone", summer_ms) == 0
+
+    // EU DST boundaries in 2026: last Sunday of March (29th) 01:00 UTC .. last Sunday of Oct (25th) 01:00 UTC
+    let eu_before = parse_utc_ms("2026-03-29T00:59:59Z") ?? 0
+    let eu_start = parse_utc_ms("2026-03-29T01:00:00Z") ?? 0
+    let eu_end_prev = parse_utc_ms("2026-10-25T00:59:59Z") ?? 0
+    let eu_end = parse_utc_ms("2026-10-25T01:00:00Z") ?? 0
+    assert tz_offset_seconds("Europe/London", winter_ms) == 0
+    assert tz_offset_seconds("Europe/London", eu_before) == 0
+    assert tz_offset_seconds("Europe/London", eu_start) == 3_600
+    assert tz_offset_seconds("Europe/London", summer_ms) == 3_600
+    assert tz_offset_seconds("Europe/London", eu_end_prev) == 3_600
+    assert tz_offset_seconds("Europe/London", eu_end) == 0
+    assert tz_offset_seconds("Europe/Berlin", winter_ms) == 3_600
+    assert tz_offset_seconds("Europe/Berlin", summer_ms) == 2 * 3_600
+    assert tz_offset_seconds("Europe/Madrid", summer_ms) == 2 * 3_600
+
+    // US DST boundaries in 2026: 2nd Sunday of March (8th) .. 1st Sunday of November (1st)
+    let ny_before = parse_utc_ms("2026-03-08T06:59:59Z") ?? 0
+    let ny_start = parse_utc_ms("2026-03-08T07:00:00Z") ?? 0
+    let ny_end_prev = parse_utc_ms("2026-11-01T05:59:59Z") ?? 0
+    let ny_end = parse_utc_ms("2026-11-01T06:00:00Z") ?? 0
+    assert tz_offset_seconds("America/New_York", winter_ms) == -5 * 3_600
+    assert tz_offset_seconds("America/New_York", ny_before) == -5 * 3_600
+    assert tz_offset_seconds("America/New_York", ny_start) == -4 * 3_600
+    assert tz_offset_seconds("America/New_York", summer_ms) == -4 * 3_600
+    assert tz_offset_seconds("America/New_York", ny_end_prev) == -4 * 3_600
+    assert tz_offset_seconds("America/New_York", ny_end) == -5 * 3_600
+    assert tz_offset_seconds("America/Los_Angeles", winter_ms) == -8 * 3_600
+    assert tz_offset_seconds("America/Los_Angeles", summer_ms) == -7 * 3_600
+
+    // Russian formatting & local weekday rollover
+    let dec28_ms = parse_utc_ms("2026-12-28T12:30:00Z") ?? 0
+    assert format_local_hm(dec28_ms, "Asia/Yakutsk") == "21:30"
+    assert format_local_ymd(dec28_ms, "Asia/Yakutsk") == "2026-12-28"
+    assert format_local_short_date(dec28_ms, "Asia/Yakutsk") == "28 дек"
+    assert format_local_day_time(dec28_ms, "Asia/Yakutsk") == "28 дек · 21:30"
+    assert format_local_weekday_short(dec28_ms, "Asia/Yakutsk") == "Пн"
+
+    let sun_late_utc = parse_utc_ms("2026-04-12T20:00:00Z") ?? 0
+    assert format_local_weekday_short(sun_late_utc, "UTC") == "Вс"
+    assert format_local_weekday_short(sun_late_utc, "Asia/Yakutsk") == "Пн"
+    assert format_local_ymd(sun_late_utc, "Asia/Yakutsk") == "2026-04-13"
+    assert format_local_hm(sun_late_utc, "Asia/Yakutsk") == "05:00"
+}
+
+test "PitchAPI sub-endpoint parsers events lineups stats shots momentum players" {
+    let ev_json = r#"{"data":{"events":[{"type":"goal","minute":90,"added_time":3,"team":{"id":"t_ars"},"player":{"id":"p_saka","name":"Bukayo Saka"},"assist":{"name":"Martin Odegaard"},"home_score":3,"away_score":2,"is_penalty":false,"is_own_goal":false},{"event_type":"penalty","minute":42,"team_id":"t_liv","player_id":"p_sal","player_name":"Mo Salah","score_home":1,"score_away":1,"is_penalty":true}]}}"#
+    let evs = parse_pitch_events(ev_json)
+    assert evs.len() == 2
+    assert evs[0].event_type == "goal"
+    assert evs[0].minute == 90 && evs[0].minute_added == 3
+    assert evs[0].team_id == "t_ars"
+    assert evs[0].player_id == "p_saka"
+    assert evs[0].player_name == "Bukayo Saka"
+    assert evs[0].assist_name == "Martin Odegaard"
+    assert evs[0].score_home == .Some(3) && evs[0].score_away == .Some(2)
+    assert evs[1].is_penalty
+
+    let lu_json = r#"{"data":{"home":{"formation":"4-3-3","is_confirmed":true,"coach":{"name":"Mikel Arteta"},"starting_xi":[{"id":"p1","name":"Bukayo Saka","number":"7","position":"FWD","captain":true,"x":0.45,"y":0.20}],"substitutes":[{"id":"p2","name":"Leandro Trossard","number":"19","position":4}]},"away":{"formation":"4-2-3-1","confirmed":true,"coach":"Arne Slot","lineup":[{"player_id":"p3","name":"Mo Salah","shirt_number":"11","position_id":4}],"bench":[]}}}"#
+    let .Some(lu) = parse_pitch_lineups(lu_json, "m_100") else { assert false }
+    assert lu.match_id == "m_100"
+    assert lu.home_formation == "4-3-3" && lu.home_confirmed
+    assert lu.home_coach == "Mikel Arteta"
+    assert lu.away_coach == "Arne Slot"
+    assert lu.home_starters.len() == 1
+    assert lu.home_starters[0].shirt_number == "7"
+    assert lu.home_starters[0].position_id == 4
+    assert lu.home_starters[0].is_captain
+    assert lu.home_subs.len() == 1
+    assert !lu.home_subs[0].is_starter
+    assert lu.away_starters.len() == 1
+
+    let stats_json = r#"{"data":{"periods":[{"period":"ALL","groups":[{"title":"Overview","items":[{"key":"possession","name":"Ball possession","home_value":"58%","away_value":"42%"}]}]},{"period":"1ST","groups":[{"title":"Attack","items":[{"key":"shots","title":"Total shots","home":"9","away":"4"}]}]}]}}"#
+    let stats = parse_pitch_stats(stats_json)
+    assert stats.len() == 2
+    assert stats[0].group == "ALL:Overview"
+    assert stats[0].key == "possession"
+    assert stats[0].title == "Ball possession"
+    assert std.f64.abs(stats[0].home_val - 58.0) < 0.001
+    assert std.f64.abs(stats[0].away_val - 42.0) < 0.001
+    assert stats[1].group == "1ST:Attack"
+    assert std.f64.abs(stats[1].home_val - 9.0) < 0.001
+
+    // PitchAPI 105x68m meter coordinates must normalize to [0..1]
+    let shots_json = r#"{"data":{"periods":[{"period":"1ST","shots":[{"minute":18,"team":{"id":"t_ars"},"player":{"name":"Bukayo Saka"},"x":94.5,"y":34.0,"expected_goals":0.42,"event_type":"Goal"}]},{"period":"2ND","shots":[{"minute":72,"team_id":"t_liv","player_name":"Mo Salah","x":0.15,"y":0.60,"xg":0.19,"outcome":"saved"}]}]}}"#
+    let shots = parse_pitch_shots(shots_json)
+    assert shots.len() == 2
+    assert std.f64.abs(shots[0].x - 0.9) < 0.0001
+    assert std.f64.abs(shots[0].y - 0.5) < 0.0001
+    assert std.f64.abs(shots[0].xg - 0.42) < 0.0001
+    assert shots[0].is_goal
+    assert shots[0].player_name == "Bukayo Saka"
+    assert shots[0].team_id == "t_ars"
+    assert std.f64.abs(shots[1].x - 0.15) < 0.0001
+    assert std.f64.abs(shots[1].y - 0.60) < 0.0001
+    assert !shots[1].is_goal
+
+    let mom_json = r#"{"data":{"points":[{"minute":10,"value":35.5},{"minute":45,"value":-22.0}]}}"#
+    let mom = parse_pitch_momentum(mom_json)
+    assert mom.len() == 2
+    assert mom[0].minute == 10 && std.f64.abs(mom[0].value - 35.5) < 0.001
+    assert mom[1].minute == 45 && std.f64.abs(mom[1].value + 22.0) < 0.001
+
+    let pl_json = r#"{"data":{"home":[{"player_id":"p_saka","name":"Bukayo Saka","team_id":"t_ars","team_name":"Arsenal","minutes":90,"goals":2,"assists":1,"yellow_cards":1,"red_cards":0,"rating":9.1}],"away":[{"player":{"id":"p_sal","name":"Mo Salah"},"team":{"id":"t_liv","name":"Liverpool"},"stats":{"minutes_played":88,"goals":1,"assists":0,"rating":7.8}}]}}"#
+    let mpl = parse_pitch_match_players(pl_json)
+    assert mpl.len() == 2
+    assert mpl[0].appearances == 1
+    assert mpl[0].goals == 2 && mpl[0].assists == 1 && mpl[0].yellow_cards == 1
+    assert std.f64.abs(mpl[0].rating_avg - 9.1) < 0.001
+    assert mpl[1].player_id == "p_sal" && mpl[1].minutes == 88 && mpl[1].appearances == 1
+
+    // Malformed payloads never trap
+    assert parse_pitch_events("bad").is_empty()
+    assert parse_pitch_lineups("{}", "m1").is_none()
+    assert parse_pitch_stats("null").is_empty()
+    assert parse_pitch_shots("{}").is_empty()
+    assert parse_pitch_momentum("bad").is_empty()
+    assert parse_pitch_match_players("{}").is_empty()
+}
+
+test "SportScore form zones topscorers LiveScore details and season param" {
+    let apr_2026 = parse_utc_ms("2026-04-14T12:00:00Z") ?? 0
+    let sep_2026 = parse_utc_ms("2026-09-14T12:00:00Z") ?? 0
+    assert competition_season_param("l_0eg6C9", apr_2026) == "2026"
+    assert competition_season_param("l_1XLtP0", apr_2026) == "2026"
+    assert competition_season_param("l_4WFCIZ", apr_2026) == "2025/2026"
+    assert competition_season_param("l_4WFCIZ", sep_2026) == "2026/2027"
+
+    let ss_json = r#"{"tables":[{"rows":[{"pos":1,"team":"Arsenal","p":30,"w":22,"d":5,"l":3,"gf":70,"ga":22,"pts":71,"form":"WWDLW","promo_name":"UEFA Champions League"},{"pos":5,"team":"Chelsea","p":30,"w":16,"d":7,"l":7,"gf":52,"ga":35,"pts":55,"form":["W","D","L"],"qualification":"Europa League"},{"pos":6,"team":"Brighton","p":30,"w":15,"d":7,"l":8,"gf":48,"ga":39,"pts":52,"description":"UEFA Europa Conference League"},{"pos":18,"team":"Wolves","p":30,"w":6,"d":8,"l":16,"gf":28,"ga":51,"pts":26,"zone":"Зона вылета"}]}]}"#
+    let rows = parse_sportscore_standings(ss_json)
+    assert rows.len() == 4
+    assert rows[0].form == ["W", "W", "D", "L", "W"]
+    assert rows[0].zone == "ucl"
+    assert rows[1].form == ["W", "D", "L"]
+    assert rows[1].zone == "uel"
+    assert rows[2].zone == "uecl"
+    assert rows[3].zone == "rel"
+
+    let ts_json = r#"{"data":[{"player_id":"p1","player_name":"Erling Haaland","team_id":"mci","team_name":"Manchester City","appearances":29,"minutes":2510,"goals":25,"assists":4,"rating":8.1}]}"#
+    let scorers = parse_sportscore_topscorers(ts_json)
+    assert scorers.len() == 1
+    assert scorers[0].name == "Erling Haaland"
+    assert scorers[0].goals == 25 && scorers[0].assists == 4
+
+    // LiveScore incidents, statistics, and lineups
+    let inc_json = r#"{"Incs":{"1":[{"Min":23,"Nm":1,"Sc":[1,0],"Incs":[{"IT":36,"ID":"p7","Pn":"Bukayo Saka"},{"IT":63,"Pn":"Martin Odegaard"}]}],"2":[{"Min":74,"MinEx":0,"Nm":2,"IT":45,"ID":"p5","Pn":"Ibrahima Konate"}]}}"#
+    let incs = parse_livescore_incidents(inc_json)
+    assert incs.len() == 2
+    assert incs[0].event_type == "goal" && incs[0].player_name == "Bukayo Saka" && incs[0].assist_name == "Martin Odegaard"
+    assert incs[0].score_home == .Some(1) && incs[0].score_away == .Some(0)
+    assert incs[1].event_type == "redcard" && incs[1].team_id == "away"
+
+    let ls_stat_json = r#"{"Stat":[{"Tnb":1,"Pss":57,"Shon":8,"Cos":7},{"Tnb":2,"Pss":43,"Shon":4,"Cos":3}]}"#
+    let ls_stats = parse_livescore_statistics(ls_stat_json)
+    assert ls_stats.len() == 3
+    assert ls_stats[0].key == "ball_possession" && ls_stats[0].home == "57%"
+
+    let ls_lu_json = r#"{"Lu":[{"Tnb":1,"Fo":[4,3,3],"Ps":[{"Pid":"p1","Snm":"Raya","Snu":22,"Pos":1},{"Pid":"p2","Snm":"Trossard","Snu":19,"Pon":"SUBSTITUTE_PLAYER"},{"Snm":"Mikel Arteta","Pon":"COACH"}]},{"Tnb":2,"Fo":"4-2-3-1","Ps":[{"Pid":"p9","Snm":"Alisson","Snu":1,"Pos":1}]}]}"#
+    let .Some(ls_lu) = parse_livescore_lineups(ls_lu_json, "livescore:99") else { assert false }
+    assert ls_lu.match_id == "livescore:99"
+    assert ls_lu.home_formation == "4-3-3"
+    assert ls_lu.away_formation == "4-2-3-1"
+    assert ls_lu.home_coach == "Mikel Arteta"
+    assert ls_lu.home_starters.len() == 1 && ls_lu.home_subs.len() == 1
+    assert ls_lu.away_starters.len() == 1
+}
+
+test "F1 qualifying OpenF1 drivers and cumulative season points parsers" {
+    let q_json = r#"{"MRData":{"RaceTable":{"Races":[{"QualifyingResults":[{"position":"1","Driver":{"driverId":"norris","givenName":"Lando","familyName":"Norris"},"Constructor":{"constructorId":"mclaren","name":"McLaren"},"Q1":"1:11.200","Q2":"1:10.650","Q3":"1:10.120"},{"position":"2","Driver":{"driverId":"max_verstappen","givenName":"Max","familyName":"Verstappen"},"Constructor":{"constructorId":"red_bull","name":"Red Bull"},"Q1":"1:11.300","Q2":"1:10.700","Q3":"1:10.195"}]}]}}}"#
+    let qrows = parse_jolpica_qualifying(q_json)
+    assert qrows.len() == 2
+    assert qrows[0].position == 1 && qrows[0].driver_id == "norris" && qrows[0].q3 == "1:10.120"
+    assert qrows[1].constructor_id == "red_bull"
+
+    let drv_json = r#"[{"driver_number":4,"name_acronym":"NOR","full_name":"Lando NORRIS","team_name":"McLaren","team_colour":"FF8000"},{"driver_number":1,"name_acronym":"VER","full_name":"Max VERSTAPPEN","team_name":"Red Bull Racing","team_colour":"3671C6"},{"driver_number":4,"name_acronym":"NOR","full_name":"Lando Norris","team_name":"McLaren","team_colour":"FF8000"}]"#
+    let drvs = parse_openf1_drivers(drv_json)
+    assert drvs.len() == 2
+    assert drvs[0].driver_number == 4 && drvs[0].acronym == "NOR" && drvs[0].team_colour == "FF8000"
+    assert drvs[1].driver_number == 1 && drvs[1].acronym == "VER"
+
+    // Out-of-order rounds verify round-sorted cumulative points accumulation
+    let season_json = r#"{"MRData":{"RaceTable":{"Races":[{"round":"2","raceName":"Chinese Grand Prix","Results":[{"Driver":{"driverId":"norris"},"points":"18"},{"Driver":{"driverId":"max_verstappen"},"points":"25"}]},{"round":"1","raceName":"Australian Grand Prix","Results":[{"Driver":{"driverId":"norris"},"points":"25"},{"Driver":{"driverId":"max_verstappen"},"points":"15"}]}]}}}"#
+    let pts = parse_jolpica_season_results_points(season_json)
+    assert pts.len() == 4
+    // Round 1 first
+    assert pts[0].round == 1 && pts[0].race_label == "Гран-при Австралии"
+    assert pts[0].driver_id == "norris" && std.f64.abs(pts[0].cumulative_points - 25.0) < 0.001
+    assert pts[1].driver_id == "max_verstappen" && std.f64.abs(pts[1].cumulative_points - 15.0) < 0.001
+    // Round 2 accumulated
+    assert pts[2].round == 2 && pts[2].race_label == "Гран-при Китая"
+    assert pts[2].driver_id == "norris" && std.f64.abs(pts[2].race_points - 18.0) < 0.001 && std.f64.abs(pts[2].cumulative_points - 43.0) < 0.001
+    assert pts[3].driver_id == "max_verstappen" && std.f64.abs(pts[3].race_points - 25.0) < 0.001 && std.f64.abs(pts[3].cumulative_points - 40.0) < 0.001
+}
+
+test "extended settings policy master switch and home profile prefix" {
+    let disabled_pol = NotificationPolicy { enabled: false }
+    assert !should_notify(disabled_pol, ["t_ars"], "goal", "15:00")
+
+    let defaults = AppSettings {}
+    assert defaults.selected_league == "l_4WFCIZ"
+    assert defaults.watch_view == "grid"
+    assert defaults.watch_preferred_slug == ""
+    assert !defaults.home_hide_interest
+    assert defaults.modules.europe
+    assert defaults.atmosphere.celebrations_enabled
+    assert defaults.atmosphere.video_policy == "pause"
+    assert defaults.atmosphere.hidden_policy == "pause"
+    assert defaults.atmosphere.motion_pref == "system"
+    assert defaults.notifications.enabled
+    assert defaults.notifications.f1_reminders
+    assert !defaults.notifications.f1_radio
+
+    let fp = FavoritePlayer { id: "p_saka", name: "Bukayo Saka", team_id: "t_ars", team_name: "Arsenal" }
+    assert fp.id == "p_saka"
+
+    assert is_allowed_profile_key("sportsdesk.home.hideInterest")
+    assert !is_allowed_profile_key("sportsdesk.home.token")
 }

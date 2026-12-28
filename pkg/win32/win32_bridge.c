@@ -1,3 +1,19 @@
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef UNICODE
+#define UNICODE
+#endif
+#ifndef _UNICODE
+#define _UNICODE
+#endif
+#ifndef COBJMACROS
+#define COBJMACROS
+#endif
+
 #include <windows.h>
 #include <objbase.h>
 #include <shobjidl.h>
@@ -1983,9 +1999,24 @@ static void sd_audio_close_slot(SdAudioSlot *slot, bool force_reset) {
     if (force_reset) {
         (void)waveOutReset(slot->hwo);
     }
-    (void)waveOutUnprepareHeader(slot->hwo, &slot->hdr, sizeof(WAVEHDR));
-    (void)waveOutClose(slot->hwo);
-    free(slot->buf);
+    MMRESULT ur = WAVERR_STILLPLAYING;
+    for (int tries = 0; tries < 50; ++tries) {
+        ur = waveOutUnprepareHeader(slot->hwo, &slot->hdr, sizeof(WAVEHDR));
+        if (ur != WAVERR_STILLPLAYING) {
+            break;
+        }
+        Sleep(5u);
+    }
+    for (int tries = 0; tries < 50; ++tries) {
+        MMRESULT cr = waveOutClose(slot->hwo);
+        if (cr != WAVERR_STILLPLAYING) {
+            break;
+        }
+        Sleep(5u);
+    }
+    if (ur == MMSYSERR_NOERROR) {
+        free(slot->buf);
+    }
     memset(slot, 0, sizeof(*slot));
 }
 
@@ -2074,9 +2105,11 @@ int32_t sd_win32_play_pcm(
 
     mm = waveOutWrite(hwo, &slot->hdr, sizeof(WAVEHDR));
     if (mm != MMSYSERR_NOERROR) {
-        (void)waveOutUnprepareHeader(hwo, &slot->hdr, sizeof(WAVEHDR));
+        MMRESULT ur = waveOutUnprepareHeader(hwo, &slot->hdr, sizeof(WAVEHDR));
         (void)waveOutClose(hwo);
-        free(pcm_copy);
+        if (ur == MMSYSERR_NOERROR) {
+            free(pcm_copy);
+        }
         memset(slot, 0, sizeof(*slot));
         ReleaseSRWLockExclusive(&g_audio_lock);
         return 2;
@@ -2087,20 +2120,465 @@ int32_t sd_win32_play_pcm(
     return 0;
 }
 
+static LONG sd_volume_to_milli(double volume) {
+    double clamped = volume;
+    if (clamped != clamped || clamped < 0.0) {
+        clamped = 0.0;
+    } else if (clamped > 1.0) {
+        clamped = 1.0;
+    }
+    LONG milli = (LONG)(clamped * 1000.0 + 0.5);
+    if (milli < 0) {
+        milli = 0;
+    } else if (milli > 1000) {
+        milli = 1000;
+    }
+    return milli;
+}
+
+static bool sd_waveout_teardown_ring(
+    HWAVEOUT *p_hwo,
+    WAVEHDR *hdrs,
+    bool *slot_prepared,
+    size_t slot_count
+) {
+    bool all_unprepared = true;
+    if (p_hwo == NULL || *p_hwo == NULL) {
+        return true;
+    }
+    HWAVEOUT hwo = *p_hwo;
+    (void)waveOutReset(hwo);
+    for (size_t i = 0u; i < slot_count; ++i) {
+        if (slot_prepared[i]) {
+            MMRESULT ur = WAVERR_STILLPLAYING;
+            for (int tries = 0; tries < 50; ++tries) {
+                ur = waveOutUnprepareHeader(hwo, &hdrs[i], sizeof(WAVEHDR));
+                if (ur != WAVERR_STILLPLAYING) {
+                    break;
+                }
+                Sleep(5u);
+            }
+            if (ur != MMSYSERR_NOERROR) {
+                all_unprepared = false;
+            }
+            slot_prepared[i] = false;
+        }
+    }
+    for (int tries = 0; tries < 50; ++tries) {
+        MMRESULT cr = waveOutClose(hwo);
+        if (cr != WAVERR_STILLPLAYING) {
+            break;
+        }
+        Sleep(5u);
+    }
+    *p_hwo = NULL;
+    return all_unprepared;
+}
+
+#define SD_AMBIENT_SLOTS 4u
+
+typedef struct {
+    uint8_t *raw_pcm;
+    size_t raw_len;
+    uint32_t sample_rate;
+    uint32_t channels;
+    HWAVEOUT hwo;
+    HANDLE wave_event;
+    HANDLE stop_event;
+    HANDLE thread;
+    bool active;
+} SdAmbientState;
+
+typedef struct {
+    const uint8_t *raw_pcm;
+    size_t raw_len;
+    uint32_t sample_rate;
+    uint32_t channels;
+    HWAVEOUT hwo;
+    HANDLE wave_event;
+    HANDLE stop_event;
+} SdAmbientThreadCtx;
+
+static SRWLOCK g_ambient_lock = SRWLOCK_INIT;
+static SRWLOCK g_ambient_ctl_lock = SRWLOCK_INIT;
+static SdAmbientState g_ambient;
+static volatile LONG g_ambient_vol_milli = 1000;
+
+static DWORD WINAPI sd_ambient_thread(LPVOID param) {
+    SdAmbientThreadCtx *ctx = (SdAmbientThreadCtx *)param;
+    if (ctx == NULL) {
+        return 0u;
+    }
+    const uint8_t *raw_pcm = ctx->raw_pcm;
+    size_t raw_len = ctx->raw_len;
+    uint32_t sample_rate = ctx->sample_rate;
+    uint32_t channels = ctx->channels;
+    HWAVEOUT hwo = ctx->hwo;
+    HANDLE wave_event = ctx->wave_event;
+    HANDLE stop_event = ctx->stop_event;
+    free(ctx);
+
+    if (raw_pcm == NULL || raw_len == 0u || hwo == NULL ||
+        wave_event == NULL || stop_event == NULL) {
+        if (hwo != NULL) {
+            (void)waveOutReset(hwo);
+            for (int tries = 0; tries < 50; ++tries) {
+                if (waveOutClose(hwo) != WAVERR_STILLPLAYING) {
+                    break;
+                }
+                Sleep(5u);
+            }
+        }
+        if (wave_event != NULL) {
+            (void)CloseHandle(wave_event);
+        }
+        return 0u;
+    }
+
+    size_t chunk_frames = (size_t)(sample_rate / 25u); /* 40ms per chunk */
+    if (chunk_frames < 64u) {
+        chunk_frames = 64u;
+    }
+    size_t chunk_samples = chunk_frames * (size_t)channels;
+    size_t chunk_bytes = chunk_samples * sizeof(int16_t);
+
+    int16_t *ring_pcm = (int16_t *)calloc(
+        SD_AMBIENT_SLOTS * chunk_samples,
+        sizeof(int16_t)
+    );
+    if (ring_pcm == NULL) {
+        (void)waveOutReset(hwo);
+        for (int tries = 0; tries < 50; ++tries) {
+            if (waveOutClose(hwo) != WAVERR_STILLPLAYING) {
+                break;
+            }
+            Sleep(5u);
+        }
+        (void)CloseHandle(wave_event);
+        return 0u;
+    }
+
+    const int16_t *src_samples = (const int16_t *)raw_pcm;
+    size_t total_samples = raw_len / sizeof(int16_t);
+    size_t cursor = 0u;
+
+    WAVEHDR hdrs[SD_AMBIENT_SLOTS];
+    bool slot_prepared[SD_AMBIENT_SLOTS];
+    memset(hdrs, 0, sizeof(hdrs));
+    memset(slot_prepared, 0, sizeof(slot_prepared));
+    size_t next_slot = 0u;
+
+    LONG prev_vol = InterlockedCompareExchange(&g_ambient_vol_milli, 0, 0);
+    if (prev_vol < 0) {
+        prev_vol = 0;
+    } else if (prev_vol > 1000) {
+        prev_vol = 1000;
+    }
+
+    for (;;) {
+        if (WaitForSingleObject(stop_event, 0u) == WAIT_OBJECT_0) {
+            break;
+        }
+
+        if (slot_prepared[next_slot]) {
+            bool stopping = false;
+            bool stalled = false;
+            int stall_waits = 0;
+            while (((*(const volatile DWORD *)&hdrs[next_slot].dwFlags) & WHDR_DONE) == 0u) {
+                if (WaitForSingleObject(stop_event, 0u) == WAIT_OBJECT_0) {
+                    stopping = true;
+                    break;
+                }
+                HANDLE wave_waits[2] = { wave_event, stop_event };
+                DWORD w = WaitForMultipleObjects(2u, wave_waits, FALSE, 100u);
+                if (w == WAIT_OBJECT_0 + 1u) {
+                    stopping = true;
+                    break;
+                }
+                if (w == WAIT_TIMEOUT) {
+                    stall_waits += 1;
+                    if (stall_waits >= 30) {
+                        stalled = true;
+                        break;
+                    }
+                }
+            }
+            if (stopping || stalled) {
+                break;
+            }
+            MMRESULT ur = WAVERR_STILLPLAYING;
+            for (int tries = 0; tries < 10; ++tries) {
+                ur = waveOutUnprepareHeader(hwo, &hdrs[next_slot], sizeof(WAVEHDR));
+                if (ur != WAVERR_STILLPLAYING) {
+                    break;
+                }
+                Sleep(1u);
+            }
+            if (ur != MMSYSERR_NOERROR) {
+                break;
+            }
+            slot_prepared[next_slot] = false;
+        }
+
+        int16_t *slot_pcm = ring_pcm + (next_slot * chunk_samples);
+        LONG vol_milli = InterlockedCompareExchange(&g_ambient_vol_milli, 0, 0);
+        if (vol_milli < 0) {
+            vol_milli = 0;
+        } else if (vol_milli > 1000) {
+            vol_milli = 1000;
+        }
+
+        if (prev_vol == vol_milli && vol_milli == 0) {
+            memset(slot_pcm, 0, chunk_bytes);
+            cursor = (cursor + chunk_samples) % total_samples;
+        } else if (prev_vol == vol_milli && vol_milli == 1000) {
+            size_t copied = 0u;
+            while (copied < chunk_samples) {
+                size_t take = total_samples - cursor;
+                size_t rem = chunk_samples - copied;
+                if (take > rem) {
+                    take = rem;
+                }
+                memcpy(slot_pcm + copied, src_samples + cursor, take * sizeof(int16_t));
+                copied += take;
+                cursor += take;
+                if (cursor >= total_samples) {
+                    cursor = 0u;
+                }
+            }
+        } else if (prev_vol == vol_milli) {
+            for (size_t s = 0u; s < chunk_samples; ++s) {
+                int32_t scaled = ((int32_t)src_samples[cursor] * (int32_t)vol_milli) / 1000;
+                if (scaled > 32767) {
+                    scaled = 32767;
+                } else if (scaled < -32768) {
+                    scaled = -32768;
+                }
+                slot_pcm[s] = (int16_t)scaled;
+                cursor += 1u;
+                if (cursor >= total_samples) {
+                    cursor = 0u;
+                }
+            }
+        } else {
+            /* Click-free 40ms linear volume ramp across this chunk. */
+            int32_t delta = (int32_t)vol_milli - (int32_t)prev_vol;
+            size_t out_idx = 0u;
+            for (size_t f = 0u; f < chunk_frames; ++f) {
+                int32_t frame_vol = (int32_t)prev_vol +
+                    (delta * (int32_t)(f + 1u)) / (int32_t)chunk_frames;
+                for (uint32_t c = 0u; c < channels; ++c) {
+                    int32_t scaled = ((int32_t)src_samples[cursor] * frame_vol) / 1000;
+                    if (scaled > 32767) {
+                        scaled = 32767;
+                    } else if (scaled < -32768) {
+                        scaled = -32768;
+                    }
+                    slot_pcm[out_idx++] = (int16_t)scaled;
+                    cursor += 1u;
+                    if (cursor >= total_samples) {
+                        cursor = 0u;
+                    }
+                }
+            }
+            prev_vol = vol_milli;
+        }
+
+        memset(&hdrs[next_slot], 0, sizeof(WAVEHDR));
+        hdrs[next_slot].lpData = (LPSTR)slot_pcm;
+        hdrs[next_slot].dwBufferLength = (DWORD)chunk_bytes;
+
+        if (waveOutPrepareHeader(hwo, &hdrs[next_slot], sizeof(WAVEHDR)) != MMSYSERR_NOERROR) {
+            break;
+        }
+        slot_prepared[next_slot] = true;
+
+        if (waveOutWrite(hwo, &hdrs[next_slot], sizeof(WAVEHDR)) != MMSYSERR_NOERROR) {
+            break;
+        }
+
+        next_slot = (next_slot + 1u) % SD_AMBIENT_SLOTS;
+    }
+
+    bool all_unprepared = sd_waveout_teardown_ring(&hwo, hdrs, slot_prepared, SD_AMBIENT_SLOTS);
+    (void)CloseHandle(wave_event);
+    if (all_unprepared) {
+        free(ring_pcm);
+    }
+    return 0u;
+}
+
+static void sd_ambient_stop_unlocked_ctl(void) {
+    HANDLE th = NULL;
+    HANDLE stop_event = NULL;
+    uint8_t *raw_pcm = NULL;
+
+    AcquireSRWLockExclusive(&g_ambient_lock);
+    if (!g_ambient.active) {
+        ReleaseSRWLockExclusive(&g_ambient_lock);
+        return;
+    }
+    th = g_ambient.thread;
+    stop_event = g_ambient.stop_event;
+    raw_pcm = g_ambient.raw_pcm;
+    memset(&g_ambient, 0, sizeof(g_ambient));
+    ReleaseSRWLockExclusive(&g_ambient_lock);
+
+    if (stop_event != NULL) {
+        (void)SetEvent(stop_event);
+    }
+
+    bool joined = true;
+    if (th != NULL) {
+        DWORD wait_rc = WaitForSingleObject(th, 3000u);
+        joined = (wait_rc == WAIT_OBJECT_0);
+        (void)CloseHandle(th);
+    }
+    if (joined) {
+        if (stop_event != NULL) {
+            (void)CloseHandle(stop_event);
+        }
+        free(raw_pcm);
+    }
+}
+
+int32_t sd_win32_ambient_start(
+    const uint8_t *pcm,
+    size_t pcm_len,
+    uint32_t sample_rate,
+    uint32_t channels,
+    double volume
+) {
+    if (pcm == NULL || pcm_len == 0u || pcm_len > (16u * 1024u * 1024u)) {
+        return 1;
+    }
+    if (sample_rate < 8000u || sample_rate > 192000u) {
+        return 1;
+    }
+    if (channels != 1u && channels != 2u) {
+        return 1;
+    }
+    if ((pcm_len % (size_t)(channels * 2u)) != 0u) {
+        return 1;
+    }
+
+    uint8_t *pcm_copy = (uint8_t *)malloc(pcm_len);
+    SdAmbientThreadCtx *ctx = (SdAmbientThreadCtx *)calloc(1u, sizeof(SdAmbientThreadCtx));
+    HANDLE stop_event = CreateEventW(NULL, TRUE, FALSE, NULL);
+    HANDLE wave_event = CreateEventW(NULL, FALSE, FALSE, NULL);
+    if (pcm_copy == NULL || ctx == NULL || stop_event == NULL || wave_event == NULL) {
+        if (wave_event != NULL) {
+            (void)CloseHandle(wave_event);
+        }
+        if (stop_event != NULL) {
+            (void)CloseHandle(stop_event);
+        }
+        free(ctx);
+        free(pcm_copy);
+        return 2;
+    }
+    memcpy(pcm_copy, pcm, pcm_len);
+
+    WAVEFORMATEX wfx;
+    memset(&wfx, 0, sizeof(wfx));
+    wfx.wFormatTag = WAVE_FORMAT_PCM;
+    wfx.nChannels = (WORD)channels;
+    wfx.nSamplesPerSec = sample_rate;
+    wfx.wBitsPerSample = 16u;
+    wfx.nBlockAlign = (WORD)(channels * 2u);
+    wfx.nAvgBytesPerSec = sample_rate * (DWORD)wfx.nBlockAlign;
+
+    (void)InterlockedExchange(&g_ambient_vol_milli, sd_volume_to_milli(volume));
+
+    AcquireSRWLockExclusive(&g_ambient_ctl_lock);
+    sd_ambient_stop_unlocked_ctl();
+
+    HWAVEOUT hwo = NULL;
+    MMRESULT mm = waveOutOpen(
+        &hwo,
+        WAVE_MAPPER,
+        &wfx,
+        (DWORD_PTR)wave_event,
+        0u,
+        CALLBACK_EVENT
+    );
+    if (mm != MMSYSERR_NOERROR || hwo == NULL) {
+        ReleaseSRWLockExclusive(&g_ambient_ctl_lock);
+        (void)CloseHandle(wave_event);
+        (void)CloseHandle(stop_event);
+        free(ctx);
+        free(pcm_copy);
+        return 2;
+    }
+
+    ctx->raw_pcm = pcm_copy;
+    ctx->raw_len = pcm_len;
+    ctx->sample_rate = sample_rate;
+    ctx->channels = channels;
+    ctx->hwo = hwo;
+    ctx->wave_event = wave_event;
+    ctx->stop_event = stop_event;
+
+    HANDLE th = CreateThread(NULL, 0u, sd_ambient_thread, ctx, CREATE_SUSPENDED, NULL);
+    if (th == NULL) {
+        (void)waveOutClose(hwo);
+        ReleaseSRWLockExclusive(&g_ambient_ctl_lock);
+        (void)CloseHandle(wave_event);
+        (void)CloseHandle(stop_event);
+        free(ctx);
+        free(pcm_copy);
+        return 2;
+    }
+
+    AcquireSRWLockExclusive(&g_ambient_lock);
+    g_ambient.raw_pcm = pcm_copy;
+    g_ambient.raw_len = pcm_len;
+    g_ambient.sample_rate = sample_rate;
+    g_ambient.channels = channels;
+    g_ambient.hwo = hwo;
+    g_ambient.wave_event = wave_event;
+    g_ambient.stop_event = stop_event;
+    g_ambient.thread = th;
+    g_ambient.active = true;
+    ReleaseSRWLockExclusive(&g_ambient_lock);
+
+    (void)ResumeThread(th);
+    ReleaseSRWLockExclusive(&g_ambient_ctl_lock);
+    return 0;
+}
+
+void sd_win32_ambient_set_volume(double volume) {
+    (void)InterlockedExchange(&g_ambient_vol_milli, sd_volume_to_milli(volume));
+}
+
+void sd_win32_ambient_stop(void) {
+    AcquireSRWLockExclusive(&g_ambient_ctl_lock);
+    sd_ambient_stop_unlocked_ctl();
+    ReleaseSRWLockExclusive(&g_ambient_ctl_lock);
+}
+
 void sd_win32_audio_shutdown(void) {
+    sd_win32_ambient_stop();
     AcquireSRWLockExclusive(&g_audio_lock);
     sd_audio_reap_locked(true);
     ReleaseSRWLockExclusive(&g_audio_lock);
 }
 
 /* ========================================================================= */
-/* Job-Object-Managed Single-Process ffmpeg.exe BGRA8 Video Reader           */
+/* Job-Object-Managed Single-Process ffmpeg.exe BGRA8 Video + waveOut Audio  */
 /* ========================================================================= */
 
 #define SD_VIDEO_STOPPED 0u
 #define SD_VIDEO_BUFFERING 1u
 #define SD_VIDEO_PLAYING 2u
 #define SD_VIDEO_ERROR 3u
+
+#define SD_VIDEO_AUDIO_SAMPLE_RATE 44100u
+#define SD_VIDEO_AUDIO_CHANNELS 2u
+#define SD_VIDEO_AUDIO_BITS 16u
+#define SD_VIDEO_AUDIO_SLOTS 8u
+#define SD_VIDEO_AUDIO_CHUNK_BYTES 7056u /* 40ms @ 44100 Hz, 2ch, s16le */
+#define SD_VIDEO_AUDIO_CHUNK_SAMPLES (SD_VIDEO_AUDIO_CHUNK_BYTES / sizeof(int16_t))
 
 typedef struct {
     uint8_t *front_buf;
@@ -2113,46 +2591,343 @@ typedef struct {
     HANDLE h_job;
     HANDLE h_proc;
     HANDLE h_pipe;
+    HANDLE h_aud_pipe;
+    HANDLE h_stop_event;
     HANDLE h_thread;
+    HANDLE h_audio_thread;
     volatile LONG stop_req;
 } SdVideoState;
+
+typedef struct {
+    wchar_t *ffmpeg_path;
+    wchar_t *wurl;
+    uint32_t width;
+    uint32_t height;
+    uint32_t preset;
+    HANDLE stop_event;
+} SdVideoReaderCtx;
+
+typedef struct {
+    HANDLE aud_pipe;
+    HANDLE stop_event;
+} SdVideoAudioCtx;
 
 static SRWLOCK g_video_lock = SRWLOCK_INIT;
 static SRWLOCK g_video_ctl_lock = SRWLOCK_INIT;
 static SdVideoState g_video;
+static uint64_t g_video_gen = 0u;
+static volatile LONG g_video_vol_milli = 1000;
+static volatile LONG g_video_muted = 0;
 
-static bool sd_find_ffmpeg_on_path(wchar_t *out_path, DWORD out_cap) {
+void sd_win32_video_set_volume(double volume, uint32_t muted) {
+    (void)InterlockedExchange(&g_video_vol_milli, sd_volume_to_milli(volume));
+    (void)InterlockedExchange(&g_video_muted, (muted != 0u) ? 1 : 0);
+}
+
+static bool sd_find_ffmpeg(wchar_t *out_path, DWORD out_cap) {
+    if (out_path == NULL || out_cap == 0u) {
+        return false;
+    }
+
+    /* 1. Check <exe_dir>\ffmpeg.exe first (bundled alongside executable). */
+    wchar_t exe_buf[MAX_PATH * 4u];
+    DWORD exe_cap = (DWORD)(sizeof(exe_buf) / sizeof(wchar_t));
+    DWORD exe_len = GetModuleFileNameW(NULL, exe_buf, exe_cap);
+    if (exe_len > 0u && exe_len < exe_cap) {
+        DWORD dir_len = exe_len;
+        while (dir_len > 0u &&
+               exe_buf[dir_len - 1u] != L'\\' &&
+               exe_buf[dir_len - 1u] != L'/') {
+            dir_len -= 1u;
+        }
+        if (dir_len > 0u) {
+            static const wchar_t k_ff_name[] = L"ffmpeg.exe";
+            size_t name_len = (sizeof(k_ff_name) / sizeof(wchar_t)) - 1u;
+            if ((size_t)dir_len + name_len + 1u <= (size_t)out_cap) {
+                memcpy(out_path, exe_buf, (size_t)dir_len * sizeof(wchar_t));
+                memcpy(out_path + dir_len, k_ff_name, (name_len + 1u) * sizeof(wchar_t));
+                DWORD attrs = GetFileAttributesW(out_path);
+                if (attrs != INVALID_FILE_ATTRIBUTES &&
+                    (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0u) {
+                    return true;
+                }
+            }
+        }
+    }
+
+    /* 2. Search %PATH% explicitly, then fallback to SearchPathW(NULL, ...). */
     DWORD needed = GetEnvironmentVariableW(L"PATH", NULL, 0u);
-    if (needed <= 1u) {
-        return false;
+    if (needed > 1u) {
+        wchar_t *path_env = (wchar_t *)calloc((size_t)needed + 1u, sizeof(wchar_t));
+        if (path_env != NULL) {
+            DWORD got = GetEnvironmentVariableW(L"PATH", path_env, needed);
+            bool found = false;
+            if (got > 0u && got < needed) {
+                DWORD res = SearchPathW(path_env, L"ffmpeg.exe", NULL, out_cap, out_path, NULL);
+                found = (res > 0u && res < out_cap);
+            }
+            free(path_env);
+            if (found) {
+                return true;
+            }
+        }
     }
-    wchar_t *path_env = (wchar_t *)calloc((size_t)needed + 1u, sizeof(wchar_t));
-    if (path_env == NULL) {
-        return false;
-    }
-    DWORD got = GetEnvironmentVariableW(L"PATH", path_env, needed);
-    bool found = false;
-    if (got > 0u && got < needed) {
-        /* Explicit lpPath = %PATH% ensures SearchPathW NEVER searches CWD implicitly. */
-        DWORD res = SearchPathW(path_env, L"ffmpeg.exe", NULL, out_cap, out_path, NULL);
-        found = (res > 0u && res < out_cap);
-    }
-    free(path_env);
-    return found;
+
+    DWORD res = SearchPathW(NULL, L"ffmpeg.exe", NULL, out_cap, out_path, NULL);
+    return (res > 0u && res < out_cap);
 }
 
 uint32_t sd_win32_video_has_ffmpeg(void) {
     wchar_t found_path[MAX_PATH * 4u];
-    return sd_find_ffmpeg_on_path(found_path, (DWORD)(sizeof(found_path) / sizeof(wchar_t)))
+    return sd_find_ffmpeg(found_path, (DWORD)(sizeof(found_path) / sizeof(wchar_t)))
         ? 1u
         : 0u;
 }
 
-static DWORD WINAPI sd_video_reader_proc(LPVOID param) {
-    (void)param;
+static bool sd_video_spawn_ffmpeg_process(
+    const wchar_t *ffmpeg_path,
+    const wchar_t *wurl,
+    uint32_t width,
+    uint32_t height,
+    uint32_t preset,
+    const wchar_t *aud_pipe_name,
+    HANDLE *out_job,
+    HANDLE *out_proc,
+    HANDLE *out_main_thread,
+    HANDLE *out_pipe_rd
+) {
+    *out_job = NULL;
+    *out_proc = NULL;
+    *out_main_thread = NULL;
+    *out_pipe_rd = NULL;
+
+    const wchar_t *preset_flags =
+        L"-fflags +discardcorrupt -probesize 1048576 -analyzeduration 2000000";
+    if (preset == 0u) {
+        preset_flags =
+            L"-fflags +discardcorrupt -probesize 524288 -analyzeduration 1000000";
+    } else if (preset >= 2u) {
+        preset_flags =
+            L"-fflags +discardcorrupt -probesize 2097152 -analyzeduration 3000000";
+    }
+
+    size_t aud_len = (aud_pipe_name != NULL) ? wcslen(aud_pipe_name) : 0u;
+    size_t cmd_cap = wcslen(ffmpeg_path) + wcslen(wurl) + aud_len + 1024u;
+    wchar_t *cmd_line = (wchar_t *)calloc(cmd_cap, sizeof(wchar_t));
+    if (cmd_line == NULL) {
+        return false;
+    }
+
+    int fmt_n = 0;
+    if (aud_pipe_name != NULL) {
+        /* Primary A/V mode: no -re so waveOut backpressure on aud_pipe naturally paces
+           both audio and video at exact 1.0x without drifting off live HLS windows.
+           -protocol_whitelist immediately before -i blocks file:// SSRF in .m3u8 playlists
+           while still permitting pipe:1 and \\.\pipe\sd_aud_... outputs. */
+        fmt_n = _snwprintf_s(
+            cmd_line,
+            cmd_cap,
+            _TRUNCATE,
+            L"\"%ls\" -hide_banner -loglevel error -nostdin"
+            L" -reconnect 1 -reconnect_streamed 1"
+            L" -reconnect_on_network_error 1 -reconnect_on_http_error 4xx,5xx"
+            L" -reconnect_delay_max 2 -rw_timeout 15000000"
+            L" %ls -protocol_whitelist http,https,tcp,tls,crypto -i \"%ls\""
+            L" -map 0:v:0 -an -vf \"scale=%u:%u:flags=bilinear,fps=30\" -f rawvideo -pix_fmt bgra pipe:1"
+            L" -map 0:a:0? -vn -f s16le -ac 2 -ar 44100 -y %ls",
+            ffmpeg_path,
+            preset_flags,
+            wurl,
+            (unsigned)width,
+            (unsigned)height,
+            aud_pipe_name
+        );
+    } else {
+        /* Video-only fallback mode: uses -re for 1.0x pacing when no audio stream exists. */
+        fmt_n = _snwprintf_s(
+            cmd_line,
+            cmd_cap,
+            _TRUNCATE,
+            L"\"%ls\" -hide_banner -loglevel error -nostdin -re"
+            L" -reconnect 1 -reconnect_streamed 1"
+            L" -reconnect_on_network_error 1 -reconnect_on_http_error 4xx,5xx"
+            L" -reconnect_delay_max 2 -rw_timeout 15000000"
+            L" %ls -protocol_whitelist http,https,tcp,tls,crypto -i \"%ls\""
+            L" -map 0:v:0 -an -vf \"scale=%u:%u:flags=bilinear,fps=30\" -f rawvideo -pix_fmt bgra pipe:1",
+            ffmpeg_path,
+            preset_flags,
+            wurl,
+            (unsigned)width,
+            (unsigned)height
+        );
+    }
+    if (fmt_n <= 0) {
+        free(cmd_line);
+        return false;
+    }
+
+    HANDLE h_job = NULL;
+    HANDLE pipe_rd = NULL;
+    HANDLE pipe_wr = NULL;
+    HANDLE h_nul = INVALID_HANDLE_VALUE;
+    LPPROC_THREAD_ATTRIBUTE_LIST attr_list = NULL;
+    bool attr_initialized = false;
+    PROCESS_INFORMATION pi;
+    memset(&pi, 0, sizeof(pi));
+
+    h_job = CreateJobObjectW(NULL, NULL);
+    if (h_job == NULL) {
+        goto spawn_fail;
+    }
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli;
+    memset(&jeli, 0, sizeof(jeli));
+    jeli.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if (!SetInformationJobObject(h_job, JobObjectExtendedLimitInformation, &jeli, sizeof(jeli))) {
+        goto spawn_fail;
+    }
+
+    if (!CreatePipe(&pipe_rd, &pipe_wr, NULL, 1048576u)) {
+        goto spawn_fail;
+    }
+    if (!SetHandleInformation(pipe_wr, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT)) {
+        goto spawn_fail;
+    }
+
+    SECURITY_ATTRIBUTES sa_nul;
+    memset(&sa_nul, 0, sizeof(sa_nul));
+    sa_nul.nLength = sizeof(sa_nul);
+    sa_nul.bInheritHandle = TRUE;
+
+    h_nul = CreateFileW(
+        L"NUL",
+        GENERIC_READ | GENERIC_WRITE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
+        &sa_nul,
+        OPEN_EXISTING,
+        0u,
+        NULL
+    );
+
+    STARTUPINFOEXW siex;
+    memset(&siex, 0, sizeof(siex));
+    siex.StartupInfo.cb = sizeof(siex.StartupInfo);
+    siex.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    siex.StartupInfo.hStdInput = (h_nul != INVALID_HANDLE_VALUE) ? h_nul : NULL;
+    siex.StartupInfo.hStdOutput = pipe_wr;
+    siex.StartupInfo.hStdError = (h_nul != INVALID_HANDLE_VALUE) ? h_nul : NULL;
+
+    HANDLE inherit_handles[2];
+    DWORD inherit_count = 0u;
+    inherit_handles[inherit_count++] = pipe_wr;
+    if (h_nul != INVALID_HANDLE_VALUE) {
+        inherit_handles[inherit_count++] = h_nul;
+    }
+
+    SIZE_T attr_size = 0u;
+    DWORD creation_flags = CREATE_NO_WINDOW | CREATE_SUSPENDED;
+
+    (void)InitializeProcThreadAttributeList(NULL, 1u, 0u, &attr_size);
+    if (attr_size > 0u) {
+        attr_list = (LPPROC_THREAD_ATTRIBUTE_LIST)malloc(attr_size);
+        if (attr_list != NULL &&
+            InitializeProcThreadAttributeList(attr_list, 1u, 0u, &attr_size)) {
+            attr_initialized = true;
+            if (UpdateProcThreadAttribute(
+                    attr_list,
+                    0u,
+                    PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                    inherit_handles,
+                    (SIZE_T)inherit_count * sizeof(HANDLE),
+                    NULL,
+                    NULL
+                )) {
+                siex.StartupInfo.cb = sizeof(siex);
+                siex.lpAttributeList = attr_list;
+                creation_flags |= EXTENDED_STARTUPINFO_PRESENT;
+            }
+        }
+    }
+
+    BOOL spawned = CreateProcessW(
+        ffmpeg_path,
+        cmd_line,
+        NULL,
+        NULL,
+        TRUE,
+        creation_flags,
+        NULL,
+        NULL,
+        &siex.StartupInfo,
+        &pi
+    );
+    if (attr_initialized) {
+        DeleteProcThreadAttributeList(attr_list);
+        attr_initialized = false;
+    }
+    free(attr_list);
+    attr_list = NULL;
+    free(cmd_line);
+    cmd_line = NULL;
+    (void)CloseHandle(pipe_wr);
+    pipe_wr = NULL;
+    if (h_nul != INVALID_HANDLE_VALUE) {
+        (void)CloseHandle(h_nul);
+        h_nul = INVALID_HANDLE_VALUE;
+    }
+
+    if (!spawned) {
+        goto spawn_fail;
+    }
+
+    if (!AssignProcessToJobObject(h_job, pi.hProcess)) {
+        (void)TerminateProcess(pi.hProcess, 1u);
+        goto spawn_fail;
+    }
+
+    *out_job = h_job;
+    *out_proc = pi.hProcess;
+    *out_main_thread = pi.hThread;
+    *out_pipe_rd = pipe_rd;
+    return true;
+
+spawn_fail:
+    if (attr_initialized && attr_list != NULL) {
+        DeleteProcThreadAttributeList(attr_list);
+    }
+    free(attr_list);
+    if (pi.hThread != NULL) {
+        (void)CloseHandle(pi.hThread);
+    }
+    if (pi.hProcess != NULL) {
+        (void)CloseHandle(pi.hProcess);
+    }
+    if (h_nul != INVALID_HANDLE_VALUE) {
+        (void)CloseHandle(h_nul);
+    }
+    if (pipe_wr != NULL) {
+        (void)CloseHandle(pipe_wr);
+    }
+    if (pipe_rd != NULL) {
+        (void)CloseHandle(pipe_rd);
+    }
+    if (h_job != NULL) {
+        (void)CloseHandle(h_job);
+    }
+    free(cmd_line);
+    return false;
+}
+
+static DWORD WINAPI sd_video_reader_thread(LPVOID param) {
+    SdVideoReaderCtx *ctx = (SdVideoReaderCtx *)param;
+    HANDLE stop_event = (ctx != NULL) ? ctx->stop_event : NULL;
+    uint64_t frames_read = 0u;
+    bool fallback_attempted = false;
 
     for (;;) {
         if (InterlockedCompareExchange(&g_video.stop_req, 0, 0) != 0) {
+            break;
+        }
+        if (stop_event != NULL && WaitForSingleObject(stop_event, 0u) == WAIT_OBJECT_0) {
             break;
         }
 
@@ -2184,11 +2959,143 @@ static DWORD WINAPI sd_video_reader_proc(LPVOID param) {
         }
 
         if (!read_ok) {
+            bool is_stopping = (InterlockedCompareExchange(&g_video.stop_req, 0, 0) != 0) ||
+                               (stop_event != NULL &&
+                                WaitForSingleObject(stop_event, 0u) == WAIT_OBJECT_0);
+
+            /* Automatic one-shot fallback to video-only mode when FFmpeg exits with
+               "[out#1/s16le] Output file does not contain any stream" (-map 0:a:0? on a
+               video-only stream) having produced 0 video frames and not stopped. */
+            if (!is_stopping &&
+                !fallback_attempted &&
+                frames_read == 0u &&
+                filled == 0u &&
+                ctx != NULL &&
+                ctx->ffmpeg_path != NULL &&
+                ctx->wurl != NULL) {
+                fallback_attempted = true;
+
+                HANDLE proc_dup = NULL;
+                AcquireSRWLockShared(&g_video_lock);
+                if (InterlockedCompareExchange(&g_video.stop_req, 0, 0) == 0 &&
+                    g_video.h_pipe == pipe &&
+                    g_video.h_proc != NULL) {
+                    HANDLE cur_proc = GetCurrentProcess();
+                    (void)DuplicateHandle(
+                        cur_proc,
+                        g_video.h_proc,
+                        cur_proc,
+                        &proc_dup,
+                        SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+                        FALSE,
+                        0u
+                    );
+                }
+                ReleaseSRWLockShared(&g_video_lock);
+
+                bool should_fallback = false;
+                if (proc_dup != NULL) {
+                    DWORD wait_rc = WAIT_FAILED;
+                    if (stop_event != NULL) {
+                        HANDLE waits[2] = { proc_dup, stop_event };
+                        wait_rc = WaitForMultipleObjects(2u, waits, FALSE, 1500u);
+                    } else {
+                        wait_rc = WaitForSingleObject(proc_dup, 1500u);
+                    }
+                    if (wait_rc == WAIT_OBJECT_0) {
+                        DWORD exit_code = 0u;
+                        if (GetExitCodeProcess(proc_dup, &exit_code)) {
+                            /* FFmpeg 7/8 returns AVERROR(EINVAL) == (DWORD)-22 (0xFFFFFFEAu)
+                               when output #1 has no audio streams; 234u when 8-bit wrapped;
+                               1u on older FFmpeg <= 6. */
+                            if (exit_code == 0xFFFFFFEAu ||
+                                exit_code == 234u ||
+                                exit_code == 1u) {
+                                should_fallback = true;
+                            }
+                        }
+                    }
+                    (void)CloseHandle(proc_dup);
+                }
+
+                is_stopping = (InterlockedCompareExchange(&g_video.stop_req, 0, 0) != 0) ||
+                              (stop_event != NULL &&
+                               WaitForSingleObject(stop_event, 0u) == WAIT_OBJECT_0);
+
+                if (should_fallback && !is_stopping) {
+                    HANDLE new_job = NULL;
+                    HANDLE new_proc = NULL;
+                    HANDLE new_main_th = NULL;
+                    HANDLE new_pipe_rd = NULL;
+                    if (sd_video_spawn_ffmpeg_process(
+                            ctx->ffmpeg_path,
+                            ctx->wurl,
+                            ctx->width,
+                            ctx->height,
+                            ctx->preset,
+                            NULL,
+                            &new_job,
+                            &new_proc,
+                            &new_main_th,
+                            &new_pipe_rd
+                        )) {
+                        HANDLE old_job = NULL;
+                        HANDLE old_proc = NULL;
+                        HANDLE old_pipe = NULL;
+                        bool installed = false;
+
+                        AcquireSRWLockExclusive(&g_video_lock);
+                        if (InterlockedCompareExchange(&g_video.stop_req, 0, 0) == 0 &&
+                            (stop_event == NULL ||
+                             WaitForSingleObject(stop_event, 0u) != WAIT_OBJECT_0) &&
+                            g_video.h_pipe == pipe &&
+                            g_video.back_buf == target) {
+                            old_job = g_video.h_job;
+                            old_proc = g_video.h_proc;
+                            old_pipe = g_video.h_pipe;
+                            g_video.h_job = new_job;
+                            g_video.h_proc = new_proc;
+                            g_video.h_pipe = new_pipe_rd;
+                            g_video.state = SD_VIDEO_BUFFERING;
+                            installed = true;
+                        }
+                        ReleaseSRWLockExclusive(&g_video_lock);
+
+                        if (installed) {
+                            (void)ResumeThread(new_main_th);
+                            (void)CloseHandle(new_main_th);
+                            if (old_job != NULL) {
+                                (void)TerminateJobObject(old_job, 0u);
+                                (void)CloseHandle(old_job);
+                            }
+                            if (old_proc != NULL) {
+                                (void)CloseHandle(old_proc);
+                            }
+                            if (old_pipe != NULL) {
+                                (void)CloseHandle(old_pipe);
+                            }
+                            continue;
+                        }
+
+                        /* Stop raced with fallback launch: tear down the new process cleanly. */
+                        (void)TerminateJobObject(new_job, 0u);
+                        (void)CloseHandle(new_job);
+                        (void)CloseHandle(new_main_th);
+                        (void)CloseHandle(new_proc);
+                        (void)CloseHandle(new_pipe_rd);
+                        break;
+                    }
+                }
+            }
+
             AcquireSRWLockExclusive(&g_video_lock);
             if (InterlockedCompareExchange(&g_video.stop_req, 0, 0) == 0 &&
                 g_video.h_pipe == pipe &&
                 g_video.back_buf == target) {
                 g_video.state = SD_VIDEO_ERROR;
+                if (g_video.h_stop_event != NULL) {
+                    (void)SetEvent(g_video.h_stop_event);
+                }
             }
             ReleaseSRWLockExclusive(&g_video_lock);
             break;
@@ -2210,8 +3117,321 @@ static DWORD WINAPI sd_video_reader_proc(LPVOID param) {
         if (!keep_running) {
             break;
         }
+        frames_read += 1u;
     }
 
+    if (ctx != NULL) {
+        free(ctx->ffmpeg_path);
+        free(ctx->wurl);
+        free(ctx);
+    }
+    return 0u;
+}
+
+static bool sd_pipe_read_exact_overlapped(
+    HANDLE pipe,
+    HANDLE ov_event,
+    HANDLE stop_event,
+    uint8_t *dst,
+    size_t need
+) {
+    size_t filled = 0u;
+    HANDLE waits[2] = { ov_event, stop_event };
+
+    while (filled < need) {
+        if (WaitForSingleObject(stop_event, 0u) == WAIT_OBJECT_0) {
+            return false;
+        }
+        (void)ResetEvent(ov_event);
+        OVERLAPPED ov;
+        memset(&ov, 0, sizeof(ov));
+        ov.hEvent = ov_event;
+
+        DWORD to_read = (DWORD)(need - filled);
+        DWORD got = 0u;
+        BOOL ok = ReadFile(pipe, dst + filled, to_read, NULL, &ov);
+        if (ok) {
+            if (!GetOverlappedResult(pipe, &ov, &got, FALSE)) {
+                return false;
+            }
+        } else {
+            DWORD err = GetLastError();
+            if (err == ERROR_IO_PENDING) {
+                DWORD w = WaitForMultipleObjects(2u, waits, FALSE, INFINITE);
+                if (w == WAIT_OBJECT_0) {
+                    if (!GetOverlappedResult(pipe, &ov, &got, FALSE)) {
+                        return false;
+                    }
+                } else {
+                    (void)CancelIoEx(pipe, &ov);
+                    (void)GetOverlappedResult(pipe, &ov, &got, TRUE);
+                    return false;
+                }
+            } else {
+                return false;
+            }
+        }
+        if (got == 0u) {
+            return false;
+        }
+        filled += (size_t)got;
+    }
+    return true;
+}
+
+static DWORD WINAPI sd_video_audio_thread(LPVOID param) {
+    SdVideoAudioCtx *ctx = (SdVideoAudioCtx *)param;
+    if (ctx == NULL) {
+        return 0u;
+    }
+    HANDLE aud_pipe = ctx->aud_pipe;
+    HANDLE stop_event = ctx->stop_event;
+    free(ctx);
+
+    if (aud_pipe == NULL || aud_pipe == INVALID_HANDLE_VALUE || stop_event == NULL) {
+        return 0u;
+    }
+
+    HANDLE ov_event = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (ov_event == NULL) {
+        return 0u;
+    }
+
+    /* Overlapped ConnectNamedPipe waiting on { ov_event, stop_event } so a stream without
+       audio or an immediate video_stop() exits cleanly without ever deadlocking. */
+    OVERLAPPED conn_ov;
+    memset(&conn_ov, 0, sizeof(conn_ov));
+    conn_ov.hEvent = ov_event;
+
+    bool connected = false;
+    if (ConnectNamedPipe(aud_pipe, &conn_ov)) {
+        connected = true;
+    } else {
+        DWORD err = GetLastError();
+        if (err == ERROR_PIPE_CONNECTED) {
+            connected = true;
+        } else if (err == ERROR_IO_PENDING) {
+            HANDLE conn_waits[2] = { ov_event, stop_event };
+            DWORD w = WaitForMultipleObjects(2u, conn_waits, FALSE, INFINITE);
+            if (w == WAIT_OBJECT_0) {
+                DWORD dummy = 0u;
+                connected = (GetOverlappedResult(aud_pipe, &conn_ov, &dummy, FALSE) != FALSE);
+            } else {
+                DWORD dummy = 0u;
+                (void)CancelIoEx(aud_pipe, &conn_ov);
+                (void)GetOverlappedResult(aud_pipe, &conn_ov, &dummy, TRUE);
+                connected = false;
+            }
+        }
+    }
+
+    if (!connected || WaitForSingleObject(stop_event, 0u) == WAIT_OBJECT_0) {
+        (void)CloseHandle(ov_event);
+        return 0u;
+    }
+
+    int16_t *stage_pcm = (int16_t *)malloc(SD_VIDEO_AUDIO_CHUNK_BYTES);
+    int16_t *ring_pcm = (int16_t *)calloc(
+        SD_VIDEO_AUDIO_SLOTS * SD_VIDEO_AUDIO_CHUNK_SAMPLES,
+        sizeof(int16_t)
+    );
+    HANDLE wave_event = CreateEventW(NULL, FALSE, FALSE, NULL);
+    if (stage_pcm == NULL || ring_pcm == NULL || wave_event == NULL) {
+        if (wave_event != NULL) {
+            (void)CloseHandle(wave_event);
+        }
+        free(ring_pcm);
+        free(stage_pcm);
+        (void)DisconnectNamedPipe(aud_pipe);
+        (void)CloseHandle(ov_event);
+        return 0u;
+    }
+
+    WAVEFORMATEX wfx;
+    memset(&wfx, 0, sizeof(wfx));
+    wfx.wFormatTag = WAVE_FORMAT_PCM;
+    wfx.nChannels = SD_VIDEO_AUDIO_CHANNELS;
+    wfx.nSamplesPerSec = SD_VIDEO_AUDIO_SAMPLE_RATE;
+    wfx.wBitsPerSample = SD_VIDEO_AUDIO_BITS;
+    wfx.nBlockAlign = (WORD)(SD_VIDEO_AUDIO_CHANNELS * (SD_VIDEO_AUDIO_BITS / 8u));
+    wfx.nAvgBytesPerSec = SD_VIDEO_AUDIO_SAMPLE_RATE * (DWORD)wfx.nBlockAlign;
+
+    HWAVEOUT hwo = NULL;
+    MMRESULT mm = waveOutOpen(
+        &hwo,
+        WAVE_MAPPER,
+        &wfx,
+        (DWORD_PTR)wave_event,
+        0u,
+        CALLBACK_EVENT
+    );
+
+    bool audio_dead = (mm != MMSYSERR_NOERROR || hwo == NULL);
+    bool ring_safe_to_free = true;
+
+    WAVEHDR hdrs[SD_VIDEO_AUDIO_SLOTS];
+    bool slot_prepared[SD_VIDEO_AUDIO_SLOTS];
+    memset(hdrs, 0, sizeof(hdrs));
+    memset(slot_prepared, 0, sizeof(slot_prepared));
+    size_t next_slot = 0u;
+
+    LARGE_INTEGER qpc_freq;
+    memset(&qpc_freq, 0, sizeof(qpc_freq));
+    (void)QueryPerformanceFrequency(&qpc_freq);
+    LONGLONG dead_next_tick = 0;
+
+    for (;;) {
+        if (!sd_pipe_read_exact_overlapped(
+                aud_pipe,
+                ov_event,
+                stop_event,
+                (uint8_t *)stage_pcm,
+                SD_VIDEO_AUDIO_CHUNK_BYTES
+            )) {
+            break;
+        }
+
+        if (audio_dead) {
+            /* Audio output device is unavailable or disconnected mid-stream: keep draining
+               aud_pipe at ~40ms/chunk so FFmpeg never receives EPIPE and Live TV video
+               continues playing smoothly without fast-forwarding or drifting. */
+            if (qpc_freq.QuadPart > 0) {
+                LARGE_INTEGER now_li;
+                (void)QueryPerformanceCounter(&now_li);
+                LONGLONG chunk_ticks = qpc_freq.QuadPart / 25; /* 40ms */
+                LONGLONG drift_cap = qpc_freq.QuadPart / 5;    /* 200ms */
+                if (dead_next_tick == 0 || now_li.QuadPart > dead_next_tick + drift_cap) {
+                    dead_next_tick = now_li.QuadPart + chunk_ticks;
+                } else {
+                    if (now_li.QuadPart < dead_next_tick) {
+                        LONGLONG rem_ticks = dead_next_tick - now_li.QuadPart;
+                        DWORD rem_ms = (DWORD)((rem_ticks * 1000) / qpc_freq.QuadPart);
+                        if (rem_ms > 40u) {
+                            rem_ms = 40u;
+                        }
+                        if (rem_ms > 0u) {
+                            if (WaitForSingleObject(stop_event, rem_ms) == WAIT_OBJECT_0) {
+                                break;
+                            }
+                        }
+                    }
+                    dead_next_tick += chunk_ticks;
+                }
+            }
+            continue;
+        }
+
+        if (slot_prepared[next_slot]) {
+            bool stopping = false;
+            bool stalled = false;
+            int stall_waits = 0;
+            while (((*(const volatile DWORD *)&hdrs[next_slot].dwFlags) & WHDR_DONE) == 0u) {
+                if (WaitForSingleObject(stop_event, 0u) == WAIT_OBJECT_0) {
+                    stopping = true;
+                    break;
+                }
+                HANDLE wave_waits[2] = { wave_event, stop_event };
+                DWORD w = WaitForMultipleObjects(2u, wave_waits, FALSE, 100u);
+                if (w == WAIT_OBJECT_0 + 1u) {
+                    stopping = true;
+                    break;
+                }
+                if (w == WAIT_TIMEOUT) {
+                    stall_waits += 1;
+                    if (stall_waits >= 20) {
+                        stalled = true;
+                        break;
+                    }
+                }
+            }
+            if (stopping) {
+                break;
+            }
+            if (stalled) {
+                if (!sd_waveout_teardown_ring(&hwo, hdrs, slot_prepared, SD_VIDEO_AUDIO_SLOTS)) {
+                    ring_safe_to_free = false;
+                }
+                audio_dead = true;
+                dead_next_tick = 0;
+                continue;
+            }
+            MMRESULT ur = WAVERR_STILLPLAYING;
+            for (int tries = 0; tries < 10; ++tries) {
+                ur = waveOutUnprepareHeader(hwo, &hdrs[next_slot], sizeof(WAVEHDR));
+                if (ur != WAVERR_STILLPLAYING) {
+                    break;
+                }
+                Sleep(1u);
+            }
+            if (ur != MMSYSERR_NOERROR) {
+                if (!sd_waveout_teardown_ring(&hwo, hdrs, slot_prepared, SD_VIDEO_AUDIO_SLOTS)) {
+                    ring_safe_to_free = false;
+                }
+                audio_dead = true;
+                dead_next_tick = 0;
+                continue;
+            }
+            slot_prepared[next_slot] = false;
+        }
+
+        int16_t *slot_pcm = ring_pcm + (next_slot * SD_VIDEO_AUDIO_CHUNK_SAMPLES);
+        LONG muted = InterlockedCompareExchange(&g_video_muted, 0, 0);
+        LONG vol_milli = InterlockedCompareExchange(&g_video_vol_milli, 0, 0);
+        if (muted != 0 || vol_milli <= 0) {
+            memset(slot_pcm, 0, SD_VIDEO_AUDIO_CHUNK_BYTES);
+        } else if (vol_milli >= 1000) {
+            memcpy(slot_pcm, stage_pcm, SD_VIDEO_AUDIO_CHUNK_BYTES);
+        } else {
+            for (size_t s = 0u; s < SD_VIDEO_AUDIO_CHUNK_SAMPLES; ++s) {
+                int32_t scaled = ((int32_t)stage_pcm[s] * (int32_t)vol_milli) / 1000;
+                if (scaled > 32767) {
+                    scaled = 32767;
+                } else if (scaled < -32768) {
+                    scaled = -32768;
+                }
+                slot_pcm[s] = (int16_t)scaled;
+            }
+        }
+
+        memset(&hdrs[next_slot], 0, sizeof(WAVEHDR));
+        hdrs[next_slot].lpData = (LPSTR)slot_pcm;
+        hdrs[next_slot].dwBufferLength = SD_VIDEO_AUDIO_CHUNK_BYTES;
+
+        if (waveOutPrepareHeader(hwo, &hdrs[next_slot], sizeof(WAVEHDR)) != MMSYSERR_NOERROR) {
+            if (!sd_waveout_teardown_ring(&hwo, hdrs, slot_prepared, SD_VIDEO_AUDIO_SLOTS)) {
+                ring_safe_to_free = false;
+            }
+            audio_dead = true;
+            dead_next_tick = 0;
+            continue;
+        }
+        slot_prepared[next_slot] = true;
+
+        if (waveOutWrite(hwo, &hdrs[next_slot], sizeof(WAVEHDR)) != MMSYSERR_NOERROR) {
+            if (!sd_waveout_teardown_ring(&hwo, hdrs, slot_prepared, SD_VIDEO_AUDIO_SLOTS)) {
+                ring_safe_to_free = false;
+            }
+            audio_dead = true;
+            dead_next_tick = 0;
+            continue;
+        }
+
+        next_slot = (next_slot + 1u) % SD_VIDEO_AUDIO_SLOTS;
+    }
+
+    if (hwo != NULL) {
+        if (!sd_waveout_teardown_ring(&hwo, hdrs, slot_prepared, SD_VIDEO_AUDIO_SLOTS)) {
+            ring_safe_to_free = false;
+        }
+    }
+
+    (void)CloseHandle(wave_event);
+    if (ring_safe_to_free) {
+        free(ring_pcm);
+    }
+    free(stage_pcm);
+    (void)DisconnectNamedPipe(aud_pipe);
+    (void)CloseHandle(ov_event);
     return 0u;
 }
 
@@ -2219,24 +3439,41 @@ static void sd_video_stop_unlocked_ctl(void) {
     HANDLE h_job = NULL;
     HANDLE h_proc = NULL;
     HANDLE h_pipe = NULL;
+    HANDLE h_aud_pipe = NULL;
+    HANDLE h_stop_event = NULL;
     HANDLE h_thread = NULL;
+    HANDLE h_audio_thread = NULL;
 
     AcquireSRWLockExclusive(&g_video_lock);
     (void)InterlockedExchange(&g_video.stop_req, 1);
     h_job = g_video.h_job;
     h_proc = g_video.h_proc;
     h_pipe = g_video.h_pipe;
+    h_aud_pipe = g_video.h_aud_pipe;
+    h_stop_event = g_video.h_stop_event;
     h_thread = g_video.h_thread;
+    h_audio_thread = g_video.h_audio_thread;
     g_video.h_job = NULL;
     g_video.h_proc = NULL;
     g_video.h_pipe = NULL;
+    g_video.h_aud_pipe = NULL;
+    g_video.h_stop_event = NULL;
     g_video.h_thread = NULL;
-    g_video.seq = 0u;
+    g_video.h_audio_thread = NULL;
+    /* Keep g_video.seq strictly monotonic across stop/restart cycles! */
     g_video.state = SD_VIDEO_STOPPED;
     ReleaseSRWLockExclusive(&g_video_lock);
 
-    /* Terminating the Job Object kills ffmpeg.exe and closes its stdout write end,
-       immediately unblocking ReadFile in the reader thread. */
+    /* Signal stop_event and cancel any pending overlapped audio pipe I/O first. */
+    if (h_stop_event != NULL) {
+        (void)SetEvent(h_stop_event);
+    }
+    if (h_aud_pipe != NULL) {
+        (void)CancelIoEx(h_aud_pipe, NULL);
+    }
+
+    /* Terminating the Job Object kills ffmpeg.exe and closes its stdout & audio pipe ends,
+       immediately unblocking ReadFile in both worker threads. */
     if (h_job != NULL) {
         (void)TerminateJobObject(h_job, 0u);
         (void)CloseHandle(h_job);
@@ -2245,25 +3482,44 @@ static void sd_video_stop_unlocked_ctl(void) {
         (void)WaitForSingleObject(h_proc, 1500u);
         (void)CloseHandle(h_proc);
     }
-    bool thread_joined = true;
+
+    bool video_joined = true;
     if (h_thread != NULL) {
         (void)CancelSynchronousIo(h_thread);
         DWORD wait_rc = WaitForSingleObject(h_thread, 3000u);
-        if (wait_rc != WAIT_OBJECT_0 && h_pipe != NULL) {
-            (void)CloseHandle(h_pipe);
-            h_pipe = NULL;
+        if (wait_rc != WAIT_OBJECT_0) {
             (void)CancelSynchronousIo(h_thread);
             wait_rc = WaitForSingleObject(h_thread, 1000u);
         }
-        thread_joined = (wait_rc == WAIT_OBJECT_0);
+        video_joined = (wait_rc == WAIT_OBJECT_0);
         (void)CloseHandle(h_thread);
     }
-    if (h_pipe != NULL) {
+    if (video_joined && h_pipe != NULL) {
         (void)CloseHandle(h_pipe);
     }
 
+    bool audio_joined = true;
+    if (h_audio_thread != NULL) {
+        if (h_aud_pipe != NULL) {
+            (void)CancelIoEx(h_aud_pipe, NULL);
+        }
+        DWORD wait_rc = WaitForSingleObject(h_audio_thread, 3000u);
+        if (wait_rc != WAIT_OBJECT_0 && h_aud_pipe != NULL) {
+            (void)CancelIoEx(h_aud_pipe, NULL);
+            wait_rc = WaitForSingleObject(h_audio_thread, 1000u);
+        }
+        audio_joined = (wait_rc == WAIT_OBJECT_0);
+        (void)CloseHandle(h_audio_thread);
+    }
+    if (audio_joined && h_aud_pipe != NULL) {
+        (void)CloseHandle(h_aud_pipe);
+    }
+    if (video_joined && audio_joined && h_stop_event != NULL) {
+        (void)CloseHandle(h_stop_event);
+    }
+
     AcquireSRWLockExclusive(&g_video_lock);
-    if (thread_joined) {
+    if (video_joined) {
         free(g_video.front_buf);
         free(g_video.back_buf);
     }
@@ -2272,7 +3528,6 @@ static void sd_video_stop_unlocked_ctl(void) {
     g_video.frame_bytes = 0u;
     g_video.width = 0u;
     g_video.height = 0u;
-    g_video.seq = 0u;
     g_video.state = SD_VIDEO_STOPPED;
     (void)InterlockedExchange(&g_video.stop_req, 0);
     ReleaseSRWLockExclusive(&g_video_lock);
@@ -2314,7 +3569,7 @@ int32_t sd_win32_video_start(
     }
 
     wchar_t ffmpeg_path[MAX_PATH * 4u];
-    if (!sd_find_ffmpeg_on_path(ffmpeg_path, (DWORD)(sizeof(ffmpeg_path) / sizeof(wchar_t)))) {
+    if (!sd_find_ffmpeg(ffmpeg_path, (DWORD)(sizeof(ffmpeg_path) / sizeof(wchar_t)))) {
         return 2;
     }
 
@@ -2326,205 +3581,118 @@ int32_t sd_win32_video_start(
     AcquireSRWLockExclusive(&g_video_ctl_lock);
     sd_video_stop_unlocked_ctl();
 
-    const wchar_t *preset_flags = L"-analyzeduration 1500000 -probesize 2000000 -thread_queue_size 256";
-    if (preset == 0u) {
-        preset_flags = L"-fflags nobuffer -flags low_delay -analyzeduration 500000 -probesize 500000";
-    } else if (preset >= 2u) {
-        preset_flags = L"-analyzeduration 3000000 -probesize 5000000 -thread_queue_size 512 -reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5";
-    }
-
-    size_t cmd_cap = wcslen(ffmpeg_path) + wcslen(wurl) + 512u;
-    wchar_t *cmd_line = (wchar_t *)calloc(cmd_cap, sizeof(wchar_t));
-    if (cmd_line == NULL) {
-        free(wurl);
-        ReleaseSRWLockExclusive(&g_video_ctl_lock);
-        return 3;
-    }
-    int fmt_n = _snwprintf_s(
-        cmd_line,
-        cmd_cap,
-        _TRUNCATE,
-        L"\"%ls\" -nostdin -loglevel error -protocol_whitelist http,https,tcp,tls,crypto %ls -i \"%ls\" -an -vf scale=%u:%u -f rawvideo -pix_fmt bgra pipe:1",
-        ffmpeg_path,
-        preset_flags,
-        wurl,
-        (unsigned)width,
-        (unsigned)height
-    );
-    free(wurl);
-    if (fmt_n <= 0) {
-        free(cmd_line);
-        ReleaseSRWLockExclusive(&g_video_ctl_lock);
-        return 3;
-    }
-
-    size_t frame_bytes = (size_t)frame_u64;
-    uint8_t *front = (uint8_t *)calloc(1u, frame_bytes);
-    uint8_t *back = (uint8_t *)calloc(1u, frame_bytes);
-    if (front == NULL || back == NULL) {
-        free(front);
-        free(back);
-        free(cmd_line);
-        ReleaseSRWLockExclusive(&g_video_ctl_lock);
-        return 3;
-    }
-
-    HANDLE h_job = CreateJobObjectW(NULL, NULL);
-    if (h_job == NULL) {
-        free(front);
-        free(back);
-        free(cmd_line);
-        ReleaseSRWLockExclusive(&g_video_ctl_lock);
-        return 3;
-    }
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli;
-    memset(&jeli, 0, sizeof(jeli));
-    jeli.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    if (!SetInformationJobObject(h_job, JobObjectExtendedLimitInformation, &jeli, sizeof(jeli))) {
-        (void)CloseHandle(h_job);
-        free(front);
-        free(back);
-        free(cmd_line);
-        ReleaseSRWLockExclusive(&g_video_ctl_lock);
-        return 3;
-    }
-
+    HANDLE stop_event = NULL;
+    HANDLE aud_pipe = INVALID_HANDLE_VALUE;
+    uint8_t *front = NULL;
+    uint8_t *back = NULL;
+    SdVideoReaderCtx *vid_ctx = NULL;
+    SdVideoAudioCtx *aud_ctx = NULL;
+    HANDLE h_job = NULL;
+    HANDLE h_proc = NULL;
+    HANDLE h_main_th = NULL;
     HANDLE pipe_rd = NULL;
-    HANDLE pipe_wr = NULL;
-    if (!CreatePipe(&pipe_rd, &pipe_wr, NULL, 0u)) {
-        (void)CloseHandle(h_job);
-        free(front);
-        free(back);
-        free(cmd_line);
-        ReleaseSRWLockExclusive(&g_video_ctl_lock);
-        return 3;
-    }
-    if (!SetHandleInformation(pipe_wr, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT)) {
-        (void)CloseHandle(pipe_rd);
-        (void)CloseHandle(pipe_wr);
-        (void)CloseHandle(h_job);
-        free(front);
-        free(back);
-        free(cmd_line);
-        ReleaseSRWLockExclusive(&g_video_ctl_lock);
-        return 3;
+    HANDLE th_vid = NULL;
+    HANDLE th_aud = NULL;
+
+    uint64_t gen = ++g_video_gen;
+    wchar_t aud_pipe_name[128];
+    int pipe_fmt_n = _snwprintf_s(
+        aud_pipe_name,
+        sizeof(aud_pipe_name) / sizeof(wchar_t),
+        _TRUNCATE,
+        L"\\\\.\\pipe\\sd_aud_%lu_%llu",
+        (unsigned long)GetCurrentProcessId(),
+        (unsigned long long)gen
+    );
+    if (pipe_fmt_n <= 0) {
+        goto fail;
     }
 
-    SECURITY_ATTRIBUTES sa_nul;
-    memset(&sa_nul, 0, sizeof(sa_nul));
-    sa_nul.nLength = sizeof(sa_nul);
-    sa_nul.bInheritHandle = TRUE;
+    stop_event = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (stop_event == NULL) {
+        goto fail;
+    }
 
-    HANDLE h_nul = CreateFileW(
-        L"NUL",
-        GENERIC_READ | GENERIC_WRITE,
-        FILE_SHARE_READ | FILE_SHARE_WRITE,
-        &sa_nul,
-        OPEN_EXISTING,
+    DWORD aud_pipe_mode = PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT;
+#ifdef PIPE_REJECT_REMOTE_CLIENTS
+    aud_pipe_mode |= PIPE_REJECT_REMOTE_CLIENTS;
+#endif
+    aud_pipe = CreateNamedPipeW(
+        aud_pipe_name,
+        PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+        aud_pipe_mode,
+        1u,
+        262144u,
+        262144u,
         0u,
         NULL
     );
-
-    STARTUPINFOEXW siex;
-    memset(&siex, 0, sizeof(siex));
-    siex.StartupInfo.cb = sizeof(siex.StartupInfo);
-    siex.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-    siex.StartupInfo.hStdInput = (h_nul != INVALID_HANDLE_VALUE) ? h_nul : NULL;
-    siex.StartupInfo.hStdOutput = pipe_wr;
-    siex.StartupInfo.hStdError = (h_nul != INVALID_HANDLE_VALUE) ? h_nul : NULL;
-
-    HANDLE inherit_handles[2];
-    DWORD inherit_count = 0u;
-    inherit_handles[inherit_count++] = pipe_wr;
-    if (h_nul != INVALID_HANDLE_VALUE) {
-        inherit_handles[inherit_count++] = h_nul;
+    if (aud_pipe == INVALID_HANDLE_VALUE) {
+        goto fail;
     }
 
-    LPPROC_THREAD_ATTRIBUTE_LIST attr_list = NULL;
-    bool attr_initialized = false;
-    SIZE_T attr_size = 0u;
-    DWORD creation_flags = CREATE_NO_WINDOW | CREATE_SUSPENDED;
-
-    (void)InitializeProcThreadAttributeList(NULL, 1u, 0u, &attr_size);
-    if (attr_size > 0u) {
-        attr_list = (LPPROC_THREAD_ATTRIBUTE_LIST)malloc(attr_size);
-        if (attr_list != NULL &&
-            InitializeProcThreadAttributeList(attr_list, 1u, 0u, &attr_size)) {
-            attr_initialized = true;
-            if (UpdateProcThreadAttribute(
-                    attr_list,
-                    0u,
-                    PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-                    inherit_handles,
-                    (SIZE_T)inherit_count * sizeof(HANDLE),
-                    NULL,
-                    NULL
-                )) {
-                siex.StartupInfo.cb = sizeof(siex);
-                siex.lpAttributeList = attr_list;
-                creation_flags |= EXTENDED_STARTUPINFO_PRESENT;
-            }
-        }
+    size_t frame_bytes = (size_t)frame_u64;
+    front = (uint8_t *)calloc(1u, frame_bytes);
+    back = (uint8_t *)calloc(1u, frame_bytes);
+    vid_ctx = (SdVideoReaderCtx *)calloc(1u, sizeof(SdVideoReaderCtx));
+    aud_ctx = (SdVideoAudioCtx *)calloc(1u, sizeof(SdVideoAudioCtx));
+    if (front == NULL || back == NULL || vid_ctx == NULL || aud_ctx == NULL) {
+        goto fail;
     }
 
-    PROCESS_INFORMATION pi;
-    memset(&pi, 0, sizeof(pi));
-
-    BOOL spawned = CreateProcessW(
-        ffmpeg_path,
-        cmd_line,
-        NULL,
-        NULL,
-        TRUE,
-        creation_flags,
-        NULL,
-        NULL,
-        &siex.StartupInfo,
-        &pi
-    );
-    if (attr_initialized) {
-        DeleteProcThreadAttributeList(attr_list);
+    size_t ff_len = wcslen(ffmpeg_path);
+    vid_ctx->ffmpeg_path = (wchar_t *)calloc(ff_len + 1u, sizeof(wchar_t));
+    if (vid_ctx->ffmpeg_path == NULL) {
+        goto fail;
     }
-    free(attr_list);
-    free(cmd_line);
-    (void)CloseHandle(pipe_wr);
-    if (h_nul != INVALID_HANDLE_VALUE) {
-        (void)CloseHandle(h_nul);
-    }
+    memcpy(vid_ctx->ffmpeg_path, ffmpeg_path, (ff_len + 1u) * sizeof(wchar_t));
+    vid_ctx->wurl = wurl;
+    wurl = NULL;
+    vid_ctx->width = width;
+    vid_ctx->height = height;
+    vid_ctx->preset = preset;
+    vid_ctx->stop_event = stop_event;
 
-    if (!spawned) {
-        (void)CloseHandle(pipe_rd);
-        (void)CloseHandle(h_job);
-        free(front);
-        free(back);
-        ReleaseSRWLockExclusive(&g_video_ctl_lock);
-        return 3;
+    aud_ctx->aud_pipe = aud_pipe;
+    aud_ctx->stop_event = stop_event;
+
+    if (!sd_video_spawn_ffmpeg_process(
+            vid_ctx->ffmpeg_path,
+            vid_ctx->wurl,
+            width,
+            height,
+            preset,
+            aud_pipe_name,
+            &h_job,
+            &h_proc,
+            &h_main_th,
+            &pipe_rd
+        )) {
+        goto fail;
     }
 
-    if (!AssignProcessToJobObject(h_job, pi.hProcess)) {
-        (void)TerminateProcess(pi.hProcess, 1u);
-        (void)CloseHandle(pi.hThread);
-        (void)CloseHandle(pi.hProcess);
-        (void)CloseHandle(pipe_rd);
-        (void)CloseHandle(h_job);
-        free(front);
-        free(back);
-        ReleaseSRWLockExclusive(&g_video_ctl_lock);
-        return 3;
-    }
-
-    HANDLE th = CreateThread(NULL, 0u, sd_video_reader_proc, NULL, CREATE_SUSPENDED, NULL);
-    if (th == NULL) {
+    th_vid = CreateThread(NULL, 0u, sd_video_reader_thread, vid_ctx, CREATE_SUSPENDED, NULL);
+    if (th_vid == NULL) {
         (void)TerminateJobObject(h_job, 0u);
-        (void)CloseHandle(pi.hThread);
-        (void)CloseHandle(pi.hProcess);
-        (void)CloseHandle(pipe_rd);
-        (void)CloseHandle(h_job);
-        free(front);
-        free(back);
-        ReleaseSRWLockExclusive(&g_video_ctl_lock);
-        return 3;
+        goto fail;
     }
+    /* Ownership of vid_ctx has transferred to sd_video_reader_thread. */
+    vid_ctx = NULL;
+
+    th_aud = CreateThread(NULL, 0u, sd_video_audio_thread, aud_ctx, CREATE_SUSPENDED, NULL);
+    if (th_aud == NULL) {
+        (void)TerminateJobObject(h_job, 0u);
+        (void)SetEvent(stop_event);
+        (void)InterlockedExchange(&g_video.stop_req, 1);
+        (void)ResumeThread(th_vid);
+        (void)WaitForSingleObject(th_vid, 2000u);
+        (void)CloseHandle(th_vid);
+        th_vid = NULL;
+        (void)InterlockedExchange(&g_video.stop_req, 0);
+        goto fail;
+    }
+    /* Ownership of aud_ctx has transferred to sd_video_audio_thread. */
+    aud_ctx = NULL;
 
     AcquireSRWLockExclusive(&g_video_lock);
     g_video.front_buf = front;
@@ -2532,20 +3700,56 @@ int32_t sd_win32_video_start(
     g_video.frame_bytes = frame_bytes;
     g_video.width = width;
     g_video.height = height;
-    g_video.seq = 0u;
+    /* Keep g_video.seq strictly monotonic across restarts! */
     g_video.state = SD_VIDEO_BUFFERING;
     g_video.h_job = h_job;
-    g_video.h_proc = pi.hProcess;
+    g_video.h_proc = h_proc;
     g_video.h_pipe = pipe_rd;
-    g_video.h_thread = th;
+    g_video.h_aud_pipe = aud_pipe;
+    g_video.h_stop_event = stop_event;
+    g_video.h_thread = th_vid;
+    g_video.h_audio_thread = th_aud;
     (void)InterlockedExchange(&g_video.stop_req, 0);
     ReleaseSRWLockExclusive(&g_video_lock);
 
-    (void)ResumeThread(pi.hThread);
-    (void)CloseHandle(pi.hThread);
-    (void)ResumeThread(th);
+    /* Resume audio thread first so ConnectNamedPipe is ready before ffmpeg starts running. */
+    (void)ResumeThread(th_aud);
+    (void)ResumeThread(th_vid);
+    (void)ResumeThread(h_main_th);
+    (void)CloseHandle(h_main_th);
     ReleaseSRWLockExclusive(&g_video_ctl_lock);
     return 0;
+
+fail:
+    if (h_main_th != NULL) {
+        (void)CloseHandle(h_main_th);
+    }
+    if (h_proc != NULL) {
+        (void)CloseHandle(h_proc);
+    }
+    if (pipe_rd != NULL) {
+        (void)CloseHandle(pipe_rd);
+    }
+    if (h_job != NULL) {
+        (void)CloseHandle(h_job);
+    }
+    if (vid_ctx != NULL) {
+        free(vid_ctx->ffmpeg_path);
+        free(vid_ctx->wurl);
+        free(vid_ctx);
+    }
+    free(aud_ctx);
+    free(front);
+    free(back);
+    free(wurl);
+    if (aud_pipe != INVALID_HANDLE_VALUE) {
+        (void)CloseHandle(aud_pipe);
+    }
+    if (stop_event != NULL) {
+        (void)CloseHandle(stop_event);
+    }
+    ReleaseSRWLockExclusive(&g_video_ctl_lock);
+    return 3;
 }
 
 uint64_t sd_win32_video_poll(

@@ -284,27 +284,108 @@ pub fn CacheDb.insert_event(
     inserted
 }
 
-/// Lists up to 500 newest `event_center` items ordered newest first.
+priv fn parse_ts_field(c: std.json.Cursor, key: str) -> Option<i64> {
+    if cj_i64_field(c, key) is .Some(n) {
+        return .Some(n)
+    }
+    let s = cj_str_field(c, key)
+    if !s.is_empty() {
+        return sportsdesk.domain.parse_utc_ms(s)
+    }
+    .None
+}
+
+priv fn decode_event_item(
+    raw: str,
+    row_id: str,
+    row_occurred_at: i64,
+    read_flag: bool,
+) -> Option<sportsdesk.domain.EventCenterItem> {
+    let cur = std.json.Cursor.new(raw)
+    if cj_is_object(cur) {
+        let j_id = cj_str_field(cur, "id")
+        let id = if !j_id.is_empty() { j_id } else { row_id.clone() }
+        if !id.is_empty() {
+            let j_sport = cj_str_field(cur, "sport")
+            let sport = if !j_sport.is_empty() { j_sport } else { "football" }
+            let j_kind = cj_str_field(cur, "kind")
+            let kind = if !j_kind.is_empty() {
+                j_kind
+            } else {
+                let t = cj_str_field(cur, "type")
+                if !t.is_empty() { t } else { "event" }
+            }
+            let title = cj_str_field(cur, "title")
+            let j_body = cj_str_field(cur, "body")
+            let body = if !j_body.is_empty() {
+                j_body
+            } else {
+                let m = cj_str_field(cur, "message")
+                if !m.is_empty() { m } else { cj_str_field(cur, "subtitle") }
+            }
+            let occurred_at_ms = parse_ts_field(cur, "occurred_at_ms")
+                ?? parse_ts_field(cur, "occurredAt")
+                ?? parse_ts_field(cur, "occurred_at")
+                ?? row_occurred_at
+            let j_mid = cj_str_field(cur, "match_id")
+            let match_id = if !j_mid.is_empty() { j_mid } else { cj_str_field(cur, "matchId") }
+            let j_lid = cj_str_field(cur, "league_id")
+            let league_id = if !j_lid.is_empty() { j_lid } else { cj_str_field(cur, "leagueId") }
+            return .Some(sportsdesk.domain.EventCenterItem {
+                id
+                sport
+                kind
+                title
+                body
+                occurred_at_ms
+                match_id
+                league_id
+                read: read_flag
+            })
+        }
+    }
+    if (try std.json.decode<sportsdesk.domain.EventCenterItem>(raw)).ok() is .Some(ev) {
+        let item = ev
+        item.read = read_flag
+        return .Some(move item)
+    }
+    .None
+}
+
+/// Lists up to 500 newest `event_center` items ordered newest first, decoding both
+/// SportsDesk 2.3.0 camelCase (`occurredAt`, `matchId`, `leagueId`) and 3.0 snake_case JSON.
 pub fn CacheDb.list_events(
     mut c: CacheDb,
 ) -> Vec<sportsdesk.domain.EventCenterItem> needs { std.sys.Fs, std.sys.Clock } fails { CacheDbError } {
     c.db.set_clock_wall_ns(std.sys.Clock.wall().ns)
     let rows = try {
-        c.db.query("SELECT payload, read FROM event_center ORDER BY occurred_at DESC, id DESC LIMIT 500")?
+        c.db.query("SELECT id, payload, occurred_at, read FROM event_center ORDER BY occurred_at DESC, id DESC LIMIT 500")?
     } catch {
         e => fail .Sqlite(e)
     }
     let out: Vec<sportsdesk.domain.EventCenterItem> = []
     for r in 0u64..rows.len() {
-        let raw = cell_str(rows, r, 0)
-        let read_flag = cell_i64_or(rows, r, 1, 0) != 0
-        if (try std.json.decode<sportsdesk.domain.EventCenterItem>(raw)).ok() is .Some(ev) {
-            let item = ev
-            item.read = read_flag
+        let row_id = cell_str(rows, r, 0)
+        let raw = cell_str(rows, r, 1)
+        let row_ts = cell_i64_or(rows, r, 2, 0)
+        let read_flag = cell_i64_or(rows, r, 3, 0) != 0
+        if decode_event_item(raw, row_id, row_ts, read_flag) is .Some(item) {
             out.push(move item)
         }
     }
     out
+}
+
+/// Deletes all events from `event_center`.
+pub fn CacheDb.clear_events(
+    mut db: CacheDb,
+) needs { std.sys.Fs, std.sys.Clock } fails { CacheDbError } {
+    db.db.set_clock_wall_ns(std.sys.Clock.wall().ns)
+    let _ = try {
+        db.db.exec("DELETE FROM event_center;")?
+    } catch {
+        e => fail .Sqlite(e)
+    }
 }
 
 /// Marks specified event IDs as read; an empty slice marks all events read.
@@ -382,7 +463,102 @@ pub fn CacheDb.set_cursor(
     }
 }
 
-/// Reads the stored Silent Catch-Up summary, if any.
+priv fn decode_catchup_summary(raw: str) -> Option<sportsdesk.domain.CatchUpSummary> {
+    let cur = std.json.Cursor.new(raw)
+    if !cj_is_object(cur) {
+        return (try std.json.decode<sportsdesk.domain.CatchUpSummary>(raw)).ok()
+    }
+    let has_known = cj_field(cur, "total_events").is_some()
+        || cj_field(cur, "totalEvents").is_some()
+        || cj_field(cur, "since_ms").is_some()
+        || cj_field(cur, "sinceMs").is_some()
+        || cj_field(cur, "headlines").is_some()
+        || cj_field(cur, "from").is_some()
+        || cj_field(cur, "to").is_some()
+        || cj_field(cur, "items").is_some()
+    if !has_known {
+        return (try std.json.decode<sportsdesk.domain.CatchUpSummary>(raw)).ok()
+    }
+
+    let total_events = cj_u64_field(cur, "total_events")
+        ?? cj_u64_field(cur, "totalEvents")
+        ?? cj_u64_field(cur, "count")
+        ?? 0
+    let goals = cj_u64_field(cur, "goals") ?? 0
+    let results = cj_u64_field(cur, "results") ?? 0
+    let f1_results = cj_u64_field(cur, "f1_results") ?? cj_u64_field(cur, "f1Results") ?? 0
+    let since_ms = parse_ts_field(cur, "since_ms")
+        ?? parse_ts_field(cur, "sinceMs")
+        ?? parse_ts_field(cur, "from")
+        ?? parse_ts_field(cur, "to")
+        ?? 0
+
+    let headlines: Vec<str> = []
+    if cj_field(cur, "headlines") is .Some(hc) && cj_is_array(hc) {
+        let arr = hc
+        while cj_next_elem(mut arr) is .Some(el) {
+            if cj_str(el) is .Some(s) && !s.trim().is_empty() {
+                headlines.push(s.trim())
+            }
+        }
+    }
+
+    if cj_field(cur, "items") is .Some(ic) && cj_is_array(ic) {
+        let arr = ic
+        let item_count: u64 = 0
+        let item_goals: u64 = 0
+        let item_results: u64 = 0
+        let item_f1: u64 = 0
+        while cj_next_elem(mut arr) is .Some(el) {
+            item_count += 1
+            if cj_is_object(el) {
+                let t = cj_str_field(el, "title")
+                let h = if !t.is_empty() {
+                    t
+                } else {
+                    let hl = cj_str_field(el, "headline")
+                    if !hl.is_empty() { hl } else { cj_str_field(el, "body") }
+                }
+                if !h.is_empty() && headlines.len() < 8 {
+                    headlines.push(h)
+                }
+                let kind = sportsdesk.domain.ascii_lower(cj_str_field(el, "kind").trim())
+                let sport = sportsdesk.domain.ascii_lower(cj_str_field(el, "sport").trim())
+                if kind == "goal" {
+                    item_goals += 1
+                } else if sport == "f1" {
+                    item_f1 += 1
+                } else if kind == "end" || kind == "result" {
+                    item_results += 1
+                }
+            } else if cj_str(el) is .Some(s) && !s.trim().is_empty() {
+                if headlines.len() < 8 {
+                    headlines.push(s.trim())
+                }
+            }
+        }
+        if total_events == 0 && item_count > 0 {
+            total_events = item_count
+        }
+        if goals == 0 && results == 0 && f1_results == 0 {
+            goals = item_goals
+            results = item_results
+            f1_results = item_f1
+        }
+    }
+
+    .Some(sportsdesk.domain.CatchUpSummary {
+        total_events
+        goals
+        results
+        f1_results
+        since_ms
+        headlines
+    })
+}
+
+/// Reads the stored Silent Catch-Up summary, if any, supporting both 2.3.0 camelCase
+/// (`from`, `to`, `items[]`) and 3.0 snake_case (`total_events`, `since_ms`, `headlines`).
 pub fn CacheDb.get_catchup(
     mut c: CacheDb,
 ) -> Option<sportsdesk.domain.CatchUpSummary> needs { std.sys.Fs, std.sys.Clock } fails { CacheDbError } {
@@ -396,7 +572,7 @@ pub fn CacheDb.get_catchup(
         return .None
     }
     let raw = cell_str(rows, 0, 0)
-    (try std.json.decode<sportsdesk.domain.CatchUpSummary>(raw)).ok()
+    decode_catchup_summary(raw)
 }
 
 /// Stores or replaces the Silent Catch-Up summary.

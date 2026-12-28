@@ -1,0 +1,166 @@
+namespace sportsdesk.domain
+
+/// Returns all 9 supported SportsDesk IANA timezone identifiers.
+pub fn all_supported_timezones() -> Vec<str> {
+    [
+        "Asia/Yakutsk"
+        "Europe/Moscow"
+        "Europe/London"
+        "Europe/Berlin"
+        "Europe/Madrid"
+        "America/New_York"
+        "America/Los_Angeles"
+        "Asia/Tokyo"
+        "UTC"
+    ]
+}
+
+/// Returns the Russian UI display label for a supported IANA timezone.
+pub fn tz_display_label(tz: str) -> str {
+    let t = tz.trim()
+    if t.is_empty() { return "Якутск (UTC+9)" }
+    match t {
+        "Asia/Yakutsk" => "Якутск (UTC+9)"
+        "Europe/Moscow" => "Москва (UTC+3)"
+        "Europe/London" => "Лондон"
+        "Europe/Berlin" => "Берлин"
+        "Europe/Madrid" => "Мадрид"
+        "America/New_York" => "Нью-Йорк"
+        "America/Los_Angeles" => "Лос-Анджелес"
+        "Asia/Tokyo" => "Токио (UTC+9)"
+        "UTC" => "UTC"
+        _ => t
+    }
+}
+
+/// Returns day of week (`0 = Sun, 1 = Mon, ..., 6 = Sat`) from epoch days since 1970-01-01.
+priv fn weekday_sun0(days: i64) -> i64 {
+    let r = (days + 4) % 7
+    if r < 0 { r + 7 } else { r }
+}
+
+/// Returns the calendar day-of-month (`1..=31`) of the last Sunday in `(year, month)`.
+priv fn last_sunday_day(year: i64, month: i64) -> i64 {
+    let dim = days_in_month(year, month)
+    let dow = weekday_sun0(days_from_civil(year, month, dim))
+    dim - dow
+}
+
+/// Returns the calendar day-of-month of the `n`-th Sunday (`n >= 1`) in `(year, month)`.
+priv fn nth_sunday_day(year: i64, month: i64, n: i64) -> i64 {
+    let dow1 = weekday_sun0(days_from_civil(year, month, 1))
+    let first_sun = 1 + ((7 - dow1) % 7)
+    first_sun + (n - 1) * 7
+}
+
+/// EU DST: last Sunday of March 01:00 UTC through last Sunday of October 01:00 UTC (exclusive).
+priv fn is_eu_dst(utc_ms: i64) -> bool {
+    let (year, _, _, _, _, _) = utc_parts_from_ms(utc_ms)
+    let start_day = last_sunday_day(year, 3)
+    let end_day = last_sunday_day(year, 10)
+    let start_ms = days_from_civil(year, 3, start_day) * MS_PER_DAY + MS_PER_HOUR
+    let end_ms = days_from_civil(year, 10, end_day) * MS_PER_DAY + MS_PER_HOUR
+    utc_ms >= start_ms && utc_ms < end_ms
+}
+
+/// US DST: 2nd Sunday of March `start_utc_hour:00` UTC through 1st Sunday of November `end_utc_hour:00` UTC (exclusive).
+priv fn is_us_dst(utc_ms: i64, start_utc_hour: i64, end_utc_hour: i64) -> bool {
+    let (year, _, _, _, _, _) = utc_parts_from_ms(utc_ms)
+    let start_day = nth_sunday_day(year, 3, 2)
+    let end_day = nth_sunday_day(year, 11, 1)
+    let start_ms = days_from_civil(year, 3, start_day) * MS_PER_DAY + start_utc_hour * MS_PER_HOUR
+    let end_ms = days_from_civil(year, 11, end_day) * MS_PER_DAY + end_utc_hour * MS_PER_HOUR
+    utc_ms >= start_ms && utc_ms < end_ms
+}
+
+/// Returns the UTC offset in seconds for `tz` at `utc_ms` with accurate EU and US DST rules.
+/// Empty `tz` defaults to `Asia/Yakutsk` (`+9h`); unknown zones fall back to `0`.
+pub fn tz_offset_seconds(tz: str, utc_ms: i64) -> i64 {
+    let t = tz.trim()
+    if t.is_empty() { return 9 * 3_600 }
+    match t {
+        "Asia/Yakutsk" | "Asia/Tokyo" => 9 * 3_600
+        "Europe/Moscow" => 3 * 3_600
+        "UTC" => 0
+        "Europe/London" => if is_eu_dst(utc_ms) { 3_600 } else { 0 }
+        "Europe/Berlin" | "Europe/Madrid" => if is_eu_dst(utc_ms) { 2 * 3_600 } else { 3_600 }
+        "America/New_York" => if is_us_dst(utc_ms, 7, 6) { -4 * 3_600 } else { -5 * 3_600 }
+        "America/Los_Angeles" => if is_us_dst(utc_ms, 10, 9) { -7 * 3_600 } else { -8 * 3_600 }
+        _ => 0
+    }
+}
+
+/// Decomposes UTC epoch ms into local `(year, month, day, hour, minute, second)` in `tz`.
+pub fn local_parts_from_ms(utc_ms: i64, tz: str) -> (i64, i64, i64, i64, i64, i64) {
+    let off = tz_offset_seconds(tz, utc_ms)
+    utc_parts_from_ms(utc_ms + off * 1_000)
+}
+
+/// Formats UTC epoch ms as local `"HH:MM"` in `tz`.
+pub fn format_local_hm(utc_ms: i64, tz: str) -> str {
+    let (_, _, _, hour, minute, _) = local_parts_from_ms(utc_ms, tz)
+    let out = std.bytes.Bytes.with_capacity(5)
+    push_2digits(mut out, hour)
+    out.push_byte(':')
+    push_2digits(mut out, minute)
+    out.into_str() ?? "00:00"
+}
+
+/// Formats UTC epoch ms as local `"YYYY-MM-DD"` in `tz`.
+pub fn format_local_ymd(utc_ms: i64, tz: str) -> str {
+    let (year, month, day, _, _, _) = local_parts_from_ms(utc_ms, tz)
+    let out = std.bytes.Bytes.with_capacity(10)
+    push_4digits(mut out, year)
+    out.push_byte('-')
+    push_2digits(mut out, month)
+    out.push_byte('-')
+    push_2digits(mut out, day)
+    out.into_str() ?? "1970-01-01"
+}
+
+priv fn month_short_ru(month: i64) -> str {
+    match month {
+        1 => "янв"
+        2 => "фев"
+        3 => "мар"
+        4 => "апр"
+        5 => "май"
+        6 => "июн"
+        7 => "июл"
+        8 => "авг"
+        9 => "сен"
+        10 => "окт"
+        11 => "ноя"
+        12 => "дек"
+        _ => ""
+    }
+}
+
+/// Formats UTC epoch ms as a short Russian local date (e.g. `"28 дек"`).
+pub fn format_local_short_date(utc_ms: i64, tz: str) -> str {
+    let (_, month, day, _, _, _) = local_parts_from_ms(utc_ms, tz)
+    "$day ${month_short_ru(month)}"
+}
+
+/// Formats UTC epoch ms as short Russian local date and time (e.g. `"28 дек · 21:30"`).
+pub fn format_local_day_time(utc_ms: i64, tz: str) -> str {
+    "${format_local_short_date(utc_ms, tz)} · ${format_local_hm(utc_ms, tz)}"
+}
+
+/// Formats UTC epoch ms as short Russian local weekday (`"Пн"`..`"Вс"`).
+pub fn format_local_weekday_short(utc_ms: i64, tz: str) -> str {
+    let off = tz_offset_seconds(tz, utc_ms)
+    let local_ms = utc_ms + off * 1_000
+    let total_sec: i64 = if local_ms >= 0 { local_ms / 1_000 } else { (local_ms - 999) / 1_000 }
+    let local_days: i64 = if total_sec >= 0 { total_sec / 86_400 } else { (total_sec - 86_399) / 86_400 }
+    let dow = weekday_sun0(local_days)
+    match dow {
+        1 => "Пн"
+        2 => "Вт"
+        3 => "Ср"
+        4 => "Чт"
+        5 => "Пт"
+        6 => "Сб"
+        _ => "Вс"
+    }
+}

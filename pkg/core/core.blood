@@ -160,14 +160,133 @@ priv fn cj_u64_field(c: std.json.Cursor, key: str) -> Option<u64> {
     }
 }
 
-priv fn cj_bool_field(c: std.json.Cursor, key: str) -> Option<bool> {
-    let .Some(v) = cj_field(c, key) else { return .None }
-    let .Some(k) = (try v.kind()).ok() else { return .None }
+priv fn cj_bool(c: std.json.Cursor) -> Option<bool> {
+    let .Some(k) = (try c.kind()).ok() else { return .None }
     match k {
-        .Bool => (try v.as_bool()).ok()
+        .Bool => (try c.as_bool()).ok()
         .Number => {
-            if (try v.as_i64()).ok() is .Some(n) { .Some(n != 0) } else { .None }
+            if (try c.as_i64()).ok() is .Some(n) { .Some(n != 0) } else { .None }
+        }
+        .Str => {
+            let .Some(s) = (try c.as_str()).ok() else { return .None }
+            let low = sportsdesk.domain.ascii_lower(s.trim())
+            if low == "true" || low == "1" || low == "yes" || low == "on" {
+                .Some(true)
+            } else if low == "false" || low == "0" || low == "no" || low == "off" {
+                .Some(false)
+            } else {
+                .None
+            }
         }
         _ => .None
+    }
+}
+
+priv fn cj_bool_field(c: std.json.Cursor, key: str) -> Option<bool> {
+    let .Some(v) = cj_field(c, key) else { return .None }
+    cj_bool(v)
+}
+
+priv fn cj_f64(c: std.json.Cursor) -> Option<f64> {
+    let .Some(k) = (try c.kind()).ok() else { return .None }
+    match k {
+        .Number => {
+            let .Some(v) = (try c.as_f64()).ok() else { return .None }
+            if std.f64.is_finite(v) { .Some(v) } else { .None }
+        }
+        .Str => {
+            let .Some(s) = (try c.as_str()).ok() else { return .None }
+            let .Some(v) = (try std.num.parse_f64(s.trim())).ok() else { return .None }
+            if std.f64.is_finite(v) { .Some(v) } else { .None }
+        }
+        _ => .None
+    }
+}
+
+priv fn cj_f64_field(c: std.json.Cursor, key: str) -> Option<f64> {
+    if cj_field(c, key) is .Some(v) {
+        cj_f64(v)
+    } else {
+        .None
+    }
+}
+
+priv fn cj_str_2(c: std.json.Cursor, k1: str, k2: str) -> str {
+    let v = cj_str_field(c, k1)
+    if !v.is_empty() { v } else { cj_str_field(c, k2) }
+}
+
+priv fn cj_str_3(c: std.json.Cursor, k1: str, k2: str, k3: str) -> str {
+    let v1 = cj_str_field(c, k1)
+    if !v1.is_empty() { return v1 }
+    let v2 = cj_str_field(c, k2)
+    if !v2.is_empty() { v2 } else { cj_str_field(c, k3) }
+}
+
+priv fn cj_bool_2(c: std.json.Cursor, k1: str, k2: str) -> Option<bool> {
+    if cj_bool_field(c, k1) is .Some(v) { .Some(v) } else { cj_bool_field(c, k2) }
+}
+
+priv fn cj_bool_3(c: std.json.Cursor, k1: str, k2: str, k3: str) -> Option<bool> {
+    if cj_bool_field(c, k1) is .Some(v) { return .Some(v) }
+    if cj_bool_field(c, k2) is .Some(v) { .Some(v) } else { cj_bool_field(c, k3) }
+}
+
+priv fn cj_u64_2(c: std.json.Cursor, k1: str, k2: str) -> Option<u64> {
+    if cj_u64_field(c, k1) is .Some(v) { .Some(v) } else { cj_u64_field(c, k2) }
+}
+
+priv fn cj_u64_3(c: std.json.Cursor, k1: str, k2: str, k3: str) -> Option<u64> {
+    if cj_u64_field(c, k1) is .Some(v) { return .Some(v) }
+    if cj_u64_field(c, k2) is .Some(v) { .Some(v) } else { cj_u64_field(c, k3) }
+}
+
+priv fn cj_i64_3(c: std.json.Cursor, k1: str, k2: str, k3: str) -> Option<i64> {
+    if cj_i64_field(c, k1) is .Some(v) { return .Some(v) }
+    if cj_i64_field(c, k2) is .Some(v) { .Some(v) } else { cj_i64_field(c, k3) }
+}
+
+priv fn cj_f64_3(c: std.json.Cursor, k1: str, k2: str, k3: str) -> Option<f64> {
+    if cj_f64_field(c, k1) is .Some(v) { return .Some(v) }
+    if cj_f64_field(c, k2) is .Some(v) { .Some(v) } else { cj_f64_field(c, k3) }
+}
+
+priv fn cj_profile_value(c: std.json.Cursor) -> str {
+    let .Some(k) = (try c.kind()).ok() else { return "" }
+    match k {
+        .Str => (try c.as_str()).ok() ?? ""
+        .Bool => {
+            if (try c.as_bool()).ok() is .Some(b) {
+                if b { "true" } else { "false" }
+            } else {
+                ""
+            }
+        }
+        .Null => ""
+        _ => {
+            if (try c.raw()).ok() is .Some(raw) {
+                std.text.from_utf8_lossy(raw)
+            } else {
+                ""
+            }
+        }
+    }
+}
+
+/// Returns true iff DPAPI secret `name` exists, decrypts cleanly, and is non-empty.
+/// Never logs or exposes the plaintext secret value.
+priv fn has_usable_secret(name: str) -> bool needs { sportsdesk.win32.SecretStore } {
+    let res = (try sportsdesk.win32.SecretStore.read_secret(name)).ok() ?? .None
+    if res is .Some(v) { !v.trim().is_empty() } else { false }
+}
+
+/// Formats UTC epoch milliseconds as `YYYY-MM-DD`.
+priv fn utc_ymd_from_ms(ms: i64) -> str {
+    let iso = sportsdesk.domain.format_utc_iso(ms)
+    if iso.len() >= 10 {
+        let v: view str = iso[0..10]
+        v.to_owned()
+    } else {
+        "1970-01-01"
     }
 }

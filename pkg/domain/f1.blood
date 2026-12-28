@@ -71,6 +71,39 @@ pub struct F1RaceResultRow {
     pub points: f64 = 0.0
 }
 
+/// Single qualifying classification row from Jolpica (`QualifyingResults`).
+@derive(std.Json, Eq, Show)
+pub struct F1QualifyingRow {
+    pub position: u64
+    pub driver_id: str
+    pub driver_name: str
+    pub constructor_id: str = ""
+    pub constructor_name: str = ""
+    pub q1: str = ""
+    pub q2: str = ""
+    pub q3: str = ""
+}
+
+/// Driver identity and team color metadata from OpenF1 `/drivers`.
+@derive(std.Json, Eq, Show)
+pub struct F1OpenF1Driver {
+    pub driver_number: u64
+    pub acronym: str
+    pub full_name: str
+    pub team_name: str = ""
+    pub team_colour: str = ""
+}
+
+/// Cumulative championship points sample for one driver after one Grand Prix round.
+@derive(std.Json, Eq, Show)
+pub struct F1ComparePoint {
+    pub round: u64
+    pub race_label: str
+    pub driver_id: str
+    pub cumulative_points: f64
+    pub race_points: f64
+}
+
 /// Single lap timing sample from OpenF1 `/laps`.
 @derive(std.Json, Copy, Eq, Show)
 pub struct F1LapPoint {
@@ -532,9 +565,242 @@ pub fn parse_jolpica_race_results(json: str) -> Vec<F1RaceResultRow> {
     out
 }
 
+priv fn parse_jolpica_qualifying_row(r: std.json.Cursor, fallback_pos: u64) -> Option<F1QualifyingRow> {
+    if !j_is_object(r) { return .None }
+    let .Some(drv) = j_field(r, "Driver") else { return .None }
+    let driver_id = j_str_field(drv, "driverId")
+    let given = j_str_field(drv, "givenName")
+    let family = j_str_field(drv, "familyName")
+    let driver_name = if !given.is_empty() && !family.is_empty() {
+        "$given $family"
+    } else if !family.is_empty() {
+        family
+    } else {
+        given
+    }
+    if driver_id.is_empty() && driver_name.is_empty() { return .None }
+
+    let constructor_id = ""
+    let constructor_name = ""
+    if j_field(r, "Constructor") is .Some(con) && j_is_object(con) {
+        constructor_id = j_str_field(con, "constructorId")
+        constructor_name = j_str_field(con, "name")
+    }
+
+    let q1_raw = j_str_field(r, "Q1")
+    let q2_raw = j_str_field(r, "Q2")
+    let q3_raw = j_str_field(r, "Q3")
+
+    .Some(F1QualifyingRow {
+        position: j_u64_field(r, "position") ?? fallback_pos
+        driver_id
+        driver_name
+        constructor_id
+        constructor_name
+        q1: if !q1_raw.is_empty() { q1_raw } else { j_str_field(r, "q1") }
+        q2: if !q2_raw.is_empty() { q2_raw } else { j_str_field(r, "q2") }
+        q3: if !q3_raw.is_empty() { q3_raw } else { j_str_field(r, "q3") }
+    })
+}
+
+/// Parses Jolpica qualifying results (`MRData.RaceTable.Races[0].QualifyingResults[]`).
+pub fn parse_jolpica_qualifying(json: str) -> Vec<F1QualifyingRow> {
+    let out: Vec<F1QualifyingRow> = []
+    let root = std.json.Cursor.new(json)
+    let .Some(mr) = j_field(root, "MRData") else { return out }
+    let .Some(rt) = j_field(mr, "RaceTable") else { return out }
+    let .Some(races_c) = j_field(rt, "Races") else { return out }
+    if !j_is_array(races_c) { return out }
+    let races = races_c
+    let .Some(race) = j_next_elem(mut races) else { return out }
+    let .Some(qr_c) = j_field(race, "QualifyingResults") else { return out }
+    if !j_is_array(qr_c) { return out }
+    let rows = qr_c
+
+    while j_next_elem(mut rows) is .Some(r) {
+        if parse_jolpica_qualifying_row(r, out.len() + 1) is .Some(qrow) {
+            out.push(move qrow)
+        }
+    }
+    out
+}
+
+priv struct SeasonRaceEntry {
+    driver_id: str
+    points: f64
+}
+
+priv struct SeasonRaceBucket {
+    round: u64
+    race_label: str
+    entries: Vec<SeasonRaceEntry>
+}
+
+priv fn parse_season_race_entry(row: std.json.Cursor) -> Option<SeasonRaceEntry> {
+    if !j_is_object(row) { return .None }
+    let .Some(drv) = j_field(row, "Driver") else { return .None }
+    let driver_id = j_str_field(drv, "driverId")
+    if driver_id.is_empty() { return .None }
+    let pts = j_f64_field(row, "points") ?? 0.0
+    .Some(SeasonRaceEntry {
+        driver_id
+        points: pts
+    })
+}
+
+priv fn parse_season_race_bucket(race: std.json.Cursor) -> Option<SeasonRaceBucket> {
+    if !j_is_object(race) { return .None }
+    let .Some(round) = j_u64_field(race, "round") else { return .None }
+    let race_name = j_str_field(race, "raceName")
+    let race_label = if !race_name.is_empty() {
+        translate_gp_name(race_name)
+    } else {
+        "R$round"
+    }
+
+    let res_opt: Option<std.json.Cursor> = if j_field(race, "Results") is .Some(rc) {
+        .Some(rc)
+    } else {
+        j_field(race, "SprintResults")
+    }
+    let .Some(res_c) = res_opt else { return .None }
+    if !j_is_array(res_c) { return .None }
+    let rows = res_c
+
+    let entries: Vec<SeasonRaceEntry> = []
+    while j_next_elem(mut rows) is .Some(row) {
+        if parse_season_race_entry(row) is .Some(ent) {
+            entries.push(move ent)
+        }
+    }
+    if entries.is_empty() { return .None }
+
+    .Some(SeasonRaceBucket {
+        round
+        race_label
+        entries
+    })
+}
+
+priv fn accumulate_season_point(
+    mut out: Vec<F1ComparePoint>,
+    mut totals: Map<str, f64>,
+    round: u64,
+    race_label: str,
+    entry: SeasonRaceEntry,
+) {
+    let prev: f64 = totals.lookup(entry.driver_id) ?? 0.0
+    let cum = prev + entry.points
+    totals.insert(entry.driver_id.clone(), cum)
+    out.push(F1ComparePoint {
+        round
+        race_label: race_label.clone()
+        driver_id: entry.driver_id.clone()
+        cumulative_points: cum
+        race_points: entry.points
+    })
+}
+
+/// Parses Jolpica full-season results (`MRData.RaceTable.Races[]` from `$year/results.json?limit=500`),
+/// accumulating per-driver cumulative championship points round by round.
+pub fn parse_jolpica_season_results_points(json: str) -> Vec<F1ComparePoint> {
+    let out: Vec<F1ComparePoint> = []
+    let root = std.json.Cursor.new(json)
+    let .Some(mr) = j_field(root, "MRData") else { return out }
+    let .Some(rt) = j_field(mr, "RaceTable") else { return out }
+    let .Some(races_c) = j_field(rt, "Races") else { return out }
+    if !j_is_array(races_c) { return out }
+    let races = races_c
+
+    let buckets: Vec<SeasonRaceBucket> = []
+    while j_next_elem(mut races) is .Some(race) {
+        if parse_season_race_bucket(race) is .Some(b) {
+            buckets.push(move b)
+        }
+    }
+
+    buckets.sort_by { a, b =>
+        if a.round < b.round {
+            .Less
+        } else if a.round > b.round {
+            .Greater
+        } else {
+            .Equal
+        }
+    }
+
+    let totals: Map<str, f64> = Map.new()
+    for b in buckets {
+        for e in b.entries {
+            accumulate_season_point(mut out, mut totals, b.round, b.race_label, e)
+        }
+    }
+    out
+}
+
 // ---------------------------------------------------------------------------
 // OpenF1 JSON parsers & clean pace filter
 // ---------------------------------------------------------------------------
+
+priv fn parse_openf1_driver_item(row: std.json.Cursor) -> Option<F1OpenF1Driver> {
+    if !j_is_object(row) { return .None }
+    let .Some(drv_num) = j_u64_field(row, "driver_number") else { return .None }
+    let acr_raw = j_str_field(row, "name_acronym")
+    let acronym = if !acr_raw.is_empty() { acr_raw } else { j_str_field(row, "acronym") }
+    let full_raw = j_str_field(row, "full_name")
+    let full_name = if !full_raw.is_empty() {
+        full_raw
+    } else {
+        let bc = j_str_field(row, "broadcast_name")
+        if !bc.is_empty() {
+            bc
+        } else {
+            let fn_s = j_str_field(row, "first_name")
+            let ln_s = j_str_field(row, "last_name")
+            if !fn_s.is_empty() && !ln_s.is_empty() {
+                "$fn_s $ln_s"
+            } else if !ln_s.is_empty() {
+                ln_s
+            } else {
+                fn_s
+            }
+        }
+    }
+    let col_raw = j_str_field(row, "team_colour")
+    let team_colour = if !col_raw.is_empty() { col_raw } else { j_str_field(row, "team_color") }
+    .Some(F1OpenF1Driver {
+        driver_number: drv_num
+        acronym
+        full_name
+        team_name: j_str_field(row, "team_name")
+        team_colour
+    })
+}
+
+/// Parses OpenF1 `/drivers` array JSON, deduplicating by `driver_number`.
+pub fn parse_openf1_drivers(json: str) -> Vec<F1OpenF1Driver> {
+    let out: Vec<F1OpenF1Driver> = []
+    let root = std.json.Cursor.new(json)
+    if !j_is_array(root) { return out }
+    let arr = root
+    while j_next_elem(mut arr) is .Some(row) {
+        let .Some(drv) = parse_openf1_driver_item(row) else { continue }
+        let dnum = drv.driver_number
+        let found_idx: Option<u64> = .None
+        for i in 0u64..out.len() {
+            if out[i].driver_number == dnum {
+                found_idx = .Some(i)
+                break
+            }
+        }
+        if found_idx is .Some(idx) {
+            out[idx] = drv
+        } else {
+            out.push(move drv)
+        }
+    }
+    out
+}
 
 /// Parses OpenF1 `/laps` array JSON.
 pub fn parse_openf1_laps(json: str) -> Vec<F1LapPoint> {

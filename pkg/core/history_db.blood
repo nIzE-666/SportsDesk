@@ -389,6 +389,56 @@ pub fn HistoryDb.season_matches(
     out
 }
 
+/// Returns stored matches whose `date` falls within `[from_ymd, to_ymd]` inclusive, ordered chronologically.
+pub fn HistoryDb.list_recent(
+    mut h: HistoryDb,
+    from_ymd: str,
+    to_ymd: str,
+) -> Vec<sportsdesk.domain.Match> needs { std.sys.Fs, std.sys.Clock } fails { HistoryDbError } {
+    h.db.set_clock_wall_ns(std.sys.Clock.wall().ns)
+    let hi = "${to_ymd}z"
+    let params: Vec<bsqlite.OwnedVal> = [
+        bsqlite.OwnedVal.text(from_ymd)
+        bsqlite.OwnedVal.text(hi)
+    ]
+    let rows = try {
+        h.db.query_params(
+            "SELECT id, league_id, league_name, season, home_id, home_name, away_id, away_name, home_score, away_score, status, date, round FROM history_matches WHERE date >= ?1 AND date <= ?2 ORDER BY date ASC, id ASC LIMIT 2000",
+            params.view_of(),
+        )?
+    } catch {
+        e => fail .Sqlite(e)
+    }
+    let out: Vec<sportsdesk.domain.Match> = []
+    for r in 0u64..rows.len() {
+        out.push(match_from_history_row(rows, r))
+    }
+    out
+}
+
+/// Finds a single stored match by its ID, returning the most recently stored copy if present.
+pub fn HistoryDb.find_match_by_id(
+    mut h: HistoryDb,
+    match_id: str,
+) -> Option<sportsdesk.domain.Match> needs { std.sys.Fs, std.sys.Clock } fails { HistoryDbError } {
+    if match_id.trim().is_empty() { return .None }
+    h.db.set_clock_wall_ns(std.sys.Clock.wall().ns)
+    let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(match_id)]
+    let rows = try {
+        h.db.query_params(
+            "SELECT id, league_id, league_name, season, home_id, home_name, away_id, away_name, home_score, away_score, status, date, round FROM history_matches WHERE id = ?1 ORDER BY stored_at DESC LIMIT 1",
+            params.view_of(),
+        )?
+    } catch {
+        e => fail .Sqlite(e)
+    }
+    if rows.is_empty() {
+        .None
+    } else {
+        .Some(match_from_history_row(rows, 0))
+    }
+}
+
 /// Returns head-to-head matches between `team_a` and `team_b`, newest first.
 pub fn HistoryDb.head_to_head(
     mut h: HistoryDb,
