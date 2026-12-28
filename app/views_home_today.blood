@@ -744,11 +744,11 @@ priv fn ht_draw_home_hero_match(s: AppState, pool: [sportsdesk.domain.Match], p:
                 h: ui.Sizing.fill()
                 align: .Center
                 justify: .Center
-                gap: 28.0
+                gap: 36.0
                 style: ov_pass
             }) { mut v =>
-                club_crest_image(mut v, "hc_home", h_name, s.team_image(hero.home.id, hero.home.logo_url), 64.0, hp.accent, hp)
-                club_crest_image(mut v, "hc_away", a_name, s.team_image(hero.away.id, hero.away.logo_url), 64.0, hp.accent, hp)
+                club_crest_image(mut v, "hc_home", h_name, s.team_image(hero.home.id, hero.home.logo_url), 76.0, hp.accent, hp)
+                club_crest_image(mut v, "hc_away", a_name, s.team_image(hero.away.id, hero.away.logo_url), 76.0, hp.accent, hp)
             }
         }
     }

@@ -1030,9 +1030,8 @@ pub fn club_crest_badge<Msg>(
     }
 }
 
-/// Renders an uploaded GPU club crest (`ui.ImageId`) or falls back seamlessly to `club_crest_badge`.
-/// Hero/header crests (`>= 40pt`) sit inside a soft circular glass frame; inline list/table crests
-/// (`< 40pt`) render directly on a clean transparent `size x size` box.
+/// Renders an uploaded GPU club crest (`ui.ImageId`) directly on a clean transparent box
+/// with zero circular frame, falling back seamlessly to `club_crest_badge` while loading.
 pub fn club_crest_image<Msg>(
     mut v: ui.View<Msg>,
     key: str,
@@ -1044,33 +1043,13 @@ pub fn club_crest_image<Msg>(
 ) {
     if img is .Some(id) && !id.is_none() {
         let safe_sz = std.f32.max(size, 18.0)
-        if safe_sz >= 40.0 {
-            let frame_st = v.style(ui.Style {
-                bg: .Some(ui.Color.with_alpha(col, 0.10))
-                border: .Some(ui.Color.with_alpha(col, 0.34))
-                border_w: 1.2
-                radius: 999.0
-                corners: ui.CornerShape.Circle
-            })
-            let img_sz = safe_sz * 0.72
-            v.row(key, ui.Box {
-                w: ui.Sizing.fixed(safe_sz)
-                h: ui.Sizing.fixed(safe_sz)
-                align: .Center
-                justify: .Center
-                style: frame_st
-            }) { mut v =>
-                v.image("img", ui.Size { w: img_sz, h: img_sz }, id)
-            }
-        } else {
-            v.row(key, ui.Box {
-                w: ui.Sizing.fixed(safe_sz)
-                h: ui.Sizing.fixed(safe_sz)
-                align: .Center
-                justify: .Center
-            }) { mut v =>
-                v.image("img", ui.Size { w: safe_sz, h: safe_sz }, id)
-            }
+        v.row(key, ui.Box {
+            w: ui.Sizing.fixed(safe_sz)
+            h: ui.Sizing.fixed(safe_sz)
+            align: .Center
+            justify: .Center
+        }) { mut v =>
+            v.image("img", ui.Size { w: safe_sz, h: safe_sz }, id)
         }
     } else {
         club_crest_badge(mut v, key, name, size, col, p)
