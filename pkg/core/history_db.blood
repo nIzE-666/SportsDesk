@@ -259,10 +259,20 @@ priv fn match_from_history_row(rows: bsqlite.RowSet, r: u64) -> sportsdesk.domai
     let hs = score_from_db(cell_i64_or(rows, r, 8, -1))
     let as_ = score_from_db(cell_i64_or(rows, r, 9, -1))
     let status = cell_str(rows, r, 10)
-    let date = cell_str(rows, r, 11)
+    let raw_date = cell_str(rows, r, 11).trim()
     let round = cell_str(rows, r, 12)
     let phase = sportsdesk.domain.classify_status(status, "")
-    let kickoff_ms = sportsdesk.domain.parse_date_midnight_ms(date) ?? 0
+    let kickoff_ms = sportsdesk.domain.parse_utc_ms(raw_date)
+        ?? sportsdesk.domain.parse_date_midnight_ms(raw_date)
+        ?? 0
+    let is_iso = raw_date.contains("T") || raw_date.contains("t")
+    let time_utc = if is_iso { raw_date.clone() } else { "" }
+    let date = if is_iso && raw_date.len() >= 10 && raw_date.is_char_boundary(10) {
+        let prefix_v: view str = raw_date[0..10]
+        prefix_v.to_owned()
+    } else {
+        raw_date
+    }
     sportsdesk.domain.Match {
         id
         competition_id: league_id
@@ -270,6 +280,7 @@ priv fn match_from_history_row(rows: bsqlite.RowSet, r: u64) -> sportsdesk.domai
         season
         round_name: round
         date
+        time_utc
         kickoff_ms
         status
         phase

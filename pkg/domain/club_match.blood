@@ -309,8 +309,9 @@ priv fn status_key(s: str) -> str {
 
 priv fn is_finished_token(k: str) -> bool {
     match k {
-        "ft" | "aet" | "fin" | "finish" | "finished" | "ended" | "end" | "full"
-        | "fulltime" | "afterpenalties" | "afterextratime" | "completed" | "afterpen" | "pen" => true
+        "ft" | "aet" | "ap" | "fin" | "finish" | "finished" | "ended" | "end" | "full"
+        | "fulltime" | "afterpenalties" | "afterextratime" | "completed" | "afterpen" | "pen"
+        | "statusfinalaet" | "statusfinalpen" | "statusfullpen" => true
         _ => false
     }
 }

@@ -451,9 +451,14 @@ pub fn parse_jolpica_driver_standings(json: str) -> Vec<F1DriverStanding> {
         let constructor_name = ""
         if j_field(row, "Constructors") is .Some(cc) && j_is_array(cc) {
             let carr = cc
-            if j_next_elem(mut carr) is .Some(con) && j_is_object(con) {
-                constructor_id = j_str_field(con, "constructorId")
-                constructor_name = j_str_field(con, "name")
+            while j_next_elem(mut carr) is .Some(con) {
+                if !j_is_object(con) { continue }
+                let cid = j_str_field(con, "constructorId")
+                let cname = j_str_field(con, "name")
+                if !cid.is_empty() || !cname.is_empty() {
+                    constructor_id = cid
+                    constructor_name = cname
+                }
             }
         }
 
@@ -659,19 +664,21 @@ priv fn parse_season_race_bucket(race: std.json.Cursor) -> Option<SeasonRaceBuck
         "R$round"
     }
 
-    let res_opt: Option<std.json.Cursor> = if j_field(race, "Results") is .Some(rc) {
-        .Some(rc)
-    } else {
-        j_field(race, "SprintResults")
-    }
-    let .Some(res_c) = res_opt else { return .None }
-    if !j_is_array(res_c) { return .None }
-    let rows = res_c
-
     let entries: Vec<SeasonRaceEntry> = []
-    while j_next_elem(mut rows) is .Some(row) {
-        if parse_season_race_entry(row) is .Some(ent) {
-            entries.push(move ent)
+    if j_field(race, "Results") is .Some(rc) && j_is_array(rc) {
+        let rows = rc
+        while j_next_elem(mut rows) is .Some(row) {
+            if parse_season_race_entry(row) is .Some(ent) {
+                entries.push(move ent)
+            }
+        }
+    }
+    if j_field(race, "SprintResults") is .Some(sc) && j_is_array(sc) {
+        let rows = sc
+        while j_next_elem(mut rows) is .Some(row) {
+            if parse_season_race_entry(row) is .Some(ent) {
+                entries.push(move ent)
+            }
         }
     }
     if entries.is_empty() { return .None }
@@ -683,60 +690,107 @@ priv fn parse_season_race_bucket(race: std.json.Cursor) -> Option<SeasonRaceBuck
     })
 }
 
-priv fn accumulate_season_point(
-    mut out: Vec<F1ComparePoint>,
-    mut totals: Map<str, f64>,
-    round: u64,
-    race_label: str,
-    entry: SeasonRaceEntry,
-) {
-    let prev: f64 = totals.lookup(entry.driver_id) ?? 0.0
-    let cum = prev + entry.points
-    totals.insert(entry.driver_id.clone(), cum)
-    out.push(F1ComparePoint {
-        round
-        race_label: race_label.clone()
-        driver_id: entry.driver_id.clone()
-        cumulative_points: cum
-        race_points: entry.points
-    })
+priv struct MergedCompareEntry {
+    round: u64
+    seq: u64
+    race_label: str
+    driver_id: str
+    race_points: f64
 }
 
-/// Parses Jolpica full-season results (`MRData.RaceTable.Races[]` from `$year/results.json?limit=500`),
-/// accumulating per-driver cumulative championship points round by round.
-pub fn parse_jolpica_season_results_points(json: str) -> Vec<F1ComparePoint> {
+/// Parses one Jolpica results or sprint page (`MRData.RaceTable.Races[]`), reading `Results[]`
+/// and/or `SprintResults[]` into raw per-race points (`cumulative_points: 0.0`), plus `(total, limit)`
+/// from `MRData.total` / `MRData.limit`.
+pub fn parse_jolpica_results_page_points(json: str) -> (Vec<F1ComparePoint>, u64, u64) {
     let out: Vec<F1ComparePoint> = []
     let root = std.json.Cursor.new(json)
-    let .Some(mr) = j_field(root, "MRData") else { return out }
-    let .Some(rt) = j_field(mr, "RaceTable") else { return out }
-    let .Some(races_c) = j_field(rt, "Races") else { return out }
-    if !j_is_array(races_c) { return out }
+    let .Some(mr) = j_field(root, "MRData") else { return (out, 0, 0) }
+    let total = j_u64_field(mr, "total") ?? 0
+    let limit = j_u64_field(mr, "limit") ?? 0
+    let .Some(rt) = j_field(mr, "RaceTable") else { return (out, total, limit) }
+    let .Some(races_c) = j_field(rt, "Races") else { return (out, total, limit) }
+    if !j_is_array(races_c) { return (out, total, limit) }
     let races = races_c
 
-    let buckets: Vec<SeasonRaceBucket> = []
     while j_next_elem(mut races) is .Some(race) {
-        if parse_season_race_bucket(race) is .Some(b) {
-            buckets.push(move b)
+        let .Some(b) = parse_season_race_bucket(race) else { continue }
+        for e in b.entries {
+            out.push(F1ComparePoint {
+                round: b.round
+                race_label: b.race_label.clone()
+                driver_id: e.driver_id.clone()
+                cumulative_points: 0.0
+                race_points: e.points
+            })
+        }
+    }
+    (out, total, limit)
+}
+
+/// Merges raw per-race / sprint points sharing `(round, driver_id)` (handling paginated splits and
+/// sprint weekends cleanly), sorts by `round` ascending while preserving within-round order, and
+/// computes cumulative championship points per driver across all rounds.
+pub fn accumulate_f1_compare_points(raw: [F1ComparePoint]) -> Vec<F1ComparePoint> {
+    let merged: Vec<MergedCompareEntry> = []
+    let key_to_idx: Map<str, u64> = Map.new()
+
+    for p in raw {
+        if p.driver_id.is_empty() { continue }
+        let key = "${p.round}|${p.driver_id}"
+        if key_to_idx.lookup(key) is .Some(idx) {
+            merged[idx].race_points += p.race_points
+            if merged[idx].race_label.is_empty() && !p.race_label.is_empty() {
+                merged[idx].race_label = p.race_label.clone()
+            }
+        } else {
+            let idx = merged.len()
+            key_to_idx.insert(key, idx)
+            merged.push(MergedCompareEntry {
+                round: p.round
+                seq: idx
+                race_label: p.race_label.clone()
+                driver_id: p.driver_id.clone()
+                race_points: p.race_points
+            })
         }
     }
 
-    buckets.sort_by { a, b =>
+    merged.sort_by { a, b =>
         if a.round < b.round {
             .Less
         } else if a.round > b.round {
+            .Greater
+        } else if a.seq < b.seq {
+            .Less
+        } else if a.seq > b.seq {
             .Greater
         } else {
             .Equal
         }
     }
 
+    let out: Vec<F1ComparePoint> = []
     let totals: Map<str, f64> = Map.new()
-    for b in buckets {
-        for e in b.entries {
-            accumulate_season_point(mut out, mut totals, b.round, b.race_label, e)
-        }
+    for m in merged {
+        let prev: f64 = totals.lookup(m.driver_id) ?? 0.0
+        let cum = prev + m.race_points
+        totals.insert(m.driver_id.clone(), cum)
+        out.push(F1ComparePoint {
+            round: m.round
+            race_label: m.race_label.clone()
+            driver_id: m.driver_id.clone()
+            cumulative_points: cum
+            race_points: m.race_points
+        })
     }
     out
+}
+
+/// Parses Jolpica full-season results (`MRData.RaceTable.Races[]` from `$year/results.json?limit=500`),
+/// accumulating per-driver cumulative championship points round by round.
+pub fn parse_jolpica_season_results_points(json: str) -> Vec<F1ComparePoint> {
+    let (raw, _, _) = parse_jolpica_results_page_points(json)
+    accumulate_f1_compare_points(raw.view_of())
 }
 
 // ---------------------------------------------------------------------------
@@ -893,12 +947,13 @@ pub fn parse_openf1_pits(json: str) -> Vec<F1PitStop> {
 }
 
 /// Filters OpenF1 laps for clean race pace:
-/// - Drops invalid (`<= 0` / NaN) durations and pit in/out laps.
+/// - Drops standing-start Lap 1 (`lap_number <= 1`), invalid (`<= 0` / NaN) durations, and pit in/out laps.
 /// - Drops Safety Car / VSC slow outliers exceeding `107%` of the median clean lap time.
 pub fn filter_clean_pace_laps(laps: [F1LapPoint]) -> Vec<F1LapPoint> {
     let candidates: Vec<F1LapPoint> = []
     let durs: Vec<f64> = []
     for l in laps {
+        if l.lap_number <= 1u64 { continue }
         if l.is_pit_in || l.is_pit_out { continue }
         if !std.f64.is_finite(l.duration_s) || l.duration_s <= 0.0 { continue }
         candidates.push(l)

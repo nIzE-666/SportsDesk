@@ -1130,10 +1130,11 @@ test "PitchAPI sub-endpoint parsers events lineups stats shots momentum players"
     assert std.f64.abs(stats[0].home_val - 58.0) < 0.001
     assert std.f64.abs(stats[0].away_val - 42.0) < 0.001
     assert stats[1].group == "1ST:Attack"
+    assert stats[1].key == "1ST:shots"
     assert std.f64.abs(stats[1].home_val - 9.0) < 0.001
 
-    // PitchAPI 105x68m meter coordinates must normalize to [0..1]
-    let shots_json = r#"{"data":{"periods":[{"period":"1ST","shots":[{"minute":18,"team":{"id":"t_ars"},"player":{"name":"Bukayo Saka"},"x":94.5,"y":34.0,"expected_goals":0.42,"event_type":"Goal"}]},{"period":"2ND","shots":[{"minute":72,"team_id":"t_liv","player_name":"Mo Salah","x":0.15,"y":0.60,"xg":0.19,"outcome":"saved"}]}]}}"#
+    // PitchAPI 105x68m meter coordinates must normalize globally to [0..1]
+    let shots_json = r#"{"data":{"periods":[{"period":"1ST","shots":[{"minute":18,"team":{"id":"t_ars"},"player":{"name":"Bukayo Saka"},"x":94.5,"y":34.0,"expected_goals":0.42,"event_type":"Goal"}]},{"period":"2ND","shots":[{"minute":72,"team_id":"t_liv","player_name":"Mo Salah","x":15.75,"y":40.8,"xg":0.19,"outcome":"saved"}]}]}}"#
     let shots = parse_pitch_shots(shots_json)
     assert shots.len() == 2
     assert std.f64.abs(shots[0].x - 0.9) < 0.0001
@@ -1145,6 +1146,12 @@ test "PitchAPI sub-endpoint parsers events lineups stats shots momentum players"
     assert std.f64.abs(shots[1].x - 0.15) < 0.0001
     assert std.f64.abs(shots[1].y - 0.60) < 0.0001
     assert !shots[1].is_goal
+
+    // Pre-normalized [0..1] match payload remains unscaled
+    let norm_shots = parse_pitch_shots(r#"{"data":{"shots":[{"minute":72,"team_id":"t_liv","player_name":"Mo Salah","x":0.15,"y":0.60,"xg":0.19,"outcome":"saved"}]}}"#)
+    assert norm_shots.len() == 1
+    assert std.f64.abs(norm_shots[0].x - 0.15) < 0.0001
+    assert std.f64.abs(norm_shots[0].y - 0.60) < 0.0001
 
     let mom_json = r#"{"data":{"points":[{"minute":10,"value":35.5},{"minute":45,"value":-22.0}]}}"#
     let mom = parse_pitch_momentum(mom_json)
@@ -1374,4 +1381,459 @@ test "image URL extraction normalization and preservation across football and F1
     assert dec_fp.photo_url == ""
     let .Some(dec_f1) = (try std.json.decode<F1OpenF1Driver>(r#"{"driver_number":4,"acronym":"NOR","full_name":"Lando Norris"}"#)).ok() else { assert false }
     assert dec_f1.headshot_url == ""
+}
+
+test "PitchAPI real players stats groups, events normalization, stats periods, shots meters, date derive" {
+    // 1. Real PitchAPI /players stats[] array of groups
+    let players_json = r#"{"data":[{"player":{"id":"p_3nNvXJ","name":"João Cancelo","image_url":"https://cdn.pitch.test/cancelo.webp"},"team_id":"t_32jSEF","stats":[{"key":"top_stats","stats":{"Goals":{"key":"goals","stat":{"type":"integer","value":0}},"Rating":{"key":"rating_title","stat":{"type":"double","value":7.69}},"Assists":{"key":"assists","stat":{"type":"integer","value":1}},"Minutes played":{"key":"minutes_played","stat":{"type":"integer","value":90}}}},{"key":"discipline","stats":{"Yellow cards":{"key":"yellow_cards","stat":{"type":"integer","value":1}},"Red cards":{"key":"redcard","stat":{"type":"integer","value":0}}}}]}]}"#
+    let players = parse_pitch_match_players(players_json)
+    assert players.len() == 1
+    assert players[0].player_id == "p_3nNvXJ"
+    assert players[0].name == "João Cancelo"
+    assert players[0].team_id == "t_32jSEF"
+    assert players[0].photo_url == "https://cdn.pitch.test/cancelo.webp"
+    assert players[0].goals == 0
+    assert players[0].assists == 1
+    assert players[0].minutes == 90
+    assert players[0].yellow_cards == 1
+    assert players[0].red_cards == 0
+    assert std.f64.abs(players[0].rating_avg - 7.69) < 0.001
+
+    // 2. Real PitchAPI /events normalization + substitution sub_in_player / player_in + interest tie-break
+    let ev_json = r#"{"data":{"events":[{"type":"penalty","minute":12,"team_id":"t1","player":{"name":"Lamine Yamal"},"score_home":1,"score_away":0},{"type":"own_goal","minute":34,"team_id":"t2","player":{"name":"Defender"},"score_home":1,"score_away":1},{"type":"yellowcard","minute":50,"team_id":"t1","player":{"name":"Pedri"}},{"type":"redcard","minute":65,"team_id":"t2","player":{"name":"CB"}},{"type":"substitution","minute":70,"team_id":"t1","player":{"name":"Gavi"},"sub_in_player":{"name":"Fermín López"}},{"type":"substitution","minute":78,"team_id":"t2","player":{"name":"Rodrygo"},"player_in":{"name":"Endrick"}}]}}"#
+    let evs = parse_pitch_events(ev_json)
+    assert evs.len() == 6
+    assert evs[0].event_type == "goal" && evs[0].is_penalty && !evs[0].is_own_goal
+    assert evs[1].event_type == "goal" && evs[1].is_own_goal && !evs[1].is_penalty
+    assert evs[2].event_type == "yellow_card"
+    assert evs[3].event_type == "red_card"
+    assert evs[4].event_type == "substitution" && evs[4].assist_name == "Fermín López"
+    assert evs[5].event_type == "substitution" && evs[5].assist_name == "Endrick"
+
+    // Same-minute goals returned newest-first must sort by (home + away) ascending
+    let tie_match = Match {
+        id: "tie_min"
+        status: "finished"
+        phase: .Finished
+        home: TeamRef { id: "h", name: "Arsenal" }
+        away: TeamRef { id: "a", name: "Brighton" }
+        score_home: .Some(3)
+        score_away: .Some(2)
+        events: [
+            MatchEvent { event_type: "goal", minute: 90, minute_added: 2, score_home: .Some(3), score_away: .Some(2) }
+            MatchEvent { event_type: "goal", minute: 90, minute_added: 2, score_home: .Some(2), score_away: .Some(2) }
+            MatchEvent { event_type: "goal", minute: 75, score_home: .Some(1), score_away: .Some(2) }
+            MatchEvent { event_type: "goal", minute: 40, score_home: .Some(0), score_away: .Some(2) }
+            MatchEvent { event_type: "goal", minute: 15, score_home: .Some(0), score_away: .Some(1) }
+        ]
+    }
+    let ir = rate_match_interest(tie_match, 1, 8, false, false, false)
+    let saw_comeback = false
+    let saw_late = false
+    for r in ir.reasons {
+        if r.kind == "comeback" { saw_comeback = true }
+        if r.kind == "late" { saw_late = true }
+    }
+    assert saw_comeback && saw_late
+
+    // 3. Real PitchAPI /stats period normalization, key prefixing, and duplicate group prevention
+    let st_json = r#"{"data":{"periods":[{"period":"All","groups":[{"title":"Top stats","items":[{"key":"ball_possession","title":"Possession","group":"Top stats","home":"60%","away":"40%"}]}]},{"period":"FirstHalf","groups":[{"title":"Top stats","items":[{"key":"ball_possession","title":"Possession","group":"Top stats","home":"55%","away":"45%"}]}]},{"period":"SecondHalf","groups":[{"title":"Attack","items":[{"key":"total_shots","title":"Shots","group":"Attack","home":"8","away":"3"}]}]}]}}"#
+    let sts = parse_pitch_stats(st_json)
+    assert sts.len() == 3
+    assert sts[0].group == "ALL:Top stats" && sts[0].key == "ball_possession"
+    assert sts[1].group == "1ST:Top stats" && sts[1].key == "1ST:ball_possession"
+    assert sts[2].group == "2ND:Attack" && sts[2].key == "2ND:total_shots"
+
+    // 4. Real PitchAPI /shots global meter detection & exact is_goal
+    let sh_json = r#"{"data":{"shots":[{"minute":10,"team_id":"h","player_name":"A","x":94.5,"y":34.0,"xg":0.50,"outcome":"penalty_goal"},{"minute":20,"team_id":"a","player_name":"B","x":0.84,"y":0.68,"xg":0.05,"outcome":"no_goal"},{"minute":30,"team_id":"h","player_name":"C","x":84.0,"y":34.0,"xg":0.12,"outcome":"off_goal"},{"minute":40,"team_id":"a","player_name":"D","x":52.5,"y":34.0,"xg":0.02,"event_type":"goal_kick"}]}}"#
+    let shs = parse_pitch_shots(sh_json)
+    assert shs.len() == 4
+    assert shs[0].is_goal && std.f64.abs(shs[0].x - 0.9) < 0.0001
+    // Low-coordinate shot inside meter match is divided by 105x68 rather than kept as 0.84/0.68
+    assert !shs[1].is_goal
+    assert std.f64.abs(shs[1].x - 0.008) < 0.0001
+    assert std.f64.abs(shs[1].y - 0.01) < 0.0001
+    assert !shs[2].is_goal
+    assert !shs[3].is_goal
+
+    // 5. Real PitchAPI parse_pitch_match_obj date derivation
+    let dt_json = r#"{"data":{"matches":[{"id":"d_empty","time_utc":"2026-04-14T18:00:00Z","status":"finished","home_team":{"id":"1","name":"Arsenal"},"away_team":{"id":"2","name":"Chelsea"}},{"id":"d_iso","date":"2026-04-15T20:00:00Z","status":"finished","home_team":{"id":"1","name":"Arsenal"},"away_team":{"id":"2","name":"Chelsea"}}]}}"#
+    let dms = parse_pitch_matches(dt_json)
+    assert dms.len() == 2
+    assert dms[0].date == "2026-04-14"
+    assert dms[1].date == "2026-04-15"
+}
+
+test "ESPN extended phases, state fallback, summary index preservation, SportScore team_logo" {
+    let espn_sb = r#"{"leagues":[{"slug":"uefa.champions","name":"UEFA Champions League"}],"events":[{"id":"e1","date":"2026-04-14T19:00:00Z","status":{"type":{"name":"STATUS_FINAL_AET","shortDetail":"AET","state":"post"}},"competitions":[{"competitors":[{"homeAway":"home","score":"2","team":{"id":"1","displayName":"Arsenal"}},{"homeAway":"away","score":"1","team":{"id":"2","displayName":"Real Madrid"}}]}]},{"id":"e2","date":"2026-04-14T19:00:00Z","status":{"type":{"name":"STATUS_FINAL_PEN","shortDetail":"FT-Pens","state":"post"}},"competitions":[{"competitors":[{"homeAway":"home","score":"1","team":{"id":"3","displayName":"Inter"}},{"homeAway":"away","score":"1","team":{"id":"4","displayName":"Bayern Munich"}}]}]},{"id":"e3","date":"2026-04-14T19:00:00Z","status":{"type":{"name":"STATUS_SHOOUTOUT","shortDetail":"Pens","state":"in"}},"competitions":[{"competitors":[{"homeAway":"home","score":"2","team":{"id":"5","displayName":"PSG"}},{"homeAway":"away","score":"2","team":{"id":"6","displayName":"Barcelona"}}]}]},{"id":"e4","date":"2026-04-14T19:00:00Z","status":{"type":{"name":"STATUS_DELAYED","shortDetail":"Delayed","state":"pre"}},"competitions":[{"competitors":[{"homeAway":"home","score":"0","team":{"id":"7","displayName":"Chelsea"}},{"homeAway":"away","score":"0","team":{"id":"8","displayName":"Liverpool"}}]}]},{"id":"e5","date":"2026-04-14T19:00:00Z","status":{"type":{"name":"STATUS_UNKNOWN_CUSTOM","state":"post"}},"competitions":[{"competitors":[{"homeAway":"home","score":"3","team":{"id":"9","displayName":"Napoli"}},{"homeAway":"away","score":"0","team":{"id":"10","displayName":"Roma"}}]}]}]}"#
+    let ems = parse_espn_scoreboard(espn_sb)
+    assert ems.len() == 5
+    assert ems[0].phase == .Finished && ems[0].score_home == .Some(2)
+    assert ems[1].phase == .Finished && ems[1].score_away == .Some(1)
+    assert ems[2].phase == .Live
+    assert ems[3].phase == .Postponed
+    assert ems[4].phase == .Finished && ems[4].score_home == .Some(3)
+
+    // Summary boxscore & roster: away is at index 0 and ONLY away matches -> home must stay index 1 (never swap!)
+    let sum_json = r#"{"header":{"id":"9001","competitions":[{"date":"2026-04-14T19:00:00Z","status":{"type":{"name":"STATUS_FINAL_AET","state":"post"}},"competitors":[{"homeAway":"home","score":"2","team":{"id":"100","displayName":"Unique Home FC"}},{"homeAway":"away","score":"1","team":{"id":"200","displayName":"Chelsea"}}]}]},"boxscore":{"teams":[{"team":{"id":"200","displayName":"Chelsea"},"statistics":[{"name":"possessionPct","displayValue":"38"},{"name":"totalShots","displayValue":"6"}]},{"team":{"id":"999","displayName":"Unmatched Alias"},"statistics":[{"name":"possessionPct","displayValue":"62"},{"name":"totalShots","displayValue":"14"}]}]},"rosters":[{"team":{"id":"200","displayName":"Chelsea"},"formation":"4-2-3-1","roster":[{"starter":true,"jersey":"20","athlete":{"id":"20","displayName":"Cole Palmer"}}]},{"team":{"id":"999","displayName":"Unmatched Alias"},"formation":"4-3-3","roster":[{"starter":true,"jersey":"7","athlete":{"id":"7","displayName":"Home Star"}}]}]}"#
+    let .Some(det) = parse_espn_summary(sum_json, "espn:9001") else { assert false }
+    assert det.fixture.phase == .Finished
+    assert det.stats.len() == 2
+    assert det.stats[0].home == "62%" && det.stats[0].away == "38%"
+    assert det.stats[1].home == "14" && det.stats[1].away == "6"
+    if det.lineups is .Some(lu) {
+        assert lu.home_formation == "4-3-3" && lu.away_formation == "4-2-3-1"
+        assert lu.home_starters[0].name == "Home Star" && lu.away_starters[0].name == "Cole Palmer"
+    } else {
+        assert false
+    }
+
+    // SportScore standings row-level team_logo + all stat fields
+    let ss_json = r#"{"tables":[{"rows":[{"pos":1,"team":"Arsenal","team_logo":"//cdn.ss.test/ars_logo.png","p":32,"w":24,"d":5,"l":3,"gf":74,"ga":23,"gd":51,"pts":77,"promo_name":"Champions League","form":"WWWDW"}]}]}"#
+    let rows = parse_sportscore_standings(ss_json)
+    assert rows.len() == 1
+    assert rows[0].logo_url == "https://cdn.ss.test/ars_logo.png"
+    assert rows[0].played == 32 && rows[0].won == 24 && rows[0].drawn == 5 && rows[0].lost == 3
+    assert rows[0].goals_for == 74 && rows[0].goals_against == 23 && rows[0].goal_diff == 51
+    assert rows[0].points == 77 && rows[0].zone == "ucl" && rows[0].form == ["W", "W", "W", "D", "W"]
+}
+
+test "LiveScore sponsored leagues, Cnm/Snm fallback, women/youth/2nd-div rejection" {
+    assert find_competition_id_by_livescore("Spain", "LaLiga EA Sports") == .Some("l_0ErfuF")
+    assert find_competition_id_by_livescore("Italy", "Serie A Enilive") == .Some("l_0ALvwF")
+    assert find_competition_id_by_livescore("France", "Ligue 1 McDonald's") == .Some("l_3FJFUl")
+    assert find_competition_id_by_livescore("USA", "Major League Soccer") == .Some("l_0eg6C9")
+    assert find_competition_id_by_livescore("World", "FIFA World Cup") == .Some("l_1XLtP0")
+    assert find_competition_id_by_livescore("Europe", "UEFA Champions League") == .Some("l_0bfbkO")
+    assert find_competition_id_by_livescore("Europe", "UEFA Europa League") == .Some("l_38d9HA")
+    assert find_competition_id_by_livescore("Europe", "UEFA Conference League") == .Some("l_2WZ2tt")
+    assert find_competition_id_by_livescore("Champions League", "Quarter-finals") == .Some("l_0bfbkO")
+    assert find_competition_id_by_livescore("Europa League", "League Stage") == .Some("l_38d9HA")
+    assert find_competition_id_by_livescore("Conference League", "League Stage") == .Some("l_2WZ2tt")
+
+    // Reject women's, youth, and 2nd-division stages
+    assert find_competition_id_by_livescore("UEFA", "UEFA Women's Champions League").is_none()
+    assert find_competition_id_by_livescore("UEFA", "UEFA Youth League").is_none()
+    assert find_competition_id_by_livescore("Spain", "LaLiga Hypermotion").is_none()
+    assert find_competition_id_by_livescore("Germany", "2. Bundesliga").is_none()
+    assert find_competition_id_by_livescore("England", "Premier League 2").is_none()
+    assert find_competition_id_by_livescore("USA", "MLS Next Pro").is_none()
+    assert find_competition_id_by_livescore("Italy", "Serie B").is_none()
+    assert find_competition_id_by_livescore("World", "FIFA Women's World Cup").is_none()
+    assert find_competition_id_by_livescore("World", "FIFA Club World Cup").is_none()
+
+    // Cnm / Snm fallback in parse_livescore_live and parse_livescore_scoreboard
+    let ls_live = r#"{"Stages":[{"Cnm":"Spain","Snm":"LaLiga EA Sports","Events":[{"Eid":"501","Esd":20260414190000,"Eps":"55'","Tr1":"1","Tr2":"0","T1":[{"Nm":"Barcelona"}],"T2":[{"Nm":"Real Madrid"}]}]}]}"#
+    let live_ms = parse_livescore_live(ls_live, 0)
+    assert live_ms.len() == 1
+    assert live_ms[0].competition_id == "l_0ErfuF"
+    assert live_ms[0].competition_name == "LaLiga EA Sports"
+
+    let ls_sb = r#"{"Eid":"502","Esd":20260414190000,"Eps":"AP","Tr1":"2","Tr2":"2","T1":[{"Nm":"Arsenal"}],"T2":[{"Nm":"Inter"}],"Stg":{"Cnm":"Champions League","Snm":"Quarter-finals"}}"#
+    let .Some(sb_det) = parse_livescore_scoreboard(ls_sb, "livescore:502") else { assert false }
+    assert sb_det.fixture.competition_id == "l_0bfbkO"
+    assert sb_det.fixture.phase == .Finished
+}
+
+test "Knockout World Cup 1-leg, play-offs leg strip, running aggregate, ET/pens tokens, merge_live guard" {
+    assert normalize_knockout_round("Knockout phase play-offs") == "playoff"
+    assert normalize_knockout_round("Knockout phase play-offs - Leg 1") == "playoff"
+    assert normalize_knockout_round("Round of 16, Leg 2") == "r16"
+    assert normalize_knockout_round("Quarter-finals Leg 1") == "quarter"
+
+    // Finished & ET/pens status tokens across club_match, football, personal
+    assert classify_status("AP", "") == .Finished
+    assert classify_status("STATUS_FINAL_AET", "") == .Finished
+    assert classify_status("STATUS_FINAL_PEN", "") == .Finished
+
+    let arg = TeamRef { id: "t_arg", name: "Argentina" }
+    let fra = TeamRef { id: "t_fra", name: "France" }
+    let ars = TeamRef { id: "t_ars", name: "Arsenal" }
+    let rma = TeamRef { id: "t_rma", name: "Real Madrid" }
+
+    // World Cup (l_1XLtP0) single-leg R16 completes in 1 leg
+    let wc_ms: Vec<Match> = [
+        Match {
+            id: "wc_r16"
+            competition_id: "l_1XLtP0"
+            round_name: "Round of 16"
+            kickoff_ms: 1000
+            status: "STATUS_FINAL_AET"
+            phase: .Finished
+            home: arg.clone()
+            away: fra.clone()
+            score_home: .Some(2)
+            score_away: .Some(1)
+        }
+    ]
+    let wc_ties = build_knockout_bracket(wc_ms)
+    assert wc_ties.len() == 1
+    assert wc_ties[0].complete
+    assert wc_ties[0].winner_id == "t_arg"
+    assert wc_ties[0].decided_by == "et"
+
+    // Single-leg tie decided on penalties completes even without World Cup comp_id
+    let pen_ms: Vec<Match> = [
+        Match {
+            id: "cup_qf"
+            round_name: "Quarter-finals"
+            kickoff_ms: 1000
+            status: "AP"
+            phase: .Finished
+            home: arg
+            away: fra
+            score_home: .Some(1)
+            score_away: .Some(1)
+        }
+    ]
+    let pen_ties = build_knockout_bracket(pen_ms)
+    assert pen_ties.len() == 1
+    assert pen_ties[0].complete && pen_ties[0].decided_by == "pens"
+
+    // 2-leg UCL tie after Leg 1 finished + Leg 2 scheduled populates running aggregate
+    let ucl_ms: Vec<Match> = [
+        Match {
+            id: "ucl_1"
+            competition_id: "l_0bfbkO"
+            round_name: "Quarter-finals - Leg 1"
+            kickoff_ms: 1000
+            status: "finished"
+            phase: .Finished
+            home: ars.clone()
+            away: rma.clone()
+            score_home: .Some(3)
+            score_away: .Some(1)
+        }
+        Match {
+            id: "ucl_2"
+            competition_id: "l_0bfbkO"
+            round_name: "Quarter-finals - Leg 2"
+            kickoff_ms: 2000
+            status: "scheduled"
+            phase: .Scheduled
+            home: rma.clone()
+            away: ars.clone()
+        }
+    ]
+    let ucl_ties = build_knockout_bracket(ucl_ms)
+    assert ucl_ties.len() == 1
+    assert !ucl_ties[0].complete
+    assert ucl_ties[0].winner_id == ""
+    assert ucl_ties[0].aggregate_home == .Some(3)
+    assert ucl_ties[0].aggregate_away == .Some(1)
+
+    // merge_live_matches must NEVER downgrade a .Finished base match to stale .Live
+    let base_fin: Vec<Match> = [
+        Match {
+            id: "m_fin"
+            kickoff_ms: 5000
+            status: "FT"
+            phase: .Finished
+            home: ars.clone()
+            away: rma.clone()
+            score_home: .Some(2)
+            score_away: .Some(0)
+        }
+    ]
+    let stale_live: Vec<Match> = [
+        Match {
+            id: "livescore:99"
+            kickoff_ms: 5000
+            status: "88'"
+            minute: "88'"
+            phase: .Live
+            home: ars
+            away: rma
+            score_home: .Some(1)
+            score_away: .Some(0)
+        }
+    ]
+    let merged = merge_live_matches(base_fin, stale_live)
+    assert merged.len() == 1
+    assert merged[0].phase == .Finished
+    assert merged[0].score_home == .Some(2)
+    assert merged[0].minute == ""
+}
+
+test "F1 paginated results + sprint accumulation, last constructor, Lap 1 exclusion" {
+    // Driver standings keeps LAST valid constructor after mid-season team switch
+    let ds_json = r#"{"MRData":{"StandingsTable":{"StandingsLists":[{"DriverStandings":[{"position":"12","points":"18","wins":"0","Driver":{"driverId":"tsunoda","code":"TSU","givenName":"Yuki","familyName":"Tsunoda"},"Constructors":[{"constructorId":"rb","name":"RB F1 Team"},{"constructorId":"red_bull","name":"Red Bull"}]}]}]}}}"#
+    let ds = parse_jolpica_driver_standings(ds_json)
+    assert ds.len() == 1
+    assert ds[0].constructor_id == "red_bull"
+    assert ds[0].constructor_name == "Red Bull"
+
+    // filter_clean_pace_laps drops standing-start Lap 1 even when is_pit_out is false
+    let laps: Vec<F1LapPoint> = [
+        F1LapPoint { driver_number: 4, lap_number: 1, duration_s: 92.0, is_pit_out: false, is_pit_in: false }
+        F1LapPoint { driver_number: 4, lap_number: 2, duration_s: 90.0, is_pit_out: false, is_pit_in: false }
+        F1LapPoint { driver_number: 4, lap_number: 3, duration_s: 90.4, is_pit_out: false, is_pit_in: false }
+        F1LapPoint { driver_number: 4, lap_number: 4, duration_s: 90.8, is_pit_out: false, is_pit_in: false }
+    ]
+    let clean = filter_clean_pace_laps(laps)
+    assert clean.len() == 3
+    assert clean[0].lap_number == 2
+
+    // Paginated results (split across 2 pages) + sprint points merged and accumulated cleanly
+    let page1_json = r#"{"MRData":{"limit":"2","offset":"0","total":"4","RaceTable":{"Races":[{"round":"1","raceName":"Australian Grand Prix","Results":[{"Driver":{"driverId":"norris"},"points":"25"},{"Driver":{"driverId":"max_verstappen"},"points":"18"}]},{"round":"2","raceName":"Chinese Grand Prix","Results":[{"Driver":{"driverId":"norris"},"points":"18"}]}]}}}"#
+    let page2_json = r#"{"MRData":{"limit":"2","offset":"2","total":"4","RaceTable":{"Races":[{"round":"2","raceName":"Chinese Grand Prix","Results":[{"Driver":{"driverId":"max_verstappen"},"points":"25"}]}]}}}"#
+    let sprint_json = r#"{"MRData":{"limit":"30","offset":"0","total":"2","RaceTable":{"Races":[{"round":"2","raceName":"Chinese Grand Prix","SprintResults":[{"Driver":{"driverId":"norris"},"points":"8"},{"Driver":{"driverId":"max_verstappen"},"points":"7"}]}]}}}"#
+
+    let (p1, tot1, lim1) = parse_jolpica_results_page_points(page1_json)
+    assert tot1 == 4 && lim1 == 2 && p1.len() == 3
+    assert std.f64.abs(p1[0].cumulative_points) < 0.001
+
+    let (p2, tot2, lim2) = parse_jolpica_results_page_points(page2_json)
+    assert tot2 == 4 && lim2 == 2 && p2.len() == 1
+
+    let (sp, _, _) = parse_jolpica_results_page_points(sprint_json)
+    assert sp.len() == 2
+
+    let combined: Vec<F1ComparePoint> = []
+    for x in p1 { combined.push(x.clone()) }
+    for x in p2 { combined.push(x.clone()) }
+    for x in sp { combined.push(x.clone()) }
+
+    let acc = accumulate_f1_compare_points(combined.view_of())
+    assert acc.len() == 4
+    // Round 1: norris=25, ver=18
+    assert acc[0].round == 1 && acc[0].driver_id == "norris" && std.f64.abs(acc[0].cumulative_points - 25.0) < 0.001
+    assert acc[1].round == 1 && acc[1].driver_id == "max_verstappen" && std.f64.abs(acc[1].cumulative_points - 18.0) < 0.001
+    // Round 2 (Race + Sprint merged!): norris = 18+8 = 26 (cum 51), ver = 25+7 = 32 (cum 50)
+    assert acc[2].round == 2 && acc[2].driver_id == "norris"
+    assert std.f64.abs(acc[2].race_points - 26.0) < 0.001
+    assert std.f64.abs(acc[2].cumulative_points - 51.0) < 0.001
+    assert acc[3].round == 2 && acc[3].driver_id == "max_verstappen"
+    assert std.f64.abs(acc[3].race_points - 32.0) < 0.001
+    assert std.f64.abs(acc[3].cumulative_points - 50.0) < 0.001
+}
+
+test "StartLightsGame press race-free tick and PredictionsStore date-only and settled guard" {
+    // StartLightsGame.press without prior tick after lights out must score valid reaction (not FalseStart!)
+    let g = StartLightsGame.new()
+    let t0: i64 = 10_000
+    // 5 lights @ 800ms -> 3200ms + hold_min 200ms (unit_random=0.0) = Go at t0 + 3400ms
+    g.start(t0, 0.0)
+    assert g.state == .Countdown
+    assert g.press(t0 + 3650) == .Finished
+    assert g.last_reaction_ms == .Some(250)
+    assert g.false_starts == 0
+
+    // PredictionsStore: date-only scheduled update (empty time_utc) must NOT clobber kickoff_ms
+    let store = PredictionsStore.new()
+    let real_kickoff: i64 = parse_utc_ms("2026-04-14T18:00:00Z") ?? 0
+    let placed_at: i64 = parse_utc_ms("2026-04-14T12:00:00Z") ?? 0
+    let midnight_ms: i64 = parse_date_midnight_ms("2026-04-14") ?? 0
+    assert (try store.place("m_guard", "l_4WFCIZ", "Arsenal", "Chelsea", 2, 1, real_kickoff, placed_at)).is_ok()
+
+    // Date-only scheduled update with midnight kickoff & empty time_utc must be ignored
+    store.apply_match_result(Match {
+        id: "m_guard"
+        date: "2026-04-14"
+        time_utc: ""
+        kickoff_ms: midnight_ms
+        status: "scheduled"
+        phase: .Scheduled
+        home: TeamRef { id: "1", name: "Arsenal" }
+        away: TeamRef { id: "2", name: "Chelsea" }
+    })
+    assert store.entries[0].kickoff_ms == real_kickoff
+
+    // Settle match with exact score -> Exact (not VoidLate!)
+    store.apply_match_result(Match {
+        id: "m_guard"
+        status: "finished"
+        phase: .Finished
+        home: TeamRef { id: "1", name: "Arsenal" }
+        away: TeamRef { id: "2", name: "Chelsea" }
+        score_home: .Some(2)
+        score_away: .Some(1)
+    })
+    let (st1, pts1) = settle_prediction(store.entries[0])
+    assert st1 == .Exact && pts1 == 3
+
+    // Subsequent stale scheduled update with non-empty time_utc must NOT modify already settled entry
+    store.apply_match_result(Match {
+        id: "m_guard"
+        time_utc: "2026-04-14T10:00:00Z"
+        kickoff_ms: placed_at - 3_600_000
+        status: "scheduled"
+        phase: .Scheduled
+        home: TeamRef { id: "1", name: "Arsenal" }
+        away: TeamRef { id: "2", name: "Chelsea" }
+    })
+    assert store.entries[0].kickoff_ms == real_kickoff
+    let (st2, pts2) = settle_prediction(store.entries[0])
+    assert st2 == .Exact && pts2 == 3
+
+    // ESPN STATUS_FINAL_AET voids prediction as extra_time
+    assert (try store.place("m_aet", "l_4WFCIZ", "Arsenal", "Chelsea", 1, 0, real_kickoff, placed_at)).is_ok()
+    store.apply_match_result(Match {
+        id: "m_aet"
+        status: "STATUS_FINAL_AET"
+        phase: .Finished
+        home: TeamRef { id: "1", name: "Arsenal" }
+        away: TeamRef { id: "2", name: "Chelsea" }
+        score_home: .Some(2)
+        score_away: .Some(1)
+    })
+    let (st_aet, pts_aet) = settle_prediction(store.entries[1])
+    assert st_aet == .VoidExtraTime && pts_aet == 0
+}
+
+test "SearchIndex matches Russian club and F1 aliases against English titles" {
+    let idx = SearchIndex.with_builtins()
+    idx.add_item(SearchItem {
+        key: "club:t_ars"
+        kind: "club"
+        title: "Arsenal"
+        subtitle: "Premier League"
+        aliases: "Arsenal"
+        target_id: "t_ars"
+    })
+    idx.add_item(SearchItem {
+        key: "club:t_bay"
+        kind: "club"
+        title: "Bayern München"
+        subtitle: "Лига чемпионов"
+        aliases: "Bayern München"
+        target_id: "t_bay"
+    })
+    idx.add_item(SearchItem {
+        key: "f1_driver:leclerc"
+        kind: "f1_driver"
+        title: "Charles Leclerc"
+        subtitle: "Формула 1 · Ferrari"
+        aliases: "LEC leclerc Ferrari"
+        target_id: "leclerc"
+    })
+
+    let r_ars = idx.query("арсенал", 8)
+    assert !r_ars.is_empty() && r_ars[0].target_id == "t_ars"
+
+    let r_bay = idx.query("бавария", 8)
+    assert !r_bay.is_empty() && r_bay[0].target_id == "t_bay"
+
+    let r_fer = idx.query("феррари", 8)
+    assert !r_fer.is_empty() && r_fer[0].target_id == "leclerc"
+}
+
+test "SpoilerStore normalizes legacy colon F1 keys and cleanly unmasks them" {
+    assert normalize_spoiler_key("f1:2026:4") == "f1:2026|4"
+    assert normalize_spoiler_key("f1:2026|4") == "f1:2026|4"
+    assert normalize_spoiler_key("football:m_123") == "football:m_123"
+
+    let store = SpoilerStore {
+        entries: [
+            SpoilerEntry { key: "f1:2026:4", hidden_at_ms: 1_000 }
+        ]
+    }
+    assert store.is_hidden(f1_spoiler_key("2026", 4), 2_000)
+    assert store.is_hidden("f1:2026:4", 2_000)
+    // Toggling canonical key removes the legacy colon entry cleanly instead of duplicating it.
+    let now_hidden = store.toggle(f1_spoiler_key("2026", 4), 2_000)
+    assert !now_hidden
+    assert store.entries.is_empty()
+    assert !store.is_hidden(f1_spoiler_key("2026", 4), 2_000)
+    assert !store.is_hidden("f1:2026:4", 2_000)
 }

@@ -17,6 +17,27 @@ pub fn f1_spoiler_key(season: str, round: u64) -> str {
     "f1:$season|$round"
 }
 
+/// Normalizes spoiler keys, converting legacy 2.3.0 `"f1:<season>:<round>"` keys into
+/// canonical `"f1:<season>|<round>"` format.
+pub fn normalize_spoiler_key(key: str) -> str {
+    let k = key.trim()
+    if k.starts_with("f1:") {
+        let rest_v: view str = k[3..]
+        let rest = rest_v.to_owned()
+        if !rest.contains("|") {
+            let parts = rest.split(":")
+            if parts.len() == 2u64 {
+                let s = parts[0u64].trim()
+                let r = parts[1u64].trim()
+                if !s.is_empty() && !r.is_empty() {
+                    return "f1:$s|$r"
+                }
+            }
+        }
+    }
+    k
+}
+
 /// Single spoiler mask entry with timestamp.
 @derive(std.Json, Eq, Show)
 pub struct SpoilerEntry {
@@ -37,8 +58,9 @@ pub fn SpoilerStore.new() -> SpoilerStore {
 
 /// Returns true iff `key` is currently hidden and has not exceeded the 7-day TTL.
 pub fn SpoilerStore.is_hidden(s: SpoilerStore, key: str, now_ms: i64) -> bool {
+    let norm = normalize_spoiler_key(key)
     for e in s.entries {
-        if e.key == key {
+        if normalize_spoiler_key(e.key) == norm {
             if now_ms < e.hidden_at_ms { return true }
             return (now_ms - e.hidden_at_ms) < SPOILER_TTL_MS
         }
@@ -48,10 +70,11 @@ pub fn SpoilerStore.is_hidden(s: SpoilerStore, key: str, now_ms: i64) -> bool {
 
 /// Toggles spoiler protection for `key`. Returns `true` if now hidden, `false` if unhidden.
 pub fn SpoilerStore.toggle(mut s: SpoilerStore, key: str, now_ms: i64) -> bool {
+    let norm = normalize_spoiler_key(key)
     let kept: Vec<SpoilerEntry> = []
     let was_hidden = false
     for e in s.entries {
-        if e.key == key {
+        if normalize_spoiler_key(e.key) == norm {
             if now_ms < e.hidden_at_ms || (now_ms - e.hidden_at_ms) < SPOILER_TTL_MS {
                 was_hidden = true
             }
@@ -64,7 +87,7 @@ pub fn SpoilerStore.toggle(mut s: SpoilerStore, key: str, now_ms: i64) -> bool {
         false
     } else {
         kept.push(SpoilerEntry {
-            key: key.clone()
+            key: norm
             hidden_at_ms: now_ms
         })
         s.entries = kept
@@ -748,6 +771,9 @@ pub fn StartLightsGame.tick(mut g: StartLightsGame, now_ms: i64) {
 /// Handles a player reaction press at `now_ms` and returns the resulting `StartLightsState`.
 pub fn StartLightsGame.press(mut g: StartLightsGame, now_ms: i64) -> StartLightsState {
     if g.state is .Countdown || g.state is .Hold {
+        g.tick(now_ms)
+    }
+    if g.state is .Countdown || g.state is .Hold {
         g.state = .FalseStart
         g.lit_lights = 0
         g.last_reaction_ms = .None
@@ -999,11 +1025,13 @@ priv fn is_extra_time_or_pens(status: str, status_text: str) -> bool {
     let k1 = status_key(status)
     let k2 = status_key(status_text)
     match k1 {
-        "aet" | "afterextratime" | "extratime" | "afterpenalties" | "afterpen" | "pen" | "penalties" => return true
+        "aet" | "ap" | "afterextratime" | "extratime" | "afterpenalties" | "afterpen" | "pen"
+        | "penalties" | "statusfinalaet" | "statusfinalpen" | "statusfullpen" => return true
         _ => ()
     }
     match k2 {
-        "aet" | "afterextratime" | "extratime" | "afterpenalties" | "afterpen" | "pen" | "penalties" => true
+        "aet" | "ap" | "afterextratime" | "extratime" | "afterpenalties" | "afterpen" | "pen"
+        | "penalties" | "statusfinalaet" | "statusfinalpen" | "statusfullpen" => true
         _ => false
     }
 }
@@ -1027,7 +1055,11 @@ pub fn PredictionsStore.apply_match_result(mut s: PredictionsStore, m: Match) {
                 s.entries[i].actual_home = .Some(sh)
                 s.entries[i].actual_away = .Some(sa)
             }
-        } else if (ph is .Scheduled || ph is .Postponed) && m.kickoff_ms > 0 {
+        } else if (ph is .Scheduled || ph is .Postponed)
+            && m.kickoff_ms > 0
+            && s.entries[i].actual_home.is_none()
+            && !m.time_utc.trim().is_empty()
+        {
             s.entries[i].kickoff_ms = m.kickoff_ms
             s.entries[i].void_reason = ""
         }

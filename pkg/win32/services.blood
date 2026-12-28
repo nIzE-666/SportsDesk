@@ -34,6 +34,7 @@ pub shareable extern service Win32Sys {
         mut out_status: OutU32,
         mut out_tok: OutU64,
     ) -> i32 = "sd_win32_http_request"
+    fn http_abort_all() = "sd_win32_http_abort_all"
 
     fn dpapi_protect(plain: [u8], mut out_tok: OutU64) -> i32 = "sd_win32_dpapi_protect"
     fn dpapi_unprotect(hex_in: [u8], mut out_tok: OutU64) -> i32 = "sd_win32_dpapi_unprotect"
@@ -244,6 +245,7 @@ pub struct NetResponse {
 
 pub shareable service NetClient {
     fn request(req: NetRequest) -> NetResponse fails { NetError }
+    fn abort_all()
 }
 
 pub layer NetClient.WinHttp: NetClient needs { Win32Sys } {
@@ -279,6 +281,10 @@ pub layer NetClient.WinHttp: NetClient needs { Win32Sys } {
             6 => fail .InvalidHeader
             _ => fail .Network
         }
+    }
+
+    fn abort_all() {
+        Win32Sys.http_abort_all()
     }
 }
 
@@ -359,6 +365,10 @@ pub layer NetClient.Stub: NetClient, NetStubControl {
 
     fn request(req: NetRequest) -> NetResponse fails { NetError } {
         stub_dispatch(state, req)?
+    }
+
+    fn abort_all() {
+        ()
     }
 
     fn stub_response(url: str, status: u32, body: Vec<u8>) {

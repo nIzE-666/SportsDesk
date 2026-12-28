@@ -384,6 +384,91 @@ static bool sd_is_ascii_tchar(uint8_t ch) {
 static INIT_ONCE g_http_once = INIT_ONCE_STATIC_INIT;
 static HINTERNET g_http_session = NULL;
 
+#define SD_HTTP_MAX_ACTIVE_REQS 32u
+
+typedef struct {
+    HINTERNET handle;
+    uint64_t gen;
+} SdHttpReqSlot;
+
+static SRWLOCK g_http_req_lock = SRWLOCK_INIT;
+static SdHttpReqSlot g_http_reqs[SD_HTTP_MAX_ACTIVE_REQS];
+static uint64_t g_http_req_next_gen = 1u;
+static volatile LONG g_http_aborted = 0L;
+
+static int sd_http_req_track(HINTERNET h_req, uint64_t *out_gen) {
+    if (out_gen != NULL) {
+        *out_gen = 0u;
+    }
+    if (h_req == NULL) {
+        return -1;
+    }
+    int assigned_slot = -1;
+    uint64_t assigned_gen = 0u;
+    AcquireSRWLockExclusive(&g_http_req_lock);
+    if (InterlockedCompareExchange(&g_http_aborted, 0L, 0L) != 0L) {
+        ReleaseSRWLockExclusive(&g_http_req_lock);
+        return -2;
+    }
+    for (size_t idx = 0u; idx < SD_HTTP_MAX_ACTIVE_REQS; ++idx) {
+        if (g_http_reqs[idx].handle == NULL) {
+            uint64_t next_gen = g_http_req_next_gen++;
+            if (next_gen == 0u) {
+                next_gen = g_http_req_next_gen++;
+            }
+            g_http_reqs[idx].handle = h_req;
+            g_http_reqs[idx].gen = next_gen;
+            assigned_slot = (int)idx;
+            assigned_gen = next_gen;
+            break;
+        }
+    }
+    ReleaseSRWLockExclusive(&g_http_req_lock);
+    if (out_gen != NULL) {
+        *out_gen = assigned_gen;
+    }
+    return assigned_slot;
+}
+
+static void sd_http_req_close_slot(int slot_idx, uint64_t gen, HINTERNET h_req) {
+    if (h_req == NULL) {
+        return;
+    }
+    if (slot_idx < 0 || (size_t)slot_idx >= SD_HTTP_MAX_ACTIVE_REQS) {
+        (void)WinHttpCloseHandle(h_req);
+        return;
+    }
+    HINTERNET to_close = NULL;
+    AcquireSRWLockExclusive(&g_http_req_lock);
+    if (g_http_reqs[slot_idx].handle == h_req && g_http_reqs[slot_idx].gen == gen) {
+        to_close = g_http_reqs[slot_idx].handle;
+        g_http_reqs[slot_idx].handle = NULL;
+        g_http_reqs[slot_idx].gen = 0u;
+    }
+    ReleaseSRWLockExclusive(&g_http_req_lock);
+    if (to_close != NULL) {
+        (void)WinHttpCloseHandle(to_close);
+    }
+}
+
+void sd_win32_http_abort_all(void) {
+    HINTERNET to_close[SD_HTTP_MAX_ACTIVE_REQS];
+    size_t count = 0u;
+    AcquireSRWLockExclusive(&g_http_req_lock);
+    InterlockedExchange(&g_http_aborted, 1L);
+    for (size_t idx = 0u; idx < SD_HTTP_MAX_ACTIVE_REQS; ++idx) {
+        if (g_http_reqs[idx].handle != NULL) {
+            to_close[count++] = g_http_reqs[idx].handle;
+            g_http_reqs[idx].handle = NULL;
+            g_http_reqs[idx].gen = 0u;
+        }
+    }
+    ReleaseSRWLockExclusive(&g_http_req_lock);
+    for (size_t idx = 0u; idx < count; ++idx) {
+        (void)WinHttpCloseHandle(to_close[idx]);
+    }
+}
+
 static BOOL CALLBACK sd_http_init_session(PINIT_ONCE once, PVOID param, PVOID *ctx) {
     (void)once;
     (void)param;
@@ -697,11 +782,18 @@ int32_t sd_win32_http_request(
     int32_t rc = SD_HTTP_NETWORK;
     HINTERNET h_conn = NULL;
     HINTERNET h_req = NULL;
+    int req_slot = -1;
+    uint64_t req_gen = 0u;
     uint8_t *resp_buf = NULL;
     size_t resp_len = 0u;
     size_t resp_cap = 0u;
 
     ULONGLONG deadline = GetTickCount64() + (ULONGLONG)eff_timeout;
+
+    if (InterlockedCompareExchange(&g_http_aborted, 0L, 0L) != 0L) {
+        rc = SD_HTTP_NETWORK;
+        goto cleanup;
+    }
 
     h_conn = WinHttpConnect(g_http_session, whost, port, 0u);
     if (h_conn == NULL) {
@@ -720,6 +812,11 @@ int32_t sd_win32_http_request(
     );
     if (h_req == NULL) {
         rc = sd_map_winhttp_error(GetLastError());
+        goto cleanup;
+    }
+    req_slot = sd_http_req_track(h_req, &req_gen);
+    if (req_slot == -2) {
+        rc = SD_HTTP_NETWORK;
         goto cleanup;
     }
 
@@ -897,7 +994,8 @@ cleanup:
         free(resp_buf);
     }
     if (h_req != NULL) {
-        (void)WinHttpCloseHandle(h_req);
+        sd_http_req_close_slot(req_slot, req_gen, h_req);
+        h_req = NULL;
     }
     if (h_conn != NULL) {
         (void)WinHttpCloseHandle(h_conn);
@@ -1985,7 +2083,7 @@ void sd_win32_tray_shutdown(void) {
 
 typedef struct {
     HWAVEOUT hwo;
-    WAVEHDR hdr;
+    WAVEHDR *hdr;
     uint8_t *buf;
     bool active;
 } SdAudioSlot;
@@ -2000,22 +2098,27 @@ static void sd_audio_close_slot(SdAudioSlot *slot, bool force_reset) {
     if (force_reset) {
         (void)waveOutReset(slot->hwo);
     }
-    MMRESULT ur = WAVERR_STILLPLAYING;
-    for (int tries = 0; tries < 50; ++tries) {
-        ur = waveOutUnprepareHeader(slot->hwo, &slot->hdr, sizeof(WAVEHDR));
-        if (ur != WAVERR_STILLPLAYING) {
-            break;
+    MMRESULT ur = MMSYSERR_NOERROR;
+    if (slot->hdr != NULL) {
+        ur = WAVERR_STILLPLAYING;
+        for (int tries = 0; tries < 50; ++tries) {
+            ur = waveOutUnprepareHeader(slot->hwo, slot->hdr, sizeof(WAVEHDR));
+            if (ur != WAVERR_STILLPLAYING) {
+                break;
+            }
+            Sleep(5u);
         }
-        Sleep(5u);
     }
+    MMRESULT cr = WAVERR_STILLPLAYING;
     for (int tries = 0; tries < 50; ++tries) {
-        MMRESULT cr = waveOutClose(slot->hwo);
+        cr = waveOutClose(slot->hwo);
         if (cr != WAVERR_STILLPLAYING) {
             break;
         }
         Sleep(5u);
     }
-    if (ur == MMSYSERR_NOERROR) {
+    if (ur == MMSYSERR_NOERROR && cr != WAVERR_STILLPLAYING) {
+        free(slot->hdr);
         free(slot->buf);
     }
     memset(slot, 0, sizeof(*slot));
@@ -2024,7 +2127,10 @@ static void sd_audio_close_slot(SdAudioSlot *slot, bool force_reset) {
 static void sd_audio_reap_locked(bool force_all) {
     for (size_t idx = 0u; idx < SD_AUDIO_MAX_SLOTS; ++idx) {
         if (g_audio_slots[idx].active) {
-            if (force_all || ((g_audio_slots[idx].hdr.dwFlags & WHDR_DONE) != 0u)) {
+            bool is_done =
+                (g_audio_slots[idx].hdr == NULL) ||
+                (((*(const volatile DWORD *)&g_audio_slots[idx].hdr->dwFlags) & WHDR_DONE) != 0u);
+            if (force_all || is_done) {
                 sd_audio_close_slot(&g_audio_slots[idx], force_all);
             }
         }
@@ -2051,7 +2157,10 @@ int32_t sd_win32_play_pcm(
     }
 
     uint8_t *pcm_copy = (uint8_t *)malloc(pcm_len);
-    if (pcm_copy == NULL) {
+    WAVEHDR *hdr = (WAVEHDR *)calloc(1u, sizeof(WAVEHDR));
+    if (pcm_copy == NULL || hdr == NULL) {
+        free(hdr);
+        free(pcm_copy);
         return 2;
     }
     memcpy(pcm_copy, pcm, pcm_len);
@@ -2084,6 +2193,7 @@ int32_t sd_win32_play_pcm(
     MMRESULT mm = waveOutOpen(&hwo, WAVE_MAPPER, &wfx, 0u, 0u, CALLBACK_NULL);
     if (mm != MMSYSERR_NOERROR) {
         ReleaseSRWLockExclusive(&g_audio_lock);
+        free(hdr);
         free(pcm_copy);
         return 2;
     }
@@ -2091,24 +2201,27 @@ int32_t sd_win32_play_pcm(
     SdAudioSlot *slot = &g_audio_slots[chosen];
     memset(slot, 0, sizeof(*slot));
     slot->hwo = hwo;
+    slot->hdr = hdr;
     slot->buf = pcm_copy;
-    slot->hdr.lpData = (LPSTR)pcm_copy;
-    slot->hdr.dwBufferLength = (DWORD)pcm_len;
+    hdr->lpData = (LPSTR)pcm_copy;
+    hdr->dwBufferLength = (DWORD)pcm_len;
 
-    mm = waveOutPrepareHeader(hwo, &slot->hdr, sizeof(WAVEHDR));
+    mm = waveOutPrepareHeader(hwo, hdr, sizeof(WAVEHDR));
     if (mm != MMSYSERR_NOERROR) {
         (void)waveOutClose(hwo);
+        free(hdr);
         free(pcm_copy);
         memset(slot, 0, sizeof(*slot));
         ReleaseSRWLockExclusive(&g_audio_lock);
         return 2;
     }
 
-    mm = waveOutWrite(hwo, &slot->hdr, sizeof(WAVEHDR));
+    mm = waveOutWrite(hwo, hdr, sizeof(WAVEHDR));
     if (mm != MMSYSERR_NOERROR) {
-        MMRESULT ur = waveOutUnprepareHeader(hwo, &slot->hdr, sizeof(WAVEHDR));
-        (void)waveOutClose(hwo);
-        if (ur == MMSYSERR_NOERROR) {
+        MMRESULT ur = waveOutUnprepareHeader(hwo, hdr, sizeof(WAVEHDR));
+        MMRESULT cr = waveOutClose(hwo);
+        if (ur == MMSYSERR_NOERROR && cr != WAVERR_STILLPLAYING) {
+            free(hdr);
             free(pcm_copy);
         }
         memset(slot, 0, sizeof(*slot));
@@ -2165,12 +2278,16 @@ static bool sd_waveout_teardown_ring(
             slot_prepared[i] = false;
         }
     }
+    MMRESULT cr = WAVERR_STILLPLAYING;
     for (int tries = 0; tries < 50; ++tries) {
-        MMRESULT cr = waveOutClose(hwo);
+        cr = waveOutClose(hwo);
         if (cr != WAVERR_STILLPLAYING) {
             break;
         }
         Sleep(5u);
+    }
+    if (cr == WAVERR_STILLPLAYING) {
+        all_unprepared = false;
     }
     *p_hwo = NULL;
     return all_unprepared;
@@ -2247,7 +2364,10 @@ static DWORD WINAPI sd_ambient_thread(LPVOID param) {
         SD_AMBIENT_SLOTS * chunk_samples,
         sizeof(int16_t)
     );
-    if (ring_pcm == NULL) {
+    WAVEHDR *hdrs = (WAVEHDR *)calloc(SD_AMBIENT_SLOTS, sizeof(WAVEHDR));
+    if (ring_pcm == NULL || hdrs == NULL) {
+        free(hdrs);
+        free(ring_pcm);
         (void)waveOutReset(hwo);
         for (int tries = 0; tries < 50; ++tries) {
             if (waveOutClose(hwo) != WAVERR_STILLPLAYING) {
@@ -2263,9 +2383,7 @@ static DWORD WINAPI sd_ambient_thread(LPVOID param) {
     size_t total_samples = raw_len / sizeof(int16_t);
     size_t cursor = 0u;
 
-    WAVEHDR hdrs[SD_AMBIENT_SLOTS];
     bool slot_prepared[SD_AMBIENT_SLOTS];
-    memset(hdrs, 0, sizeof(hdrs));
     memset(slot_prepared, 0, sizeof(slot_prepared));
     size_t next_slot = 0u;
 
@@ -2402,8 +2520,9 @@ static DWORD WINAPI sd_ambient_thread(LPVOID param) {
     }
 
     bool all_unprepared = sd_waveout_teardown_ring(&hwo, hdrs, slot_prepared, SD_AMBIENT_SLOTS);
-    (void)CloseHandle(wave_event);
     if (all_unprepared) {
+        (void)CloseHandle(wave_event);
+        free(hdrs);
         free(ring_pcm);
     }
     return 0u;
@@ -2577,8 +2696,9 @@ void sd_win32_audio_shutdown(void) {
 #define SD_VIDEO_AUDIO_SAMPLE_RATE 44100u
 #define SD_VIDEO_AUDIO_CHANNELS 2u
 #define SD_VIDEO_AUDIO_BITS 16u
-#define SD_VIDEO_AUDIO_SLOTS 8u
+#define SD_VIDEO_AUDIO_SLOTS 3u
 #define SD_VIDEO_AUDIO_CHUNK_BYTES 7056u /* 40ms @ 44100 Hz, 2ch, s16le */
+#define SD_VIDEO_AUDIO_PIPE_BYTES (SD_VIDEO_AUDIO_CHUNK_BYTES * 2u) /* 14112B (~80ms) */
 #define SD_VIDEO_AUDIO_CHUNK_SAMPLES (SD_VIDEO_AUDIO_CHUNK_BYTES / sizeof(int16_t))
 
 typedef struct {
@@ -2656,7 +2776,7 @@ static bool sd_find_ffmpeg(wchar_t *out_path, DWORD out_cap) {
         }
     }
 
-    /* 2. Search %PATH% explicitly, then fallback to SearchPathW(NULL, ...). */
+    /* 2. Search %PATH% explicitly (never SearchPathW(NULL, ...) which searches CWD). */
     DWORD needed = GetEnvironmentVariableW(L"PATH", NULL, 0u);
     if (needed > 1u) {
         wchar_t *path_env = (wchar_t *)calloc((size_t)needed + 1u, sizeof(wchar_t));
@@ -2674,8 +2794,7 @@ static bool sd_find_ffmpeg(wchar_t *out_path, DWORD out_cap) {
         }
     }
 
-    DWORD res = SearchPathW(NULL, L"ffmpeg.exe", NULL, out_cap, out_path, NULL);
-    return (res > 0u && res < out_cap);
+    return false;
 }
 
 uint32_t sd_win32_video_has_ffmpeg(void) {
@@ -3006,12 +3125,11 @@ static DWORD WINAPI sd_video_reader_thread(LPVOID param) {
                     if (wait_rc == WAIT_OBJECT_0) {
                         DWORD exit_code = 0u;
                         if (GetExitCodeProcess(proc_dup, &exit_code)) {
-                            /* FFmpeg 7/8 returns AVERROR(EINVAL) == (DWORD)-22 (0xFFFFFFEAu)
-                               when output #1 has no audio streams; 234u when 8-bit wrapped;
-                               1u on older FFmpeg <= 6. */
-                            if (exit_code == 0xFFFFFFEAu ||
-                                exit_code == 234u ||
-                                exit_code == 1u) {
+                            /* FFmpeg 7/8 returns AVERROR(EINVAL) == (DWORD)-22 (0xFFFFFFEAu,
+                               or 234u when 8-bit wrapped) specifically when output #1 has no
+                               audio streams ("Output file does not contain any stream").
+                               Never trigger video-only fallback on generic exit code 1u. */
+                            if (exit_code == 0xFFFFFFEAu || exit_code == 234u) {
                                 should_fallback = true;
                             }
                         }
@@ -3236,11 +3354,13 @@ static DWORD WINAPI sd_video_audio_thread(LPVOID param) {
         SD_VIDEO_AUDIO_SLOTS * SD_VIDEO_AUDIO_CHUNK_SAMPLES,
         sizeof(int16_t)
     );
+    WAVEHDR *hdrs = (WAVEHDR *)calloc(SD_VIDEO_AUDIO_SLOTS, sizeof(WAVEHDR));
     HANDLE wave_event = CreateEventW(NULL, FALSE, FALSE, NULL);
-    if (stage_pcm == NULL || ring_pcm == NULL || wave_event == NULL) {
+    if (stage_pcm == NULL || ring_pcm == NULL || hdrs == NULL || wave_event == NULL) {
         if (wave_event != NULL) {
             (void)CloseHandle(wave_event);
         }
+        free(hdrs);
         free(ring_pcm);
         free(stage_pcm);
         (void)DisconnectNamedPipe(aud_pipe);
@@ -3270,9 +3390,7 @@ static DWORD WINAPI sd_video_audio_thread(LPVOID param) {
     bool audio_dead = (mm != MMSYSERR_NOERROR || hwo == NULL);
     bool ring_safe_to_free = true;
 
-    WAVEHDR hdrs[SD_VIDEO_AUDIO_SLOTS];
     bool slot_prepared[SD_VIDEO_AUDIO_SLOTS];
-    memset(hdrs, 0, sizeof(hdrs));
     memset(slot_prepared, 0, sizeof(slot_prepared));
     size_t next_slot = 0u;
 
@@ -3282,6 +3400,61 @@ static DWORD WINAPI sd_video_audio_thread(LPVOID param) {
     LONGLONG dead_next_tick = 0;
 
     for (;;) {
+        /* Wait for the target waveOut slot to finish BEFORE reading the next PCM chunk
+           from aud_pipe so we do not prefetch an extra 40ms ahead of playback. */
+        if (!audio_dead && slot_prepared[next_slot]) {
+            bool stopping = false;
+            bool stalled = false;
+            int stall_waits = 0;
+            while (((*(const volatile DWORD *)&hdrs[next_slot].dwFlags) & WHDR_DONE) == 0u) {
+                if (WaitForSingleObject(stop_event, 0u) == WAIT_OBJECT_0) {
+                    stopping = true;
+                    break;
+                }
+                HANDLE wave_waits[2] = { wave_event, stop_event };
+                DWORD w = WaitForMultipleObjects(2u, wave_waits, FALSE, 100u);
+                if (w == WAIT_OBJECT_0 + 1u) {
+                    stopping = true;
+                    break;
+                }
+                if (w == WAIT_TIMEOUT) {
+                    stall_waits += 1;
+                    if (stall_waits >= 20) {
+                        stalled = true;
+                        break;
+                    }
+                }
+            }
+            if (stopping) {
+                break;
+            }
+            if (stalled) {
+                if (!sd_waveout_teardown_ring(&hwo, hdrs, slot_prepared, SD_VIDEO_AUDIO_SLOTS)) {
+                    ring_safe_to_free = false;
+                }
+                audio_dead = true;
+                dead_next_tick = 0;
+            } else {
+                MMRESULT ur = WAVERR_STILLPLAYING;
+                for (int tries = 0; tries < 10; ++tries) {
+                    ur = waveOutUnprepareHeader(hwo, &hdrs[next_slot], sizeof(WAVEHDR));
+                    if (ur != WAVERR_STILLPLAYING) {
+                        break;
+                    }
+                    Sleep(1u);
+                }
+                if (ur != MMSYSERR_NOERROR) {
+                    if (!sd_waveout_teardown_ring(&hwo, hdrs, slot_prepared, SD_VIDEO_AUDIO_SLOTS)) {
+                        ring_safe_to_free = false;
+                    }
+                    audio_dead = true;
+                    dead_next_tick = 0;
+                } else {
+                    slot_prepared[next_slot] = false;
+                }
+            }
+        }
+
         if (!sd_pipe_read_exact_overlapped(
                 aud_pipe,
                 ov_event,
@@ -3320,59 +3493,6 @@ static DWORD WINAPI sd_video_audio_thread(LPVOID param) {
                 }
             }
             continue;
-        }
-
-        if (slot_prepared[next_slot]) {
-            bool stopping = false;
-            bool stalled = false;
-            int stall_waits = 0;
-            while (((*(const volatile DWORD *)&hdrs[next_slot].dwFlags) & WHDR_DONE) == 0u) {
-                if (WaitForSingleObject(stop_event, 0u) == WAIT_OBJECT_0) {
-                    stopping = true;
-                    break;
-                }
-                HANDLE wave_waits[2] = { wave_event, stop_event };
-                DWORD w = WaitForMultipleObjects(2u, wave_waits, FALSE, 100u);
-                if (w == WAIT_OBJECT_0 + 1u) {
-                    stopping = true;
-                    break;
-                }
-                if (w == WAIT_TIMEOUT) {
-                    stall_waits += 1;
-                    if (stall_waits >= 20) {
-                        stalled = true;
-                        break;
-                    }
-                }
-            }
-            if (stopping) {
-                break;
-            }
-            if (stalled) {
-                if (!sd_waveout_teardown_ring(&hwo, hdrs, slot_prepared, SD_VIDEO_AUDIO_SLOTS)) {
-                    ring_safe_to_free = false;
-                }
-                audio_dead = true;
-                dead_next_tick = 0;
-                continue;
-            }
-            MMRESULT ur = WAVERR_STILLPLAYING;
-            for (int tries = 0; tries < 10; ++tries) {
-                ur = waveOutUnprepareHeader(hwo, &hdrs[next_slot], sizeof(WAVEHDR));
-                if (ur != WAVERR_STILLPLAYING) {
-                    break;
-                }
-                Sleep(1u);
-            }
-            if (ur != MMSYSERR_NOERROR) {
-                if (!sd_waveout_teardown_ring(&hwo, hdrs, slot_prepared, SD_VIDEO_AUDIO_SLOTS)) {
-                    ring_safe_to_free = false;
-                }
-                audio_dead = true;
-                dead_next_tick = 0;
-                continue;
-            }
-            slot_prepared[next_slot] = false;
         }
 
         int16_t *slot_pcm = ring_pcm + (next_slot * SD_VIDEO_AUDIO_CHUNK_SAMPLES);
@@ -3426,8 +3546,9 @@ static DWORD WINAPI sd_video_audio_thread(LPVOID param) {
         }
     }
 
-    (void)CloseHandle(wave_event);
     if (ring_safe_to_free) {
+        (void)CloseHandle(wave_event);
+        free(hdrs);
         free(ring_pcm);
     }
     free(stage_pcm);
@@ -3623,8 +3744,8 @@ int32_t sd_win32_video_start(
         PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
         aud_pipe_mode,
         1u,
-        262144u,
-        262144u,
+        SD_VIDEO_AUDIO_PIPE_BYTES,
+        SD_VIDEO_AUDIO_PIPE_BYTES,
         0u,
         NULL
     );

@@ -299,10 +299,19 @@ pub fn ApiBridge.openf1_wait_ms(mut b: ApiBridge, now_ms: i64) -> i64 {
     }
     b.openf1_window_ms = kept
 
-    let spacing_wait: i64 = if b.last_openf1_ms > 0 && now_ms < b.last_openf1_ms + OPENF1_MIN_SPACING_MS {
+    if b.last_openf1_ms > 0 && now_ms < b.last_openf1_ms {
+        b.last_openf1_ms = 0
+    }
+
+    let raw_spacing_wait: i64 = if b.last_openf1_ms > 0 && now_ms < b.last_openf1_ms + OPENF1_MIN_SPACING_MS {
         (b.last_openf1_ms + OPENF1_MIN_SPACING_MS) - now_ms
     } else {
         0
+    }
+    let spacing_wait: i64 = if raw_spacing_wait > OPENF1_MIN_SPACING_MS {
+        OPENF1_MIN_SPACING_MS
+    } else {
+        raw_spacing_wait
     }
     let window_wait: i64 = if b.openf1_window_ms.len() >= OPENF1_MAX_PER_WINDOW {
         let oldest = b.openf1_window_ms[0]
@@ -483,7 +492,7 @@ pub fn ApiBridge.fetch(
     let cached: Option<CacheEntry> = (try cache.get_cache(src_name, path, now_ms)).ok() ?? .None
     if cached is .Some(entry) && !entry.stale {
         let age = now_ms - entry.fetched_at
-        if !force || age < FORCE_MIN_AGE_MS {
+        if !force || (age >= 0 && age < FORCE_MIN_AGE_MS) {
             return ApiReply {
                 payload: entry.payload.clone()
                 source
@@ -517,12 +526,13 @@ pub fn ApiBridge.fetch(
             bridge.record_error(f, now_ms)
             fail f
         }
-        if key.trim().is_empty() {
+        let trimmed_key = key.trim()
+        if trimmed_key.is_empty() {
             let f = make_failure(source, .MissingKey, 0)
             bridge.record_error(f, now_ms)
             fail f
         }
-        headers.push(sportsdesk.win32.NetHeader { name: "x-api-key", value: key })
+        headers.push(sportsdesk.win32.NetHeader { name: "x-api-key", value: trimmed_key })
     }
 
     // OpenF1 rate-limit enforcement.

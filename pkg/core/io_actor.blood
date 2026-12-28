@@ -156,6 +156,8 @@ pub enum IoEvt {
     BackupFinished {
         ok: bool
         message: str
+        last_at: i64 = 0
+        last_file: str = ""
     }
     IcsExported {
         ok: bool
@@ -203,7 +205,7 @@ priv fn team_matches_any_favorite(team: sportsdesk.domain.TeamRef, favorites: [s
 
 priv fn match_involves_favorites(m: sportsdesk.domain.Match, favorites: [str]) -> bool {
     if favorites.is_empty() {
-        return true
+        return is_followed_senior_match(m)
     }
     team_matches_any_favorite(m.home, favorites) || team_matches_any_favorite(m.away, favorites)
 }
@@ -379,7 +381,14 @@ priv const POLL_WATCH_DETAIL_NS: u64 = 20_000_000_000
 priv const POLL_F1_NS: u64 = 300_000_000_000
 priv const POLL_BACKUP_CHECK_NS: u64 = 60_000_000_000
 priv const AUTO_BACKUP_INTERVAL_MS: i64 = 86_400_000
+priv const F1_LIVE_WINDOW_MS: i64 = 21_600_000
 priv const RECV_TICK_NS: u64 = 250_000_000
+priv const MAX_KNOWN_MATCHES: u64 = 512
+
+/// Returns true iff a cooperative shutdown flag has been signaled.
+priv fn is_stopped(stop_flag: std.sync.Shared<std.sync.Mutex<bool>>) -> bool {
+    std.sync.Shared.with_mutex(stop_flag) { mut flag => flag }
+}
 
 priv fn current_secret_status() -> SecretStatus needs { sportsdesk.win32.SecretStore } {
     SecretStatus {
@@ -489,8 +498,10 @@ priv fn emit_bootstrap(
     } else {
         .None
     }
-    let cursor_ok = (try cache.set_cursor("football", now_ms, now_ms)).is_ok()
-    let _ = cursor_ok
+    if cursor == 0 {
+        let cursor_ok = (try cache.set_cursor("football", now_ms, now_ms)).is_ok()
+        let _ = cursor_ok
+    }
 
     let offline_list = history_offline_list_or_empty(mut history_opt)
     let secret_status = current_secret_status()
@@ -536,10 +547,121 @@ priv fn emit_diagnostics(
     emit(evt_tx, .DiagnosticsReady { snap })
 }
 
-priv fn poll_live_once(
+priv fn is_canonical_match_id(id: str) -> bool {
+    let t = id.trim()
+    !t.is_empty() && !t.starts_with("livescore:") && !t.starts_with("espn:")
+}
+
+priv fn remember_known_matches(
+    mut known: Vec<sportsdesk.domain.Match>,
+    incoming: [sportsdesk.domain.Match],
+) {
+    for m in incoming {
+        if !is_canonical_match_id(m.id) { continue }
+        let updated = for i in 0u64..known.len() {
+            if known[i].id == m.id {
+                known[i] = m.clone()
+                break true
+            }
+        } else {
+            false
+        }
+        if !updated {
+            if known.len() >= MAX_KNOWN_MATCHES {
+                let kept: Vec<sportsdesk.domain.Match> = []
+                let start = known.len() / 2
+                for i in start..known.len() {
+                    kept.push(known[i].clone())
+                }
+                known = kept
+            }
+            known.push(m.clone())
+        }
+    }
+}
+
+priv fn resolve_canonical_team_id(
+    team: sportsdesk.domain.TeamRef,
+    team_catalogue: [sportsdesk.domain.TeamRef],
+    known_matches: [sportsdesk.domain.Match],
+) -> str {
+    for t in team_catalogue {
+        if !t.id.is_empty() && t.id == team.id {
+            return t.id.clone()
+        }
+    }
+    for t in team_catalogue {
+        if !t.id.is_empty() && sportsdesk.domain.team_matches_favorite(team.name, t.name) {
+            return t.id.clone()
+        }
+    }
+    for km in known_matches {
+        if !km.home.id.is_empty() && sportsdesk.domain.team_matches_favorite(team.name, km.home.name) {
+            return km.home.id.clone()
+        }
+        if !km.away.id.is_empty() && sportsdesk.domain.team_matches_favorite(team.name, km.away.name) {
+            return km.away.id.clone()
+        }
+    }
+    team.id.clone()
+}
+
+priv fn resolve_live_matches_and_spoilers(
+    raw_matches: [sportsdesk.domain.Match],
+    team_catalogue: [sportsdesk.domain.TeamRef],
+    known_matches: [sportsdesk.domain.Match],
+    spoilers: sportsdesk.domain.SpoilerStore,
+    now_ms: i64,
+) -> (Vec<sportsdesk.domain.Match>, sportsdesk.domain.SpoilerStore) {
+    let eff_spoilers = spoilers.clone()
+    let resolved: Vec<sportsdesk.domain.Match> = []
+    for m in raw_matches {
+        let next = m.clone()
+        let raw_id = next.id.clone()
+        if !is_canonical_match_id(raw_id) {
+            for km in known_matches {
+                if !is_canonical_match_id(km.id) { continue }
+                if matches_same_fixture_relaxed(
+                    km.home.name,
+                    km.away.name,
+                    km.kickoff_ms,
+                    km.time_utc,
+                    km.date,
+                    next.home.name,
+                    next.away.name,
+                    next.kickoff_ms,
+                    next.time_utc,
+                    next.date,
+                ) {
+                    next.id = km.id.clone()
+                    if !km.home.id.is_empty() { next.home.id = km.home.id.clone() }
+                    if !km.away.id.is_empty() { next.away.id = km.away.id.clone() }
+                    break
+                }
+            }
+        }
+        next.home.id = resolve_canonical_team_id(next.home, team_catalogue, known_matches)
+        next.away.id = resolve_canonical_team_id(next.away, team_catalogue, known_matches)
+        if next.id != raw_id {
+            let raw_key = sportsdesk.domain.football_spoiler_key(raw_id)
+            let can_key = sportsdesk.domain.football_spoiler_key(next.id)
+            if eff_spoilers.is_hidden(raw_key, now_ms) && !eff_spoilers.is_hidden(can_key, now_ms) {
+                eff_spoilers.entries.push(sportsdesk.domain.SpoilerEntry {
+                    key: can_key
+                    hidden_at_ms: now_ms
+                })
+            }
+        }
+        resolved.push(move next)
+    }
+    (resolved, eff_spoilers)
+}
+
+priv fn poll_live_once_resolved(
     mut bridge: ApiBridge,
     mut cache: CacheDb,
     mut last_live: Vec<sportsdesk.domain.Match>,
+    known_matches: [sportsdesk.domain.Match],
     bundle: PersistedBundle,
     now_ms: i64,
     evt_tx: std.sync.Channel<IoEvt>,
@@ -550,7 +672,14 @@ priv fn poll_live_once(
     sportsdesk.win32.SecretStore,
     sportsdesk.win32.DesktopHost,
 } {
-    let (fresh, stale) = load_live_feed_with_status(mut bridge, mut cache, bundle.settings.live_source, now_ms)
+    let (raw_fresh, stale) = load_live_feed_with_status(mut bridge, mut cache, bundle.settings.live_source, now_ms)
+    let (fresh, eff_spoilers) = resolve_live_matches_and_spoilers(
+        raw_fresh.view_of(),
+        bundle.settings.team_catalogue.view_of(),
+        known_matches,
+        bundle.spoilers,
+        now_ms,
+    )
     if !last_live.is_empty() && !fresh.is_empty() {
         let favs = build_favorite_list(bundle)
         let tz = bundle.settings.timezone.trim()
@@ -563,7 +692,7 @@ priv fn poll_live_once(
             last_live.view_of(),
             fresh.view_of(),
             favs.view_of(),
-            bundle.spoilers,
+            eff_spoilers,
             bundle.settings.notifications,
             hhmm,
             now_ms,
@@ -600,8 +729,6 @@ priv fn poll_live_once(
             }
         }
         if inserted_any {
-            let cursor_ok = (try cache.set_cursor("football", now_ms, now_ms)).is_ok()
-            let _ = cursor_ok
             if (try cache.list_events()).ok() is .Some(all_events) {
                 emit(evt_tx, .EventsUpdated { events: all_events })
             }
@@ -618,6 +745,108 @@ priv fn poll_live_once(
             stale
         },
     )
+}
+
+priv fn poll_live_once(
+    mut bridge: ApiBridge,
+    mut cache: CacheDb,
+    mut last_live: Vec<sportsdesk.domain.Match>,
+    bundle: PersistedBundle,
+    now_ms: i64,
+    evt_tx: std.sync.Channel<IoEvt>,
+) needs {
+    std.sys.Fs,
+    std.sys.Clock,
+    sportsdesk.win32.NetClient,
+    sportsdesk.win32.SecretStore,
+    sportsdesk.win32.DesktopHost,
+} {
+    let empty_known: Vec<sportsdesk.domain.Match> = []
+    poll_live_once_resolved(
+        mut bridge,
+        mut cache,
+        mut last_live,
+        empty_known.view_of(),
+        bundle,
+        now_ms,
+        evt_tx,
+    )
+}
+
+priv fn poll_f1_live_finishes(
+    mut bridge: ApiBridge,
+    mut cache: CacheDb,
+    calendar: [sportsdesk.domain.F1RaceWeekend],
+    mut unpublished_by_session: Map<str, i64>,
+    mut seen_finishes: Set<str>,
+    now_ms: i64,
+    stop_flag: std.sync.Shared<std.sync.Mutex<bool>>,
+    evt_tx: std.sync.Channel<IoEvt>,
+) needs {
+    std.sys.Fs,
+    std.sys.Clock,
+    sportsdesk.win32.NetClient,
+    sportsdesk.win32.SecretStore,
+} {
+    for wk in calendar {
+        if is_stopped(stop_flag) { return }
+        for sess in wk.sessions {
+            if is_stopped(stop_flag) { return }
+            let sid = sportsdesk.domain.ascii_lower(sess.id.trim())
+            if sid != "race" && sid != "sprint" { continue }
+            if sess.start_ms <= 0 || sess.start_ms > now_ms { continue }
+            if now_ms - sess.start_ms > F1_LIVE_WINDOW_MS { continue }
+
+            let key = "${wk.season}|${wk.round}|$sid"
+            let endpoint = if sid == "sprint" { "sprint.json" } else { "results.json" }
+            let path = "${wk.season}/${wk.round}/$endpoint?limit=100"
+            let res = try bridge.fetch(mut cache, .Jolpica, path, true, now_ms)
+            let .Ok(reply) = res else { continue }
+            let rows = sportsdesk.domain.parse_jolpica_race_results(reply.payload)
+            if rows.len() < 3 {
+                unpublished_by_session.insert(key, now_ms)
+                continue
+            }
+            let prev_unpub = unpublished_by_session.lookup(key)
+            if sportsdesk.domain.detect_f1_live_finish(
+                wk.season,
+                wk.round,
+                sid,
+                wk.race_name,
+                rows.view_of(),
+                prev_unpub,
+                now_ms,
+            ) is .Some(fin) {
+                let _ = unpublished_by_session.remove(key)
+                if fin.is_live && seen_finishes.insert(fin.id.clone()) {
+                    emit(evt_tx, .F1FinishCelebration { finish: fin.clone() })
+                }
+            }
+        }
+    }
+}
+
+priv fn apply_and_save_profile(
+    data_dir: str,
+    mut bundle: PersistedBundle,
+    next_bundle: PersistedBundle,
+    evt_tx: std.sync.Channel<IoEvt>,
+) needs { std.sys.Fs } {
+    let merged = next_bundle.clone()
+    merged.migrated_v23_mirror = bundle.migrated_v23_mirror || next_bundle.migrated_v23_mirror
+    if bundle.backup_last_at > merged.backup_last_at {
+        merged.backup_last_at = bundle.backup_last_at
+        merged.backup_last_file = bundle.backup_last_file.clone()
+    } else if bundle.backup_last_at == merged.backup_last_at
+        && merged.backup_last_file.is_empty()
+        && !bundle.backup_last_file.is_empty()
+    {
+        merged.backup_last_file = bundle.backup_last_file.clone()
+    }
+    bundle = merged
+    if (try save_profile(data_dir, bundle)).is_err() {
+        emit(evt_tx, .StatusToast { message: "Не удалось сохранить профиль.", is_error: true })
+    }
 }
 
 priv fn check_f1_reminders(
@@ -681,14 +910,16 @@ priv fn check_f1_reminders(
     }
 }
 
-/// Runs the dedicated single-owner background I/O & Poller actor loop.
-/// Exclusively owns `CacheDb` (`<data_dir>/cache.sqlite3`) and `HistoryDb`
+/// Runs the dedicated single-owner background I/O & Poller actor loop with a cooperative
+/// shutdown flag. Exclusively owns `CacheDb` (`<data_dir>/cache.sqlite3`) and `HistoryDb`
 /// (`<data_dir>/history.sqlite3`), guaranteeing Windows `LockFileEx` safety and clean WAL
-/// checkpoints on shutdown or backup snapshot.
-pub fn run_io_worker(
-    cmd_rx: std.sync.Channel<IoCmd>,
-    evt_tx: std.sync.Channel<IoEvt>,
+/// checkpoints on shutdown or backup snapshot. When `stop_flag` is signaled, skips all network
+/// commands and periodic timers, flushing only any queued `.SaveProfile` before exiting.
+pub fn run_io_worker_with_stop(
+    cmd_ch: std.sync.Channel<IoCmd>,
+    evt_ch: std.sync.Channel<IoEvt>,
     data_dir: str,
+    stop_flag: std.sync.Shared<std.sync.Mutex<bool>>,
 ) needs {
     std.sys.Fs,
     std.sys.Clock,
@@ -710,7 +941,7 @@ pub fn run_io_worker(
             match move mem_res {
                 .Ok(c) => move c
                 .Err(_) => {
-                    emit(evt_tx, .StatusToast { message: "Не удалось открыть кеш SQLite.", is_error: true })
+                    emit(evt_ch, .StatusToast { message: "Не удалось открыть кеш SQLite.", is_error: true })
                     return
                 }
             }
@@ -730,9 +961,10 @@ pub fn run_io_worker(
     let bootstrapped = false
     let watched_match_id = ""
     let last_live: Vec<sportsdesk.domain.Match> = []
+    let known_matches: Vec<sportsdesk.domain.Match> = []
     let f1_calendar: Vec<sportsdesk.domain.F1RaceWeekend> = []
-    let f1_unpublished_ms: Option<i64> = .None
-    let last_f1_finish_id = ""
+    let f1_unpublished_by_session: Map<str, i64> = Map.new()
+    let seen_f1_finishes: Set<str> = Set.new()
     let seen_f1_reminders: Vec<str> = []
     let last_live_poll_ns: u64 = std.sys.Clock.now()
     let last_watch_detail_ns: u64 = last_live_poll_ns
@@ -740,22 +972,84 @@ pub fn run_io_worker(
     let last_backup_check_ns: u64 = 0u64
 
     loop {
-        let recv_res = cmd_rx.recv_timeout(RECV_TICK_NS)
+        if is_stopped(stop_flag) {
+            let pending: Vec<IoCmd> = []
+            let _ = cmd_ch.drain(mut pending)
+            let allow_save = bootstrapped || !((try std.sys.Fs.exists(std.path.join(data_dir, "profile.json"))).ok() ?? true)
+            if allow_save {
+                for pcmd in pending {
+                    if pcmd is .SaveProfile { bundle: next_bundle } {
+                        apply_and_save_profile(data_dir, mut bundle, next_bundle, evt_ch)
+                    }
+                }
+            }
+            if bootstrapped {
+                let stop_ms = wall_now_ms()
+                let _ = (try cache.set_cursor("football", stop_ms, stop_ms)).is_ok()
+            }
+            break
+        }
+
+        let recv_res = cmd_ch.recv_timeout(RECV_TICK_NS)
+        if is_stopped(stop_flag) {
+            let allow_save = bootstrapped || !((try std.sys.Fs.exists(std.path.join(data_dir, "profile.json"))).ok() ?? true)
+            if allow_save {
+                if recv_res is .Ok(stop_cmd) {
+                    if stop_cmd is .SaveProfile { bundle: next_bundle } {
+                        apply_and_save_profile(data_dir, mut bundle, next_bundle, evt_ch)
+                    }
+                }
+                let pending: Vec<IoCmd> = []
+                let _ = cmd_ch.drain(mut pending)
+                for pcmd in pending {
+                    if pcmd is .SaveProfile { bundle: next_bundle } {
+                        apply_and_save_profile(data_dir, mut bundle, next_bundle, evt_ch)
+                    }
+                }
+            }
+            if bootstrapped {
+                let stop_ms = wall_now_ms()
+                let _ = (try cache.set_cursor("football", stop_ms, stop_ms)).is_ok()
+            }
+            break
+        }
+
         match recv_res {
             .Ok(cmd) => {
                 let now_ms = wall_now_ms()
                 match cmd {
-                    .Shutdown => break
+                    .Shutdown => {
+                        let _ = (try cache.set_cursor("football", now_ms, now_ms)).is_ok()
+                        break
+                    }
                     .Bootstrap => {
-                        bundle = emit_bootstrap(mut cache, mut history_opt, data_dir, now_ms, evt_tx)
-                        emit_diagnostics(bridge, mut cache, mut history_opt, cache_path, history_path, evt_tx)
+                        bundle = emit_bootstrap(mut cache, mut history_opt, data_dir, now_ms, evt_ch)
+                        match move std.mem.replace(mut history_opt, .None) {
+                            .Some(h) => {
+                                let from_ymd = utc_ymd_from_ms(now_ms - 2 * sportsdesk.domain.MS_PER_DAY)
+                                let to_ymd = utc_ymd_from_ms(now_ms + 2 * sportsdesk.domain.MS_PER_DAY)
+                                let recent = (try h.list_recent(from_ymd, to_ymd)).ok() ?? []
+                                remember_known_matches(mut known_matches, recent.view_of())
+                                put_history_back(mut history_opt, move h)
+                            }
+                            .None => ()
+                        }
+                        emit_diagnostics(bridge, mut cache, mut history_opt, cache_path, history_path, evt_ch)
                         bootstrapped = true
                         last_live_poll_ns = std.sys.Clock.now()
                         last_watch_detail_ns = last_live_poll_ns
                         last_f1_poll_ns = last_live_poll_ns
                     }
                     .RefreshLiveFeed => {
-                        poll_live_once(mut bridge, mut cache, mut last_live, bundle, now_ms, evt_tx)
+                        poll_live_once_resolved(
+                            mut bridge,
+                            mut cache,
+                            mut last_live,
+                            known_matches.view_of(),
+                            bundle,
+                            now_ms,
+                            evt_ch,
+                        )
                         last_live_poll_ns = std.sys.Clock.now()
                     }
                     .LoadHomeWeek { disabled_leagues, force } => {
@@ -780,8 +1074,9 @@ pub fn run_io_worker(
                                 now_ms,
                             )
                         }
+                        remember_known_matches(mut known_matches, matches.view_of())
                         emit(
-                            evt_tx,
+                            evt_ch,
                             .HomeWeekLoaded {
                                 matches
                                 stale
@@ -809,6 +1104,7 @@ pub fn run_io_worker(
                                 error: .Some("База истории недоступна.")
                             }
                         }
+                        remember_known_matches(mut known_matches, res.matches.view_of())
                         let standings = load_standings(
                             mut bridge,
                             mut cache,
@@ -818,7 +1114,7 @@ pub fn run_io_worker(
                             now_ms,
                         )
                         emit(
-                            evt_tx,
+                            evt_ch,
                             .CompetitionLoaded {
                                 comp_id: comp_id.clone()
                                 matches: res.matches
@@ -848,23 +1144,56 @@ pub fn run_io_worker(
                                     }
                                     .None => []
                                 }
-                                emit(evt_tx, .MatchDetailLoaded { detail: .Some(detail.clone()), h2h, error: .None })
+                                emit(evt_ch, .MatchDetailLoaded { detail: .Some(detail.clone()), h2h, error: .None })
                             }
                             .Err(f) => {
-                                emit(evt_tx, .MatchDetailLoaded { detail: .None, h2h: [], error: .Some(f.message) })
+                                emit(evt_ch, .MatchDetailLoaded { detail: .None, h2h: [], error: .Some(f.message) })
                             }
                         }
                     }
                     .LoadPlayers { comp_id, recent_match_ids } => {
+                        let matches_ctx: Vec<sportsdesk.domain.Match> = []
+                        match move std.mem.replace(mut history_opt, .None) {
+                            .Some(h) => {
+                                for mid in recent_match_ids {
+                                    let trimmed = mid.trim()
+                                    if trimmed.is_empty() { continue }
+                                    let found_opt = (try h.find_match_by_id(trimmed)).ok() ?? .None
+                                    if found_opt is .Some(hm) {
+                                        matches_ctx.push(hm.clone())
+                                    } else {
+                                        for km in known_matches {
+                                            if km.id == trimmed {
+                                                matches_ctx.push(km.clone())
+                                                break
+                                            }
+                                        }
+                                    }
+                                }
+                                put_history_back(mut history_opt, move h)
+                            }
+                            .None => {
+                                for mid in recent_match_ids {
+                                    let trimmed = mid.trim()
+                                    for km in known_matches {
+                                        if km.id == trimmed {
+                                            matches_ctx.push(km.clone())
+                                            break
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         let (players, form) = load_players_analytics(
                             mut bridge,
                             mut cache,
                             comp_id,
                             recent_match_ids.view_of(),
+                            matches_ctx.view_of(),
                             now_ms,
                         )
                         emit(
-                            evt_tx,
+                            evt_ch,
                             .PlayersLoaded {
                                 comp_id: comp_id.clone()
                                 players
@@ -873,41 +1202,45 @@ pub fn run_io_worker(
                         )
                     }
                     .LoadF1 { year, force } => {
-                        let res = try load_f1_season(mut bridge, mut cache, year, force, now_ms)
+                        let res = try load_f1_season_with_stop(mut bridge, mut cache, year, force, now_ms, stop_flag)
                         match move res {
                             .Ok(f1) => {
                                 f1_calendar = f1.calendar.clone()
-                                if f1.latest_results.is_empty() {
-                                    f1_unpublished_ms = .Some(now_ms)
-                                } else if f1.latest_round > 0 {
-                                    let race_name = ""
-                                    for wk in f1.calendar {
-                                        if wk.round == f1.latest_round {
-                                            race_name = wk.race_name.clone()
-                                            break
+                                if f1.latest_round > 0 {
+                                    let race_key = "${f1.season}|${f1.latest_round}|race"
+                                    if f1.latest_results.is_empty() {
+                                        f1_unpublished_by_session.insert(race_key, now_ms)
+                                    } else {
+                                        let race_name = ""
+                                        for wk in f1.calendar {
+                                            if wk.round == f1.latest_round {
+                                                race_name = wk.race_name.clone()
+                                                break
+                                            }
                                         }
-                                    }
-                                    if sportsdesk.domain.detect_f1_live_finish(
-                                        f1.season,
-                                        f1.latest_round,
-                                        "race",
-                                        race_name,
-                                        f1.latest_results.view_of(),
-                                        f1_unpublished_ms,
-                                        now_ms,
-                                    ) is .Some(fin) {
-                                        if fin.is_live && fin.id != last_f1_finish_id {
-                                            last_f1_finish_id = fin.id.clone()
-                                            emit(evt_tx, .F1FinishCelebration { finish: fin })
+                                        let prev_unpub = f1_unpublished_by_session.lookup(race_key)
+                                        if sportsdesk.domain.detect_f1_live_finish(
+                                            f1.season,
+                                            f1.latest_round,
+                                            "race",
+                                            race_name,
+                                            f1.latest_results.view_of(),
+                                            prev_unpub,
+                                            now_ms,
+                                        ) is .Some(fin) {
+                                            let _ = f1_unpublished_by_session.remove(race_key)
+                                            if fin.is_live && seen_f1_finishes.insert(fin.id.clone()) {
+                                                emit(evt_ch, .F1FinishCelebration { finish: fin.clone() })
+                                            }
                                         }
                                     }
                                 }
                                 let st = f1.stale
-                                emit(evt_tx, .F1Loaded { bundle: f1.clone(), stale: st, error: .None })
+                                emit(evt_ch, .F1Loaded { bundle: f1.clone(), stale: st, error: .None })
                             }
                             .Err(f) => {
                                 emit(
-                                    evt_tx,
+                                    evt_ch,
                                     .F1Loaded {
                                         bundle: F1SeasonBundle { season: year.clone() }
                                         stale: false
@@ -920,9 +1253,9 @@ pub fn run_io_worker(
                     .LoadF1Round { year, round, force } => {
                         let res = try load_f1_round(mut bridge, mut cache, year, round, force, now_ms)
                         match move res {
-                            .Ok(rb) => emit(evt_tx, .F1RoundLoaded { round: rb.clone(), error: .None })
+                            .Ok(rb) => emit(evt_ch, .F1RoundLoaded { round: rb.clone(), error: .None })
                             .Err(f) => emit(
-                                evt_tx,
+                                evt_ch,
                                 .F1RoundLoaded {
                                     round: F1RoundBundle { season: year.clone(), round }
                                     error: .Some(f.message.clone())
@@ -932,17 +1265,18 @@ pub fn run_io_worker(
                     }
                     .LoadF1Session { year, session_key } => {
                         let empty_drivers: Vec<u64> = []
-                        let res = try load_f1_openf1_session(
+                        let res = try load_f1_openf1_session_with_stop(
                             mut bridge,
                             mut cache,
                             year,
                             session_key,
                             empty_drivers.view_of(),
                             now_ms,
+                            stop_flag,
                         )
                         match move res {
-                            .Ok(analysis) => emit(evt_tx, .F1SessionLoaded { analysis: .Some(analysis.clone()), error: .None })
-                            .Err(f) => emit(evt_tx, .F1SessionLoaded { analysis: .None, error: .Some(f.message.clone()) })
+                            .Ok(analysis) => emit(evt_ch, .F1SessionLoaded { analysis: .Some(analysis.clone()), error: .None })
+                            .Err(f) => emit(evt_ch, .F1SessionLoaded { analysis: .None, error: .Some(f.message.clone()) })
                         }
                     }
                     .WatchMatch { match_id } => {
@@ -953,9 +1287,8 @@ pub fn run_io_worker(
                         watched_match_id = ""
                     }
                     .SaveProfile { bundle: next_bundle } => {
-                        bundle = next_bundle.clone()
-                        if (try save_profile(data_dir, bundle)).is_err() {
-                            emit(evt_tx, .StatusToast { message: "Не удалось сохранить профиль.", is_error: true })
+                        if bootstrapped || !((try std.sys.Fs.exists(std.path.join(data_dir, "profile.json"))).ok() ?? true) {
+                            apply_and_save_profile(data_dir, mut bundle, next_bundle, evt_ch)
                         }
                     }
                     .SavePitchKey { key } => {
@@ -966,9 +1299,9 @@ pub fn run_io_worker(
                             (try sportsdesk.win32.SecretStore.write_secret("pitchapi", trimmed)).is_ok()
                         }
                         let st = current_secret_status()
-                        emit(evt_tx, .SecretStatusChanged { pitch: st.pitch, kino: st.kino, kino_client: st.kino_client })
+                        emit(evt_ch, .SecretStatusChanged { pitch: st.pitch, kino: st.kino, kino_client: st.kino_client })
                         emit(
-                            evt_tx,
+                            evt_ch,
                             .StatusToast {
                                 message: if ok { "Ключ PitchAPI обновлён." } else { "Не удалось сохранить ключ PitchAPI." }
                                 is_error: !ok
@@ -978,81 +1311,83 @@ pub fn run_io_worker(
                     .SaveKinoClient { base_url, client_id, client_secret } => {
                         let res = try save_kino_client_config(base_url, client_id, client_secret)
                         let st = current_secret_status()
-                        emit(evt_tx, .SecretStatusChanged { pitch: st.pitch, kino: st.kino, kino_client: st.kino_client })
+                        emit(evt_ch, .SecretStatusChanged { pitch: st.pitch, kino: st.kino, kino_client: st.kino_client })
                         match res {
-                            .Ok(()) => emit(evt_tx, .StatusToast { message: "Настройки клиента KinoPub сохранены.", is_error: false })
-                            .Err(e) => emit(evt_tx, .StatusToast { message: kino_error_message(e), is_error: true })
+                            .Ok(()) => emit(evt_ch, .StatusToast { message: "Настройки клиента KinoPub сохранены.", is_error: false })
+                            .Err(e) => emit(evt_ch, .StatusToast { message: kino_error_message(e), is_error: true })
                         }
                     }
                     .KinoStartAuth => {
                         let res = try kino_start_device_auth()
                         match move res {
-                            .Ok(device) => emit(evt_tx, .KinoAuthStarted { device: .Some(device.clone()), error: .None })
-                            .Err(e) => emit(evt_tx, .KinoAuthStarted { device: .None, error: .Some(kino_error_message(e)) })
+                            .Ok(device) => emit(evt_ch, .KinoAuthStarted { device: .Some(device.clone()), error: .None })
+                            .Err(e) => emit(evt_ch, .KinoAuthStarted { device: .None, error: .Some(kino_error_message(e)) })
                         }
                     }
                     .KinoPollAuth { code } => {
                         let res = try kino_poll_device_auth(code, now_ms)
                         match res {
-                            .Ok(.Pending) => emit(evt_tx, .KinoAuthPolled { authenticated: false, pending: true, error: .None })
+                            .Ok(.Pending) => emit(evt_ch, .KinoAuthPolled { authenticated: false, pending: true, error: .None })
                             .Ok(.Authenticated) => {
                                 let st = current_secret_status()
-                                emit(evt_tx, .SecretStatusChanged { pitch: st.pitch, kino: st.kino, kino_client: st.kino_client })
-                                emit(evt_tx, .KinoAuthPolled { authenticated: true, pending: false, error: .None })
+                                emit(evt_ch, .SecretStatusChanged { pitch: st.pitch, kino: st.kino, kino_client: st.kino_client })
+                                emit(evt_ch, .KinoAuthPolled { authenticated: true, pending: false, error: .None })
                             }
-                            .Ok(.Denied) => emit(evt_tx, .KinoAuthPolled { authenticated: false, pending: false, error: .Some(kino_error_message(.Denied)) })
-                            .Ok(.Expired) => emit(evt_tx, .KinoAuthPolled { authenticated: false, pending: false, error: .Some(kino_error_message(.Expired)) })
-                            .Err(e) => emit(evt_tx, .KinoAuthPolled { authenticated: false, pending: false, error: .Some(kino_error_message(e)) })
+                            .Ok(.Denied) => emit(evt_ch, .KinoAuthPolled { authenticated: false, pending: false, error: .Some(kino_error_message(.Denied)) })
+                            .Ok(.Expired) => emit(evt_ch, .KinoAuthPolled { authenticated: false, pending: false, error: .Some(kino_error_message(.Expired)) })
+                            .Err(e) => emit(evt_ch, .KinoAuthPolled { authenticated: false, pending: false, error: .Some(kino_error_message(e)) })
                         }
                     }
                     .KinoLoadChannels => {
                         let res = try kino_load_channels(now_ms)
                         match move res {
-                            .Ok(channels) => emit(evt_tx, .KinoChannelsLoaded { channels: channels.clone(), error: .None })
-                            .Err(e) => emit(evt_tx, .KinoChannelsLoaded { channels: [], error: .Some(kino_error_message(e)) })
+                            .Ok(channels) => emit(evt_ch, .KinoChannelsLoaded { channels: channels.clone(), error: .None })
+                            .Err(e) => emit(evt_ch, .KinoChannelsLoaded { channels: [], error: .Some(kino_error_message(e)) })
                         }
                     }
                     .KinoLogout => {
                         let res = try kino_logout()
                         let st = current_secret_status()
-                        emit(evt_tx, .SecretStatusChanged { pitch: st.pitch, kino: st.kino, kino_client: st.kino_client })
+                        emit(evt_ch, .SecretStatusChanged { pitch: st.pitch, kino: st.kino, kino_client: st.kino_client })
                         match res {
-                            .Ok(()) => emit(evt_tx, .StatusToast { message: "Выход из KinoPub выполнен.", is_error: false })
-                            .Err(e) => emit(evt_tx, .StatusToast { message: kino_error_message(e), is_error: true })
+                            .Ok(()) => emit(evt_ch, .StatusToast { message: "Выход из KinoPub выполнен.", is_error: false })
+                            .Err(e) => emit(evt_ch, .StatusToast { message: kino_error_message(e), is_error: true })
                         }
                     }
                     .MarkEventsRead { ids } => {
                         let marked = (try cache.mark_events_read(ids.view_of())).is_ok()
                         let _ = marked
+                        let _ = (try cache.set_cursor("football", now_ms, now_ms)).is_ok()
                         let events = (try cache.list_events()).ok() ?? []
-                        emit(evt_tx, .EventsUpdated { events })
+                        emit(evt_ch, .EventsUpdated { events })
                     }
                     .ClearEvents => {
                         let ok = (try cache.clear_events()).is_ok()
                         let events = (try cache.list_events()).ok() ?? []
-                        emit(evt_tx, .EventsUpdated { events })
+                        emit(evt_ch, .EventsUpdated { events })
                         if !ok {
-                            emit(evt_tx, .StatusToast { message: "Не удалось очистить центр событий.", is_error: true })
+                            emit(evt_ch, .StatusToast { message: "Не удалось очистить центр событий.", is_error: true })
                         }
                     }
                     .DismissCatchup => {
                         let cleared = (try cache.clear_catchup()).is_ok()
                         let _ = cleared
-                        emit(evt_tx, .CatchUpReady { summary: .None })
+                        let _ = (try cache.set_cursor("football", now_ms, now_ms)).is_ok()
+                        emit(evt_ch, .CatchUpReady { summary: .None })
                     }
                     .ExportIcs { path, events, reminder_min } => {
                         let ics = sportsdesk.domain.generate_ics(events.view_of(), reminder_min)
                         let bytes = std.bytes.of_str(ics)
                         let write_res = try std.sys.Fs.write_atomic(path, bytes.view_of())
                         match write_res {
-                            .Ok(()) => emit(evt_tx, .IcsExported { ok: true, message: "Календарь экспортирован: $path" })
-                            .Err(_) => emit(evt_tx, .IcsExported { ok: false, message: "Не удалось записать файл календаря." })
+                            .Ok(()) => emit(evt_ch, .IcsExported { ok: true, message: "Календарь экспортирован: $path" })
+                            .Err(_) => emit(evt_ch, .IcsExported { ok: false, message: "Не удалось записать файл календаря." })
                         }
                     }
                     .ExportDiaryJson { path, diary } => {
                         match try export_diary_json_file(path, diary) {
-                            .Ok(()) => emit(evt_tx, .StatusToast { message: "Дневник экспортирован: $path", is_error: false })
-                            .Err(_) => emit(evt_tx, .StatusToast { message: "Не удалось экспортировать дневник.", is_error: true })
+                            .Ok(()) => emit(evt_ch, .StatusToast { message: "Дневник экспортирован: $path", is_error: false })
+                            .Err(_) => emit(evt_ch, .StatusToast { message: "Не удалось экспортировать дневник.", is_error: true })
                         }
                     }
                     .ImportDiaryJson { path } => {
@@ -1062,11 +1397,11 @@ pub fn run_io_worker(
                                 bundle.diary = diary.clone()
                                 let saved = (try save_profile(data_dir, bundle)).is_ok()
                                 let _ = saved
-                                emit(evt_tx, .DiaryImported { diary: diary.clone() })
-                                emit(evt_tx, .StatusToast { message: "Дневник импортирован.", is_error: false })
+                                emit(evt_ch, .DiaryImported { diary: diary.clone() })
+                                emit(evt_ch, .StatusToast { message: "Дневник импортирован.", is_error: false })
                             }
                             .Err(_) => {
-                                emit(evt_tx, .StatusToast { message: "Не удалось импортировать файл дневника.", is_error: true })
+                                emit(evt_ch, .StatusToast { message: "Не удалось импортировать файл дневника.", is_error: true })
                             }
                         }
                     }
@@ -1079,10 +1414,26 @@ pub fn run_io_worker(
                                 bundle.backup_last_file = info.path.clone()
                                 let prof_saved = (try save_profile(data_dir, bundle)).is_ok()
                                 let _ = prof_saved
-                                emit(evt_tx, .BackupFinished { ok: true, message: "Резервная копия создана: ${info.path}" })
+                                emit(
+                                    evt_ch,
+                                    .BackupFinished {
+                                        ok: true
+                                        message: "Резервная копия создана: ${info.path}"
+                                        last_at: now_ms
+                                        last_file: info.path.clone()
+                                    },
+                                )
                             }
                             .Err(_) => {
-                                emit(evt_tx, .BackupFinished { ok: false, message: "Не удалось создать резервную копию." })
+                                emit(
+                                    evt_ch,
+                                    .BackupFinished {
+                                        ok: false
+                                        message: "Не удалось создать резервную копию."
+                                        last_at: 0
+                                        last_file: ""
+                                    },
+                                )
                             }
                         }
                     }
@@ -1100,12 +1451,20 @@ pub fn run_io_worker(
                             .Ok(restored) => {
                                 bundle = restored.clone()
                                 let offline_list = history_offline_list_or_empty(mut history_opt)
-                                emit(evt_tx, .OfflineListUpdated { items: offline_list.clone() })
-                                emit(evt_tx, .BackupFinished { ok: true, message: "Резервная копия успешно восстановлена." })
+                                emit(evt_ch, .OfflineListUpdated { items: offline_list.clone() })
+                                emit(
+                                    evt_ch,
+                                    .BackupFinished {
+                                        ok: true
+                                        message: "Резервная копия успешно восстановлена."
+                                        last_at: bundle.backup_last_at
+                                        last_file: bundle.backup_last_file.clone()
+                                    },
+                                )
                                 let events = (try cache.list_events()).ok() ?? []
                                 let catchup = (try cache.get_catchup()).ok() ?? .None
                                 emit(
-                                    evt_tx,
+                                    evt_ch,
                                     .Bootstrapped {
                                         bundle: bundle.clone()
                                         events
@@ -1116,7 +1475,15 @@ pub fn run_io_worker(
                                 )
                             }
                             .Err(_) => {
-                                emit(evt_tx, .BackupFinished { ok: false, message: "Не удалось восстановить резервную копию." })
+                                emit(
+                                    evt_ch,
+                                    .BackupFinished {
+                                        ok: false
+                                        message: "Не удалось восстановить резервную копию."
+                                        last_at: 0
+                                        last_file: ""
+                                    },
+                                )
                             }
                         }
                     }
@@ -1165,13 +1532,17 @@ pub fn run_io_worker(
                                 let saved = if ms.is_empty() {
                                     false
                                 } else {
+                                    let existing_pinned = match (try h.offline_get(comp_id, eff_season)).ok() ?? .None {
+                                        .Some(ex) => ex.pinned
+                                        .None => false
+                                    }
                                     let pkg = offline_season_from_matches(
                                         comp_id,
                                         comp_name,
                                         eff_season,
                                         ms.view_of(),
                                         now_ms,
-                                        false,
+                                        existing_pinned,
                                     )
                                     (try h.offline_put(pkg, now_ms)).is_ok()
                                 }
@@ -1181,9 +1552,9 @@ pub fn run_io_worker(
                             .None => false
                         }
                         let items = history_offline_list_or_empty(mut history_opt)
-                        emit(evt_tx, .OfflineListUpdated { items })
+                        emit(evt_ch, .OfflineListUpdated { items })
                         emit(
-                            evt_tx,
+                            evt_ch,
                             .StatusToast {
                                 message: if ok { "Офлайн-сезон сохранён." } else { "Нет загруженных матчей для сохранения офлайн-сезона." }
                                 is_error: !ok
@@ -1200,9 +1571,9 @@ pub fn run_io_worker(
                             .None => false
                         }
                         let items = history_offline_list_or_empty(mut history_opt)
-                        emit(evt_tx, .OfflineListUpdated { items })
+                        emit(evt_ch, .OfflineListUpdated { items })
                         if !ok {
-                            emit(evt_tx, .StatusToast { message: "Не удалось изменить закрепление сезона.", is_error: true })
+                            emit(evt_ch, .StatusToast { message: "Не удалось изменить закрепление сезона.", is_error: true })
                         }
                     }
                     .OfflineRemove { comp_id, season } => {
@@ -1216,21 +1587,21 @@ pub fn run_io_worker(
                                 .None => .Err(.NotFound)
                             }
                         let items = history_offline_list_or_empty(mut history_opt)
-                        emit(evt_tx, .OfflineListUpdated { items })
+                        emit(evt_ch, .OfflineListUpdated { items })
                         match rem_res {
-                            .Ok(()) => emit(evt_tx, .StatusToast { message: "Офлайн-сезон удалён.", is_error: false })
-                            .Err(.PinnedProtected) => emit(evt_tx, .StatusToast { message: "Сначала открепите сезон.", is_error: true })
-                            .Err(_) => emit(evt_tx, .StatusToast { message: "Не удалось удалить офлайн-сезон.", is_error: true })
+                            .Ok(()) => emit(evt_ch, .StatusToast { message: "Офлайн-сезон удалён.", is_error: false })
+                            .Err(.PinnedProtected) => emit(evt_ch, .StatusToast { message: "Сначала открепите сезон.", is_error: true })
+                            .Err(_) => emit(evt_ch, .StatusToast { message: "Не удалось удалить офлайн-сезон.", is_error: true })
                         }
                     }
                     .ReadDiagnostics => {
-                        emit_diagnostics(bridge, mut cache, mut history_opt, cache_path, history_path, evt_tx)
+                        emit_diagnostics(bridge, mut cache, mut history_opt, cache_path, history_path, evt_ch)
                     }
                     .ClearCache => {
                         let ok = (try cache.clear_api_cache()).is_ok()
-                        emit_diagnostics(bridge, mut cache, mut history_opt, cache_path, history_path, evt_tx)
+                        emit_diagnostics(bridge, mut cache, mut history_opt, cache_path, history_path, evt_ch)
                         emit(
-                            evt_tx,
+                            evt_ch,
                             .StatusToast {
                                 message: if ok { "Кэш API очищен." } else { "Не удалось очистить кэш API." }
                                 is_error: !ok
@@ -1242,9 +1613,9 @@ pub fn run_io_worker(
                         let del_kino = (try sportsdesk.win32.SecretStore.delete_secret("kino")).is_ok()
                         let ok = del_client && del_kino
                         let st = current_secret_status()
-                        emit(evt_tx, .SecretStatusChanged { pitch: st.pitch, kino: st.kino, kino_client: st.kino_client })
+                        emit(evt_ch, .SecretStatusChanged { pitch: st.pitch, kino: st.kino, kino_client: st.kino_client })
                         emit(
-                            evt_tx,
+                            evt_ch,
                             .StatusToast {
                                 message: if ok { "Настройки клиента KinoPub удалены." } else { "Не удалось удалить настройки KinoPub." }
                                 is_error: !ok
@@ -1254,8 +1625,8 @@ pub fn run_io_worker(
                     .CheckUpdates { endpoint } => {
                         let res = try check_app_update(endpoint, sportsdesk.domain.VERSION)
                         match move res {
-                            .Ok(info) => emit(evt_tx, .UpdateChecked { info: info.clone(), error: .None })
-                            .Err(f) => emit(evt_tx, .UpdateChecked { info: .None, error: .Some(f.message.clone()) })
+                            .Ok(info) => emit(evt_ch, .UpdateChecked { info: info.clone(), error: .None })
+                            .Err(f) => emit(evt_ch, .UpdateChecked { info: .None, error: .Some(f.message.clone()) })
                         }
                     }
                 }
@@ -1264,7 +1635,7 @@ pub fn run_io_worker(
             .Err(.Timeout) => ()
         }
 
-        if bootstrapped {
+        if bootstrapped && !is_stopped(stop_flag) {
             let now_ns = std.sys.Clock.now()
             let poll_interval = if !watched_match_id.is_empty() {
                 POLL_WATCH_NS
@@ -1274,7 +1645,18 @@ pub fn run_io_worker(
             if now_ns >= last_live_poll_ns + poll_interval {
                 last_live_poll_ns = now_ns
                 let now_ms = wall_now_ms()
-                poll_live_once(mut bridge, mut cache, mut last_live, bundle, now_ms, evt_tx)
+                poll_live_once_resolved(
+                    mut bridge,
+                    mut cache,
+                    mut last_live,
+                    known_matches.view_of(),
+                    bundle,
+                    now_ms,
+                    evt_ch,
+                )
+            }
+            if is_stopped(stop_flag) {
+                continue
             }
             if !watched_match_id.is_empty() && now_ns >= last_watch_detail_ns + POLL_WATCH_DETAIL_NS {
                 last_watch_detail_ns = now_ns
@@ -1297,8 +1679,11 @@ pub fn run_io_worker(
                         }
                         .None => []
                     }
-                    emit(evt_tx, .MatchDetailLoaded { detail: .Some(detail.clone()), h2h, error: .None })
+                    emit(evt_ch, .MatchDetailLoaded { detail: .Some(detail.clone()), h2h, error: .None })
                 }
+            }
+            if is_stopped(stop_flag) {
+                continue
             }
             if !f1_calendar.is_empty() && now_ns >= last_f1_poll_ns + POLL_F1_NS {
                 last_f1_poll_ns = now_ns
@@ -1310,8 +1695,21 @@ pub fn run_io_worker(
                     bundle.settings.notifications,
                     bundle.settings.timezone,
                     now_ms,
-                    evt_tx,
+                    evt_ch,
                 )
+                poll_f1_live_finishes(
+                    mut bridge,
+                    mut cache,
+                    f1_calendar.view_of(),
+                    mut f1_unpublished_by_session,
+                    mut seen_f1_finishes,
+                    now_ms,
+                    stop_flag,
+                    evt_ch,
+                )
+            }
+            if is_stopped(stop_flag) {
+                continue
             }
             if bundle.backup_enabled
                 && !bundle.backup_folder.trim().is_empty()
@@ -1334,10 +1732,12 @@ pub fn run_io_worker(
                         let saved = (try save_profile(data_dir, bundle)).is_ok()
                         let _ = saved
                         emit(
-                            evt_tx,
+                            evt_ch,
                             .BackupFinished {
                                 ok: true
                                 message: "Автоматическая резервная копия создана: ${info.path}"
+                                last_at: now_ms
+                                last_file: info.path.clone()
                             },
                         )
                     }
@@ -1345,4 +1745,23 @@ pub fn run_io_worker(
             }
         }
     }
+}
+
+/// Runs the dedicated single-owner background I/O & Poller actor loop.
+/// Delegates to `run_io_worker_with_stop` with a fresh `false` stop flag.
+pub fn run_io_worker(
+    cmd_rx: std.sync.Channel<IoCmd>,
+    evt_tx: std.sync.Channel<IoEvt>,
+    data_dir: str,
+) needs {
+    std.sys.Fs,
+    std.sys.Clock,
+    sportsdesk.win32.NetClient,
+    sportsdesk.win32.SecretStore,
+    sportsdesk.win32.CryptoHost,
+    sportsdesk.win32.DesktopHost,
+} {
+    let stop_flag = std.sync.Shared.new_mutex<bool>(false)
+    defer std.sync.Shared.release_mutex(move stop_flag)
+    run_io_worker_with_stop(cmd_rx, evt_tx, data_dir, stop_flag)
 }

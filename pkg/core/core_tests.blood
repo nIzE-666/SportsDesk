@@ -1618,7 +1618,12 @@ test "profile 2.3.0 migration parses favDrivers, catalogue resolution, object pl
             ProfileEntry { key: "sportsdesk.watch.preferred", value: "match-premier" }
             ProfileEntry { key: "sportsdesk.league", value: "l_4WFCIZ" }
         ]
-        save_profile(dir2, partial)?
+        // Write raw pre-migration 3.0 profile.json (migrated_v23_mirror: false) to test re-hydration.
+        let partial_bytes = std.bytes.of_str(std.json.encode(partial))
+        std.sys.Fs.write_atomic(
+            std.path.join(dir2, "profile.json"),
+            partial_bytes.view_of(),
+        )?
 
         let hydrated = load_profile(dir2)
         assert(hydrated.settings.theme_scheme == "light")
@@ -1845,7 +1850,11 @@ test "migrated_v23_mirror recovers Raphinha once, persists profile.json, and nev
         existing.settings.selected_league = "l_4WFCIZ"
         existing.settings.onboarding.completed = false
         existing.settings.video_preset = "{}"
-        save_profile(dir, existing)?
+        let existing_bytes = std.bytes.of_str(std.json.encode(existing))
+        std.sys.Fs.write_atomic(
+            std.path.join(dir, "profile.json"),
+            existing_bytes.view_of(),
+        )?
 
         // First load recovers Raphinha, catalogue imageUrl, onboarding, selected_league, and persists profile.json.
         let first = load_profile(dir)
@@ -2251,5 +2260,532 @@ test "load_profile backfills missing photo_url and logo_url from profile-mirror 
         assert(roundtrip.settings.favorite_players_full.len() == 2)
         assert(roundtrip.settings.favorite_players_full[0].photo_url == "https://img.test/players/raphinha.png")
         assert(roundtrip.settings.favorite_players_full[1].photo_url == "https://img.test/players/pedri.png")
+    }
+}
+
+// =========================================================================
+// 10. EGM Wave 1C Regression Tests
+// =========================================================================
+
+test "wave1c ssrf rejects octal, hex, cgnat, and all bracketed ipv6 literals; image worker stop flag exits instantly" {
+    // Reject ALL bracketed IPv6 literals and numeric/octal/hex/CGNAT IPv4 literals.
+    assert(!is_safe_image_url("http://0177.0.0.1/x.png"))
+    assert(!is_safe_image_url("http://0177.0000.0000.0001/x.png"))
+    assert(!is_safe_image_url("http://0x7f.0.0.1/x.png"))
+    assert(!is_safe_image_url("http://0x7f.0x0.0x0.0x1/x.png"))
+    assert(!is_safe_image_url("http://0x7f000001/x.png"))
+    assert(!is_safe_image_url("http://2130706433/x.png"))
+    assert(!is_safe_image_url("http://127.1/x.png"))
+    assert(!is_safe_image_url("http://100.64.0.1/x.png"))
+    assert(!is_safe_image_url("http://8.8.8.8/x.png"))
+    assert(!is_safe_image_url("http://[::1]/x.png"))
+    assert(!is_safe_image_url("http://[::ffff:127.0.0.1]/x.png"))
+    assert(!is_safe_image_url("https://[2001:db8::1]/x.png"))
+    assert(!is_safe_image_url("https://[2606:4700:4700::1111]/x.png"))
+
+    // Real DNS CDN hostnames must continue passing.
+    assert(is_safe_image_url("https://cdn.pitchapi.dev/teams/42.png"))
+    assert(is_safe_image_url("https://img.thesports.com/football/player/123.jpg"))
+    assert(is_safe_image_url("https://media.formula1.com/content/dam/fom-website/drivers/lannor01.png"))
+
+    provide {
+        std.sys.MemFs,
+        TestSha256,
+        sportsdesk.win32.NetClient.Stub,
+        sportsdesk.win32.ImageDecoder.Stub,
+    } {
+        let png_bytes = base64_decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+        )?
+        let ok_url = "https://cdn.pitchapi.dev/teams/42.png"
+        sportsdesk.win32.NetStubControl.stub_response(ok_url, 200, png_bytes)
+
+        // 1. Accept header prefers WIC-native PNG/JPEG/GIF over WebP.
+        let _ = fetch_and_decode_image(
+            "/sd-wave1c-img",
+            ImageFetchReq {
+                url: ok_url.clone()
+                target_size: 96
+                fit_mode: sportsdesk.win32.IMAGE_FIT_CONTAIN
+            },
+        )
+        let calls = sportsdesk.win32.NetStubControl.stub_calls()
+        assert(!calls.is_empty())
+        let saw_accept = false
+        for h in calls[calls.len() - 1].headers {
+            if h.name == "Accept" && h.value == "image/png,image/jpeg,image/gif,image/webp;q=0.8,image/*;q=0.5" {
+                saw_accept = true
+            }
+        }
+        assert(saw_accept)
+
+        // 2. run_image_worker_with_stop exits immediately when stop_flag is true, even with queued Fetches and no Shutdown.
+        let cmd_ch: std.sync.Channel<ImageCmd> = std.sync.Channel.unbounded<ImageCmd>()
+        defer std.sync.Channel.release(move cmd_ch)
+        let evt_ch: std.sync.Channel<ImageEvt> = std.sync.Channel.unbounded<ImageEvt>()
+        defer std.sync.Channel.release(move evt_ch)
+        let stop_flag = std.sync.Shared.new_mutex<bool>(true)
+        defer std.sync.Shared.release_mutex(move stop_flag)
+
+        let calls_before = sportsdesk.win32.NetStubControl.stub_calls().len()
+        let _ = cmd_ch.send(.Fetch(ImageFetchReq {
+            url: "https://cdn.pitchapi.dev/teams/never-fetched.png"
+            target_size: 96
+            fit_mode: sportsdesk.win32.IMAGE_FIT_CONTAIN
+        }))
+        run_image_worker_with_stop(cmd_ch, evt_ch, "/sd-wave1c-stop", stop_flag)
+        assert(sportsdesk.win32.NetStubControl.stub_calls().len() == calls_before)
+        let stopped_evts: Vec<ImageEvt> = []
+        let _ = evt_ch.drain(mut stopped_evts)
+        assert(stopped_evts.is_empty())
+
+        // 3. Loaded event propagates fit_mode.
+        std.sync.Shared.with_mutex(stop_flag) { mut f => f = false }
+        let cmd_ch2: std.sync.Channel<ImageCmd> = std.sync.Channel.unbounded<ImageCmd>()
+        defer std.sync.Channel.release(move cmd_ch2)
+        let evt_ch2: std.sync.Channel<ImageEvt> = std.sync.Channel.unbounded<ImageEvt>()
+        defer std.sync.Channel.release(move evt_ch2)
+        let _ = cmd_ch2.send(.Fetch(ImageFetchReq {
+            url: ok_url.clone()
+            target_size: 96
+            fit_mode: sportsdesk.win32.IMAGE_FIT_COVER_TOP
+        }))
+        let _ = cmd_ch2.send(.Shutdown)
+        run_image_worker_with_stop(cmd_ch2, evt_ch2, "/sd-wave1c-fit", stop_flag)
+        let fit_evts: Vec<ImageEvt> = []
+        let _ = evt_ch2.drain(mut fit_evts)
+        assert(fit_evts.len() == 1)
+        let got_fit: u32 = match fit_evts[0] {
+            .Loaded { fit_mode, .. } => fit_mode
+            .Failed { .. } => 999u32
+        }
+        assert(got_fit == sportsdesk.win32.IMAGE_FIT_COVER_TOP)
+    }
+}
+
+test "wave1c save_profile preserves migrated_v23_mirror, diary enforces MAX_DIARY_BYTES, and io worker stop flushes SaveProfile" {
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        TestSha256,
+        sportsdesk.win32.NetClient.Stub,
+        sportsdesk.win32.SecretStore.Memory,
+        sportsdesk.win32.DesktopHost.Memory,
+    } {
+        let tmp = std.r#test.TempDir.with_prefix("sd-wave1c-prof-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path()
+
+        // 1. save_profile ALWAYS persists migrated_v23_mirror: true even when input has false.
+        let fresh = PersistedBundle {}
+        assert(!fresh.migrated_v23_mirror)
+        save_profile(dir, fresh)?
+        let raw_saved = std.sys.Fs.read_text(std.path.join(dir, "profile.json"))?
+        let .Some(decoded) = (try std.json.decode<PersistedBundle>(raw_saved)).ok() else {
+            assert(false)
+            return
+        }
+        assert(decoded.migrated_v23_mirror)
+
+        // 2. apply_and_save_profile preserves newer backup_last_at/backup_last_file and migrated_v23_mirror.
+        let evt_ch_p: std.sync.Channel<IoEvt> = std.sync.Channel.unbounded<IoEvt>()
+        defer std.sync.Channel.release(move evt_ch_p)
+        let cur_b = PersistedBundle {}
+        cur_b.migrated_v23_mirror = true
+        cur_b.backup_last_at = 2_000_000
+        cur_b.backup_last_file = "D:\\Backups\\latest.sdbackup.json"
+        let stale_ui_b = PersistedBundle {}
+        stale_ui_b.migrated_v23_mirror = false
+        stale_ui_b.backup_last_at = 1_000_000
+        stale_ui_b.backup_last_file = "D:\\Backups\\old.sdbackup.json"
+        apply_and_save_profile(dir, mut cur_b, stale_ui_b, evt_ch_p)
+        assert(cur_b.migrated_v23_mirror)
+        assert(cur_b.backup_last_at == 2_000_000)
+        assert(cur_b.backup_last_file == "D:\\Backups\\latest.sdbackup.json")
+
+        // 3. import_diary_json_file rejects decoded DiaryStore exceeding MAX_DIARY_BYTES (190 KB).
+        let long_note_buf = std.bytes.Bytes.with_capacity(1400)
+        for _ in 0u64..1400u64 {
+            long_note_buf.push_byte('a')
+        }
+        let long_note = long_note_buf.into_str() ?? "a"
+        let w = std.json.Writer.new()
+        w.begin_object()
+        w.field_u64("version", 1)
+        w.key("entries")
+        w.begin_array()
+        for i in 0u64..160u64 {
+            w.begin_object()
+            w.field_str("id", "big_$i")
+            w.field_str("sport", "football")
+            w.field_str("title", "Match #$i")
+            w.field_str("watched_on", "2026-10-18")
+            w.field_str("note", long_note)
+            w.end_object()
+        }
+        w.end_array()
+        w.end_object()
+        let big_diary_path = tmp.join("big-diary.json")?
+        let big_diary_bytes = w.finish_bytes()
+        std.sys.Fs.write_atomic(big_diary_path, big_diary_bytes.view_of())?
+        let big_res = try import_diary_json_file(big_diary_path)
+        assert(big_res is .Err(.TooLarge))
+
+        // 4. run_io_worker_with_stop with stop_flag=true skips network cmds, flushes queued SaveProfile, and exits.
+        let stop_dir = tmp.join("io-stop")?
+        let cmd_ch: std.sync.Channel<IoCmd> = std.sync.Channel.unbounded<IoCmd>()
+        defer std.sync.Channel.release(move cmd_ch)
+        let evt_ch: std.sync.Channel<IoEvt> = std.sync.Channel.unbounded<IoEvt>()
+        defer std.sync.Channel.release(move evt_ch)
+        let stop_flag = std.sync.Shared.new_mutex<bool>(true)
+        defer std.sync.Shared.release_mutex(move stop_flag)
+
+        let to_save = PersistedBundle {}
+        to_save.settings.theme_scheme = "light"
+        let calls_before = sportsdesk.win32.NetStubControl.stub_calls().len()
+        let _ = cmd_ch.send(.RefreshLiveFeed)
+        let _ = cmd_ch.send(.SaveProfile { bundle: to_save })
+        run_io_worker_with_stop(cmd_ch, evt_ch, stop_dir, stop_flag)
+        assert(sportsdesk.win32.NetStubControl.stub_calls().len() == calls_before)
+        let flushed = load_profile(stop_dir)
+        assert(flushed.settings.theme_scheme == "light")
+        assert(flushed.migrated_v23_mirror)
+    }
+}
+
+test "wave1c history_db parses ISO timestamps and date-only matching deduplicates and enables livescore fallback" {
+    provide {
+        std.sys.SystemFs,
+        std.sys.Clock.Fixed,
+        sportsdesk.win32.NetClient.Stub,
+        sportsdesk.win32.SecretStore.Memory,
+    } {
+        let h = HistoryDb.open_memory()?
+        defer HistoryDb.close(move h)
+        let cache = CacheDb.open_memory()?
+        defer CacheDb.close(move cache)
+        let bridge = ApiBridge.new()
+        let now_ms: i64 = sportsdesk.domain.parse_utc_ms("2026-10-18T19:15:00Z") ?? 1_792_350_900_000
+
+        // 1. HistoryDb parses ISO date into normalized YYYY-MM-DD + time_utc + exact kickoff_ms.
+        let iso_m = sportsdesk.domain.Match {
+            id: "m_iso_1"
+            competition_id: "l_4WFCIZ"
+            competition_name: "Premier League"
+            season: "2026/2027"
+            date: "2026-10-18T15:30:00Z"
+            status: "finished"
+            home: sportsdesk.domain.TeamRef { id: "t_ars", name: "Arsenal" }
+            away: sportsdesk.domain.TeamRef { id: "t_liv", name: "Liverpool" }
+            score_home: .Some(2)
+            score_away: .Some(1)
+        }
+        let date_only_m = sportsdesk.domain.Match {
+            id: "m_date_only_1"
+            competition_id: "l_4WFCIZ"
+            competition_name: "Premier League"
+            season: "2026/2027"
+            date: "2026-10-18"
+            status: "scheduled"
+            home: sportsdesk.domain.TeamRef { id: "t_che", name: "Chelsea" }
+            away: sportsdesk.domain.TeamRef { id: "t_mci", name: "Manchester City" }
+        }
+        let rows_in: Vec<sportsdesk.domain.Match> = [iso_m, date_only_m]
+        let _ = h.upsert_season("l_4WFCIZ", "Premier League", "2026/2027", rows_in.view_of(), now_ms)?
+
+        let .Some(got_iso) = h.find_match_by_id("m_iso_1")? else {
+            assert(false)
+            return
+        }
+        assert(got_iso.date == "2026-10-18")
+        assert(got_iso.time_utc == "2026-10-18T15:30:00Z")
+        assert(got_iso.kickoff_ms == (sportsdesk.domain.parse_utc_ms("2026-10-18T15:30:00Z") ?? -1))
+
+        let .Some(got_do) = h.find_match_by_id("m_date_only_1")? else {
+            assert(false)
+            return
+        }
+        assert(got_do.date == "2026-10-18")
+        assert(got_do.time_utc.is_empty())
+        assert(got_do.kickoff_ms == (sportsdesk.domain.parse_date_midnight_ms("2026-10-18") ?? -1))
+
+        // 2. Date-only history row (00:00Z) deduplicates with LiveScore fixture (19:00Z = +19h same date)
+        //    and succeeds in load_match_detail LiveScore fallback!
+        sportsdesk.win32.NetStubControl.stub_text(
+            "https://prod-public-api.livescore.com/v1/api/app/live/soccer/0?MD=1",
+            200,
+            "{\"Stages\":[{\"CompD\":\"England\",\"CompN\":\"Premier League\",\"Events\":[{\"Eid\":\"884422\",\"Esd\":20261018190000,\"Eps\":\"15'\",\"Tr1\":\"1\",\"Tr2\":\"0\",\"T1\":[{\"ID\":\"ls_che\",\"Nm\":\"Chelsea\"}],\"T2\":[{\"ID\":\"ls_mci\",\"Nm\":\"Manchester City\"}]}]}]}",
+        )
+        let disabled: Vec<str> = []
+        let (home_ms, _) = load_home_week_matches(mut bridge, mut cache, mut h, disabled.view_of(), "livescore", false, now_ms)
+        // Must contain exactly 2 matches (m_iso_1 and m_date_only_1 merged with livescore:884422, zero duplicate!).
+        assert(home_ms.len() == 2)
+        let merged_che = false
+        for hm in home_ms {
+            if hm.id == "m_date_only_1" {
+                assert(hm.phase is .Live)
+                assert(hm.score_home == .Some(1u64))
+                merged_che = true
+            }
+        }
+        assert(merged_che)
+
+        // 3. LiveScore detail fallback resolves date-only history match & remaps "home"/"away" incident team_id!
+        sportsdesk.win32.NetStubControl.stub_text(
+            "https://prod-public-api.livescore.com/v1/api/app/scoreboard/soccer/884422",
+            200,
+            "{\"Eid\":\"884422\",\"Esd\":20261018190000,\"Eps\":\"15'\",\"Tr1\":\"1\",\"Tr2\":\"0\",\"T1\":[{\"ID\":\"ls_che\",\"Nm\":\"Chelsea\"}],\"T2\":[{\"ID\":\"ls_mci\",\"Nm\":\"Manchester City\"}]}",
+        )
+        sportsdesk.win32.NetStubControl.stub_text(
+            "https://prod-public-api.livescore.com/v1/api/app/incidents/soccer/884422",
+            200,
+            "{\"Incs\":{\"1\":[{\"Min\":12,\"IT\":36,\"Nm\":1,\"Pn\":\"Cole Palmer\"},{\"Min\":14,\"IT\":43,\"Nm\":2,\"Pn\":\"Rodri\"}]}}",
+        )
+        let detail = load_match_detail(mut bridge, mut cache, mut h, "m_date_only_1", false, now_ms)?
+        assert(detail.events.len() == 2)
+        assert(detail.events[0].team_id == detail.fixture.home.id)
+        assert(detail.events[0].team_id != "home")
+        assert(detail.events[1].team_id == detail.fixture.away.id)
+        assert(detail.events[1].team_id != "away")
+    }
+}
+
+test "wave1c lineup photos backfill, followed-league filter, silent catchup cursor, players analytics, bridge, kinopub, and f1 pagination" {
+    provide {
+        std.sys.SystemFs,
+        std.sys.Clock.Fixed,
+        sportsdesk.win32.NetClient.Stub,
+        sportsdesk.win32.SecretStore.Memory,
+        sportsdesk.win32.DesktopHost.Memory,
+    } {
+        let cache = CacheDb.open_memory()?
+        defer CacheDb.close(move cache)
+        let history = HistoryDb.open_memory()?
+        defer HistoryDb.close(move history)
+        let bridge = ApiBridge.new()
+        let now_ms: i64 = sportsdesk.domain.parse_utc_ms("2026-10-18T16:00:00Z") ?? 1_792_339_200_000
+
+        // 1. PitchAPI secret trimming & clock rollback safety in ApiBridge.
+        sportsdesk.win32.SecretStore.write_secret("pitchapi", "  trimmed_pitch_key  \n")?
+        sportsdesk.win32.NetStubControl.stub_text(
+            "https://api.pitchapi.dev/v1/matches/m_lu_1",
+            200,
+            "{\"data\":{\"match\":{\"id\":\"m_lu_1\",\"date\":\"2026-10-18\",\"status\":\"finished\",\"score_home\":2,\"score_away\":1,\"home_team\":{\"id\":\"t_ars\",\"name\":\"Arsenal\"},\"away_team\":{\"id\":\"t_che\",\"name\":\"Chelsea\"}}}}",
+        )
+        sportsdesk.win32.NetStubControl.stub_text(
+            "https://api.pitchapi.dev/v1/matches/m_lu_1/lineups",
+            200,
+            "{\"data\":{\"home\":{\"formation\":\"4-3-3\",\"starters\":[{\"id\":\"p_saka\",\"name\":\"Bukayo Saka\"}],\"substitutes\":[{\"id\":\"p_tross\",\"name\":\"Leandro Trossard\"}]},\"away\":{\"formation\":\"4-2-3-1\",\"starters\":[{\"id\":\"p_palmer\",\"name\":\"Cole Palmer\"}],\"substitutes\":[{\"id\":\"p_neto\",\"name\":\"Pedro Neto\"}]}}}",
+        )
+        sportsdesk.win32.NetStubControl.stub_text(
+            "https://api.pitchapi.dev/v1/matches/m_lu_1/players",
+            200,
+            "{\"data\":{\"players\":[{\"player_id\":\"p_saka\",\"name\":\"Bukayo Saka\",\"team_id\":\"t_ars\",\"photo_url\":\"https://cdn.pitchapi.dev/p/saka.png\",\"minutes\":90,\"goals\":1,\"rating\":8.2},{\"player_id\":\"p_tross\",\"name\":\"Leandro Trossard\",\"team_id\":\"t_ars\",\"photo_url\":\"https://cdn.pitchapi.dev/p/tross.png\",\"minutes\":20},{\"player_id\":\"p_palmer\",\"name\":\"Cole Palmer\",\"team_id\":\"t_che\",\"photo_url\":\"https://cdn.pitchapi.dev/p/palmer.png\",\"minutes\":90}]}}",
+        )
+        sportsdesk.win32.NetStubControl.stub_text(
+            "https://api.pitchapi.dev/v1/matches/m_lu_1/events",
+            200,
+            "{\"data\":{\"events\":[{\"type\":\"substitution\",\"minute\":75,\"player\":{\"id\":\"p_neto\",\"name\":\"Pedro Neto\",\"image_url\":\"https://cdn.pitchapi.dev/p/neto.png\"}}]}}",
+        )
+
+        let detail = load_match_detail(mut bridge, mut cache, mut history, "m_lu_1", false, now_ms)?
+        // Verify x-api-key header was trimmed!
+        let saw_trimmed_key = false
+        for call in sportsdesk.win32.NetStubControl.stub_calls() {
+            for hdr in call.headers {
+                if hdr.name == "x-api-key" {
+                    assert(hdr.value == "trimmed_pitch_key")
+                    saw_trimmed_key = true
+                }
+            }
+        }
+        assert(saw_trimmed_key)
+
+        // Verify MatchLineups photo_url backfilled across starters & subs from /players and /events!
+        let .Some(lu) = detail.lineups else {
+            assert(false)
+            return
+        }
+        assert(lu.home_starters[0].photo_url == "https://cdn.pitchapi.dev/p/saka.png")
+        assert(lu.home_subs[0].photo_url == "https://cdn.pitchapi.dev/p/tross.png")
+        assert(lu.away_starters[0].photo_url == "https://cdn.pitchapi.dev/p/palmer.png")
+        assert(lu.away_subs[0].photo_url == "https://cdn.pitchapi.dev/p/neto.png")
+
+        // Bridge clock rollback safety: reset last_openf1_ms & allow force bypass when age < 0.
+        bridge.last_openf1_ms = now_ms + 500_000
+        assert(bridge.openf1_wait_ms(now_ms) == 0)
+        assert(bridge.last_openf1_ms == 0)
+        let calls_before_rb = sportsdesk.win32.NetStubControl.stub_calls().len()
+        let _ = bridge.fetch(mut cache, .Pitch, "matches/m_lu_1", true, now_ms - 10_000)?
+        assert(sportsdesk.win32.NetStubControl.stub_calls().len() == calls_before_rb + 1)
+
+        // 2. Followed-league & women's/youth filtering in load_live_feed_with_status & diff_match_snapshots.
+        sportsdesk.win32.NetStubControl.stub_text(
+            "https://prod-public-api.livescore.com/v1/api/app/live/soccer/0?MD=1",
+            200,
+            "{\"Stages\":[{\"CompD\":\"England\",\"CompN\":\"Premier League\",\"Events\":[{\"Eid\":\"101\",\"Esd\":20261018153000,\"Eps\":\"40'\",\"Tr1\":\"1\",\"Tr2\":\"0\",\"T1\":[{\"Nm\":\"Arsenal\"}],\"T2\":[{\"Nm\":\"Chelsea\"}]},{\"Eid\":\"102\",\"Esd\":20261018153000,\"Eps\":\"40'\",\"Tr1\":\"2\",\"Tr2\":\"0\",\"T1\":[{\"Nm\":\"Arsenal W\"}],\"T2\":[{\"Nm\":\"Chelsea Women\"}]}]},{\"CompD\":\"Australia\",\"CompN\":\"A-League Women\",\"Events\":[{\"Eid\":\"103\",\"Esd\":20261018153000,\"Eps\":\"60'\",\"Tr1\":\"1\",\"Tr2\":\"1\",\"T1\":[{\"Nm\":\"Sydney FC W\"}],\"T2\":[{\"Nm\":\"Melbourne Victory W\"}]}]}]}",
+        )
+        let (live_ms, _) = load_live_feed_with_status(mut bridge, mut cache, "livescore", now_ms)
+        assert(live_ms.len() == 1)
+        assert(live_ms[0].id == "livescore:101")
+
+        let unfollowed_prev = sample_match("m_unf", "t1", "Team A", "t2", "Team B", .Some(0), .Some(0), "live", "2026-10-18")
+        unfollowed_prev.competition_id = "l_unknown_league"
+        let unfollowed_next = sample_match("m_unf", "t1", "Team A", "t2", "Team B", .Some(1), .Some(0), "live", "2026-10-18")
+        unfollowed_next.competition_id = "l_unknown_league"
+        let unf_prev_v: Vec<sportsdesk.domain.Match> = [unfollowed_prev]
+        let unf_next_v: Vec<sportsdesk.domain.Match> = [unfollowed_next]
+        let empty_favs: Vec<str> = []
+        let empty_diffs = diff_match_snapshots(
+            unf_prev_v.view_of(),
+            unf_next_v.view_of(),
+            empty_favs.view_of(),
+            sportsdesk.domain.SpoilerStore.new(),
+            sportsdesk.domain.NotificationPolicy {},
+            "16:00",
+            now_ms,
+        )
+        assert(empty_diffs.is_empty())
+
+        // 3. Silent Catch-Up cursor fix: poll_live_once MUST NOT advance sync_cursor("football")!
+        cache.set_cursor("football", now_ms - 60_000, now_ms - 60_000)?
+        let evt_ch: std.sync.Channel<IoEvt> = std.sync.Channel.unbounded<IoEvt>()
+        defer std.sync.Channel.release(move evt_ch)
+        let poll_bundle = PersistedBundle {}
+        poll_bundle.settings.live_source = "livescore"
+        poll_bundle.settings.favorite_team_ids = ["t_ars"]
+        poll_bundle.settings.team_catalogue = [
+            sportsdesk.domain.TeamRef { id: "t_ars", name: "Arsenal" }
+            sportsdesk.domain.TeamRef { id: "t_che", name: "Chelsea" }
+        ]
+        poll_bundle.settings.notifications.team_overrides = [
+            sportsdesk.domain.TeamNotificationOverride { team_id: "t_ars", enabled: false }
+        ]
+        let prev_live: Vec<sportsdesk.domain.Match> = [
+            sample_match("m_pitch_101", "t_ars", "Arsenal", "t_che", "Chelsea", .Some(0), .Some(0), "live", "2026-10-18")
+        ]
+        let known_list: Vec<sportsdesk.domain.Match> = [
+            sample_match("m_pitch_101", "t_ars", "Arsenal", "t_che", "Chelsea", .Some(0), .Some(0), "live", "2026-10-18")
+        ]
+        poll_bundle.spoilers.entries.push(sportsdesk.domain.SpoilerEntry {
+            key: sportsdesk.domain.football_spoiler_key("m_pitch_101")
+            hidden_at_ms: now_ms
+        })
+        poll_live_once_resolved(
+            mut bridge,
+            mut cache,
+            mut prev_live,
+            known_list.view_of(),
+            poll_bundle,
+            now_ms,
+            evt_ch,
+        )
+        // Cursor must stay at now_ms - 60_000 (not bumped to now_ms)!
+        assert(cache.get_cursor("football")? == now_ms - 60_000)
+        // Event inserted with canonical match ID & spoiler-masked body; muted via canonical team_id override!
+        let poll_stored = cache.list_events()?
+        assert(poll_stored.len() == 1)
+        assert(poll_stored[0].match_id == "m_pitch_101")
+        assert(poll_stored[0].body.contains("? : ?"))
+        let poll_evts: Vec<IoEvt> = []
+        let _ = evt_ch.drain(mut poll_evts)
+        for pe in poll_evts {
+            assert(!(pe is .GoalNotification { .. }))
+        }
+
+        // 4. load_players_analytics resolves true opponent/date from matches_ctx & guards partial minutes.
+        sportsdesk.win32.NetStubControl.stub_text(
+            "https://sportscore.com/api/widget/topscorers/?sport=football&slug=english-premier-league",
+            200,
+            "{\"scorers\":[{\"player\":{\"id\":\"p_saka\",\"name\":\"Bukayo Saka\"},\"team\":{\"id\":\"t_ars\",\"name\":\"Arsenal\"},\"appearances\":25,\"goals\":12,\"assists\":7}]}",
+        )
+        let ctx_match = sample_match("m_lu_1", "t_ars", "Arsenal", "t_che", "Chelsea", .Some(2), .Some(1), "finished", "2026-10-18")
+        let mids: Vec<str> = ["m_lu_1"]
+        let mctx: Vec<sportsdesk.domain.Match> = [ctx_match]
+        let (pstats, pform) = load_players_analytics(mut bridge, mut cache, "l_4WFCIZ", mids.view_of(), mctx.view_of(), now_ms)
+        assert(!pstats.is_empty())
+        assert(pstats[0].name == "Bukayo Saka")
+        // Must NOT overwrite full-season 25-appearance row with 1-match 90 minutes!
+        assert(pstats[0].appearances == 25)
+        assert(pstats[0].minutes == 0)
+        let saw_saka_form = false
+        for fp in pform {
+            if fp.player_id == "p_saka" {
+                assert(fp.date == "2026-10-18")
+                assert(fp.opponent == "Chelsea")
+                saw_saka_form = true
+            }
+        }
+        assert(saw_saka_form)
+
+        // 5. KinoPub HTTP 200 JSON "error" handled before token parsing.
+        save_kino_client_config("https://api.kino.test", "cid_200", "csec_200")?
+        sportsdesk.win32.NetStubControl.stub_text(
+            "https://api.kino.test/oauth2/device",
+            200,
+            "{\"error\":\"access_denied\"}",
+        )
+        assert(kino_poll_device_auth("code_200", now_ms)? is .Denied)
+        sportsdesk.win32.NetStubControl.stub_text(
+            "https://api.kino.test/oauth2/device",
+            200,
+            "{\"error\":\"expired_token\"}",
+        )
+        assert(kino_poll_device_auth("code_200", now_ms)? is .Expired)
+
+        // 6. OpenF1 pit-in lap exclusion & round > sessions.len() rejection.
+        sportsdesk.win32.NetStubControl.stub_text(
+            "https://api.openf1.org/v1/sessions?year=2026&session_name=Race",
+            200,
+            "[{\"session_key\":9801,\"date_start\":\"2026-03-08T04:00:00Z\"}]",
+        )
+        let drvs_empty: Vec<u64> = []
+        let oob_round = try load_f1_openf1_session(mut bridge, mut cache, "2026", "5", drvs_empty.view_of(), now_ms)
+        assert(oob_round.is_err())
+
+        sportsdesk.win32.NetStubControl.stub_text(
+            "https://api.openf1.org/v1/laps?session_key=9801",
+            200,
+            "[{\"driver_number\":4,\"lap_number\":2,\"lap_duration\":80.0},{\"driver_number\":4,\"lap_number\":3,\"lap_duration\":80.5},{\"driver_number\":4,\"lap_number\":4,\"lap_duration\":81.0}]",
+        )
+        sportsdesk.win32.NetStubControl.stub_text("https://api.openf1.org/v1/stints?session_key=9801", 200, "[]")
+        sportsdesk.win32.NetStubControl.stub_text(
+            "https://api.openf1.org/v1/pit?session_key=9801",
+            200,
+            "[{\"driver_number\":4,\"lap_number\":4,\"pit_duration\":21.0}]",
+        )
+        sportsdesk.win32.NetStubControl.stub_text("https://api.openf1.org/v1/drivers?session_key=9801", 200, "[]")
+        let pit_drvs: Vec<u64> = [4]
+        let pit_sess = load_f1_openf1_session(mut bridge, mut cache, "2026", "9801", pit_drvs.view_of(), now_ms + 5_000)?
+        assert(pit_sess.raw_laps.len() == 3)
+        assert(pit_sess.raw_laps[2].is_pit_in)
+        assert(pit_sess.clean_laps.len() == 2)
+
+        // 7. Paginated F1 season compare + sprint points accumulation.
+        sportsdesk.win32.NetStubControl.stub_text(
+            "https://api.jolpi.ca/ergast/f1/2026.json?limit=100",
+            200,
+            "{\"MRData\":{\"RaceTable\":{\"Races\":[{\"season\":\"2026\",\"round\":\"1\",\"raceName\":\"Australian Grand Prix\",\"date\":\"2026-03-08\",\"time\":\"05:00:00Z\"}]}}}",
+        )
+        sportsdesk.win32.NetStubControl.stub_text(
+            "https://api.jolpi.ca/ergast/f1/2026/results.json?limit=100&offset=0",
+            200,
+            "{\"MRData\":{\"limit\":\"100\",\"offset\":\"0\",\"total\":\"150\",\"RaceTable\":{\"Races\":[{\"season\":\"2026\",\"round\":\"1\",\"raceName\":\"Australian Grand Prix\",\"Results\":[{\"position\":\"1\",\"points\":\"25\",\"Driver\":{\"driverId\":\"norris\",\"code\":\"NOR\",\"givenName\":\"Lando\",\"familyName\":\"Norris\"},\"Constructor\":{\"constructorId\":\"mclaren\",\"name\":\"McLaren\"}}]}]}}}",
+        )
+        sportsdesk.win32.NetStubControl.stub_text(
+            "https://api.jolpi.ca/ergast/f1/2026/results.json?limit=100&offset=100",
+            200,
+            "{\"MRData\":{\"limit\":\"100\",\"offset\":\"100\",\"total\":\"150\",\"RaceTable\":{\"Races\":[{\"season\":\"2026\",\"round\":\"2\",\"raceName\":\"Chinese Grand Prix\",\"Results\":[{\"position\":\"1\",\"points\":\"25\",\"Driver\":{\"driverId\":\"norris\",\"code\":\"NOR\",\"givenName\":\"Lando\",\"familyName\":\"Norris\"},\"Constructor\":{\"constructorId\":\"mclaren\",\"name\":\"McLaren\"}}]}]}}}",
+        )
+        sportsdesk.win32.NetStubControl.stub_text(
+            "https://api.jolpi.ca/ergast/f1/2026/sprint.json?limit=100&offset=0",
+            200,
+            "{\"MRData\":{\"limit\":\"100\",\"offset\":\"0\",\"total\":\"20\",\"RaceTable\":{\"Races\":[{\"season\":\"2026\",\"round\":\"2\",\"raceName\":\"Chinese Grand Prix\",\"SprintResults\":[{\"position\":\"1\",\"points\":\"8\",\"Driver\":{\"driverId\":\"norris\",\"code\":\"NOR\",\"givenName\":\"Lando\",\"familyName\":\"Norris\"},\"Constructor\":{\"constructorId\":\"mclaren\",\"name\":\"McLaren\"}}]}]}}}",
+        )
+        let f1_pg = load_f1_season(mut bridge, mut cache, "2026", true, now_ms + 10_000)?
+        assert(f1_pg.compare_points.len() == 2)
+        assert(f1_pg.compare_points[0].round == 1 && f1_pg.compare_points[0].cumulative_points == 25.0)
+        assert(f1_pg.compare_points[1].round == 2 && f1_pg.compare_points[1].cumulative_points == 58.0)
     }
 }

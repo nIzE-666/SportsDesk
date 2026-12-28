@@ -34,6 +34,7 @@ pub enum ImageEvt {
         width: u32
         height: u32
         rgba: Vec<u8>
+        fit_mode: u32 = 0
     }
     Failed {
         url: str
@@ -44,52 +45,45 @@ pub enum ImageEvt {
 // Image URL SSRF / Safety Validation
 // ---------------------------------------------------------------------------
 
-priv fn is_private_ipv4_172(host: str) -> bool {
-    if !host.starts_with("172.") {
+priv fn is_ascii_hex_digits(s: str) -> bool {
+    if s.is_empty() {
         return false
     }
-    let tail_v: view str = host[4..]
-    let tail = tail_v.to_owned()
-    let .Some(dot_idx) = (try tail.find(".")).ok() else {
-        return false
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        let ok = (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+        if !ok {
+            return false
+        }
     }
-    if dot_idx == 0 {
-        return false
-    }
-    let oct_v: view str = tail[0..dot_idx]
-    let oct_str = oct_v.to_owned()
-    let .Some(oct) = (try std.num.parse_u64(oct_str)).ok() else {
-        return false
-    }
-    oct >= 16 && oct <= 31
+    true
 }
 
-priv fn is_unsafe_ipv6_host(inner: str) -> bool {
-    if inner.is_empty() {
+priv fn is_numeric_ip_segment(seg: str) -> bool {
+    if seg.is_empty() {
+        return false
+    }
+    if is_ascii_digits(seg) {
         return true
     }
-    if inner == "::1"
-        || inner == "::"
-        || inner == "0:0:0:0:0:0:0:1"
-        || inner == "0:0:0:0:0:0:0:0"
-    {
-        return true
-    }
-    if inner.starts_with("fe8")
-        || inner.starts_with("fe9")
-        || inner.starts_with("fea")
-        || inner.starts_with("feb")
-        || inner.starts_with("fc")
-        || inner.starts_with("fd")
-        || inner.starts_with("::ffff:")
-        || inner.contains("127.")
-        || inner.contains("10.")
-        || inner.contains("192.168.")
-        || inner.contains("169.254.")
-    {
-        return true
+    if seg.len() > 2 && seg.byte(0) == '0' && (seg.byte(1) == 'x' || seg.byte(1) == 'X') {
+        let tail_v: view str = seg[2..]
+        return is_ascii_hex_digits(tail_v.to_owned())
     }
     false
+}
+
+priv fn is_numeric_ip_host(host: str) -> bool {
+    let segs = host.split(".")
+    if segs.is_empty() {
+        return true
+    }
+    for seg in segs {
+        if !is_numeric_ip_segment(seg) {
+            return false
+        }
+    }
+    true
 }
 
 priv fn is_unsafe_image_host(raw_host: str) -> bool {
@@ -115,17 +109,13 @@ priv fn is_unsafe_image_host(raw_host: str) -> bool {
         || host.ends_with(".internal")
         || host == "::1"
         || host == "[::1]"
-        || host == "0.0.0.0"
-        || host.starts_with("0.")
-        || host.starts_with("127.")
-        || host.starts_with("10.")
-        || host.starts_with("192.168.")
-        || host.starts_with("169.254.")
-        || is_private_ipv4_172(host)
     {
         return true
     }
     if !host.contains(".") {
+        return true
+    }
+    if is_numeric_ip_host(host) {
         return true
     }
     false
@@ -133,8 +123,8 @@ priv fn is_unsafe_image_host(raw_host: str) -> bool {
 
 /// Validates that `url` is a safe public `https://` or `http://` image URL:
 /// length `10..=1024`, zero whitespace/control chars/backslash/userinfo, and rejects
-/// loopback/private/link-local hosts (`localhost`, `127.`, `10.`, `192.168.`, `169.254.`,
-/// `172.16-31.`, `::1`, `[::1]`, `0.0.0.0`) to prevent local SSRF.
+/// all bracketed IPv6 literals, all numeric/octal/hex IPv4 literals, and local hosts
+/// (`localhost`, `*.localhost`, `*.local`, `*.internal`) to prevent local SSRF.
 pub fn is_safe_image_url(url: str) -> bool {
     let n = url.len()
     if n < 10 || n > 1024 {
@@ -177,25 +167,8 @@ pub fn is_safe_image_url(url: str) -> bool {
         return false
     }
 
-    if auth.starts_with("[") {
-        let .Some(close_idx) = (try auth.find("]")).ok() else {
-            return false
-        }
-        let inner_v: view str = auth[1..close_idx]
-        let inner = inner_v.to_owned()
-        if is_unsafe_ipv6_host(inner) {
-            return false
-        }
-        if close_idx + 1 < auth.len() {
-            if auth.byte(close_idx + 1) != ':' {
-                return false
-            }
-            let port_v: view str = auth[(close_idx + 2)..]
-            if !is_ascii_digits(port_v.to_owned()) {
-                return false
-            }
-        }
-        return true
+    if auth.starts_with("[") || auth.contains("[") || auth.contains("]") {
+        return false
     }
 
     let host = if (try auth.find(":")).ok() is .Some(colon_idx) {
@@ -273,7 +246,7 @@ pub fn fetch_and_decode_image(
         headers: [
             sportsdesk.win32.NetHeader {
                 name: "Accept"
-                value: "image/webp,image/png,image/jpeg,image/*;q=0.8"
+                value: "image/png,image/jpeg,image/gif,image/webp;q=0.8,image/*;q=0.5"
             }
         ]
         timeout_ms: IMAGE_TIMEOUT_MS
@@ -320,6 +293,7 @@ priv fn clear_image_disk_cache(data_dir: str) needs { std.sys.Fs } {
 
 priv fn image_evt_from_decoded(
     url: str,
+    fit_mode: u32,
     move decoded_opt: Option<sportsdesk.win32.DecodedImage>,
 ) -> ImageEvt {
     match move decoded_opt {
@@ -332,6 +306,7 @@ priv fn image_evt_from_decoded(
                 width: w
                 height: h
                 rgba: px
+                fit_mode
             }
         }
         .None => .Failed { url: url.clone() }
@@ -343,12 +318,16 @@ priv fn process_image_fetch(
     data_dir: str,
     req: ImageFetchReq,
     evt_ch: std.sync.Channel<ImageEvt>,
+    stop_flag: std.sync.Shared<std.sync.Mutex<bool>>,
 ) needs {
     std.sys.Fs,
     sportsdesk.win32.NetClient,
     sportsdesk.win32.CryptoHost,
     sportsdesk.win32.ImageDecoder,
 } {
+    if is_stopped(stop_flag) {
+        return
+    }
     if seen.contains(req.url) {
         return
     }
@@ -356,9 +335,59 @@ priv fn process_image_fetch(
         seen.clear()
     }
     let _ = seen.insert(req.url.clone())
+    if is_stopped(stop_flag) {
+        return
+    }
     let decoded_opt = fetch_and_decode_image(data_dir, req)
-    let evt = image_evt_from_decoded(req.url, move decoded_opt)
+    if is_stopped(stop_flag) {
+        return
+    }
+    let evt = image_evt_from_decoded(req.url, req.fit_mode, move decoded_opt)
     let _ = evt_ch.send(move evt)
+}
+
+/// Runs the dedicated background image fetch/decode worker with a cooperative shutdown flag.
+/// Checks `stop_flag` before blocking on `cmd_ch.recv()` and before every image fetch/decode
+/// so application shutdown exits immediately without draining queued image requests.
+pub fn run_image_worker_with_stop(
+    cmd_ch: std.sync.Channel<ImageCmd>,
+    evt_ch: std.sync.Channel<ImageEvt>,
+    data_dir: str,
+    stop_flag: std.sync.Shared<std.sync.Mutex<bool>>,
+) needs {
+    std.sys.Fs,
+    sportsdesk.win32.NetClient,
+    sportsdesk.win32.CryptoHost,
+    sportsdesk.win32.ImageDecoder,
+} {
+    let seen: Set<str> = Set.new()
+    loop {
+        if is_stopped(stop_flag) {
+            break
+        }
+        let recv_res = try cmd_ch.recv()
+        if is_stopped(stop_flag) {
+            break
+        }
+        match recv_res {
+            .Ok(cmd) => {
+                match cmd {
+                    .Shutdown => break
+                    .ClearDiskCache => {
+                        seen.clear()
+                        clear_image_disk_cache(data_dir)
+                    }
+                    .Fetch(req) => {
+                        if is_stopped(stop_flag) {
+                            break
+                        }
+                        process_image_fetch(mut seen, data_dir, req, evt_ch, stop_flag)
+                    }
+                }
+            }
+            .Err(_) => break
+        }
+    }
 }
 
 /// Runs the dedicated background image fetch/decode worker without blocking `IoActor`.
@@ -374,23 +403,7 @@ pub fn run_image_worker(
     sportsdesk.win32.CryptoHost,
     sportsdesk.win32.ImageDecoder,
 } {
-    let seen: Set<str> = Set.new()
-    loop {
-        let recv_res = try cmd_ch.recv()
-        match recv_res {
-            .Ok(cmd) => {
-                match cmd {
-                    .Shutdown => break
-                    .ClearDiskCache => {
-                        seen.clear()
-                        clear_image_disk_cache(data_dir)
-                    }
-                    .Fetch(req) => {
-                        process_image_fetch(mut seen, data_dir, req, evt_ch)
-                    }
-                }
-            }
-            .Err(_) => break
-        }
-    }
+    let stop_flag = std.sync.Shared.new_mutex<bool>(false)
+    defer std.sync.Shared.release_mutex(move stop_flag)
+    run_image_worker_with_stop(cmd_ch, evt_ch, data_dir, stop_flag)
 }

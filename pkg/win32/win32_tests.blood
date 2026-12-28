@@ -245,6 +245,22 @@ test "net client stub routing and call capture" {
     }
 }
 
+test "http abort_all is safe no-op with zero active requests" {
+    provide { Win32Sys, NetClient.WinHttp } {
+        Win32Sys.http_abort_all()
+        NetClient.abort_all()
+        Win32Sys.http_abort_all()
+    }
+    provide { NetClient.Stub } {
+        NetClient.abort_all()
+        NetStubControl.stub_text("https://api.example.com/ping", 200, "pong")
+        let res = NetClient.request(NetRequest { url: "https://api.example.com/ping" })?
+        assert res.status == 200
+        assert std.text.from_utf8(res.body)? == "pong"
+        NetClient.abort_all()
+    }
+}
+
 test "memory secret store desktop host audio silent and video stub" {
     provide { SecretStore.Memory, DesktopHost.Memory, AudioOut.Silent, VideoHost.Stub } {
         // SecretStore.Memory

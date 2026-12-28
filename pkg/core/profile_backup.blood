@@ -863,7 +863,7 @@ priv fn parse_epoch_ms_field(c: std.json.Cursor, key: str) -> Option<i64> {
 }
 
 priv fn push_spoiler_entry(mut entries: Vec<sportsdesk.domain.SpoilerEntry>, key: str, hidden_at_ms: i64) {
-    let k = key.trim()
+    let k = sportsdesk.domain.normalize_spoiler_key(key)
     if k.is_empty() { return }
     for i in 0u64..entries.len() {
         if entries[i].key == k {
@@ -2261,9 +2261,15 @@ pub fn import_diary_json_file(
         fail .TooLarge
     }
     if parse_diary_tolerant(raw) is .Some(d) {
+        if std.json.encode(d).len() > sportsdesk.domain.MAX_DIARY_BYTES {
+            fail .TooLarge
+        }
         return d
     }
     if (try sportsdesk.domain.DiaryStore.from_json(raw)).ok() is .Some(d) {
+        if std.json.encode(d).len() > sportsdesk.domain.MAX_DIARY_BYTES {
+            fail .TooLarge
+        }
         return d
     }
     fail .InvalidJson("Файл дневника имеет некорректный формат JSON.")
@@ -2281,6 +2287,7 @@ pub fn save_profile(
     }
 
     let clean = bundle.clone()
+    clean.migrated_v23_mirror = true
     let kept: Vec<ProfileEntry> = []
     for e in clean.raw_extra_settings {
         if sportsdesk.domain.is_allowed_profile_key(e.key) {

@@ -433,7 +433,130 @@ priv struct ScoredSearch {
     item: SearchItem
 }
 
-/// Queries the search index with Cyrillic `ё->е` + diacritic folding and relevance scoring.
+priv fn transliterate_cyrillic_to_latin(folded: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(folded.len() + 8)
+    let changed = false
+    for raw in folded.chars() {
+        let rep = match raw {
+            0x0430 => "a"
+            0x0431 => "b"
+            0x0432 => "v"
+            0x0433 => "g"
+            0x0434 => "d"
+            0x0435 => "e"
+            0x0436 => "zh"
+            0x0437 => "z"
+            0x0438 => "i"
+            0x0439 => "y"
+            0x043A => "k"
+            0x043B => "l"
+            0x043C => "m"
+            0x043D => "n"
+            0x043E => "o"
+            0x043F => "p"
+            0x0440 => "r"
+            0x0441 => "s"
+            0x0442 => "t"
+            0x0443 => "u"
+            0x0444 => "f"
+            0x0445 => "h"
+            0x0446 => "ts"
+            0x0447 => "ch"
+            0x0448 => "sh"
+            0x0449 => "shch"
+            0x044A => ""
+            0x044B => "y"
+            0x044C => ""
+            0x044D => "e"
+            0x044E => "yu"
+            0x044F => "ya"
+            _ => ""
+        }
+        if raw >= 0x0430 && raw <= 0x044F {
+            changed = true
+            if !rep.is_empty() {
+                out.push_str(rep)
+            }
+        } else {
+            let _ = out.push_scalar(raw)
+        }
+    }
+    if !changed { return "" }
+    out.into_str() ?? ""
+}
+
+priv fn search_cyrillic_alt_query(norm_q: str) -> str {
+    let canon = canonical_team_name(norm_q)
+    if !canon.is_empty() && canon != norm_q {
+        return canon
+    }
+    let aliased = match norm_q {
+        "реал" => "real"
+        "барса" => "barcelona"
+        "бавария" => "bayern"
+        "сити" => "city"
+        "юнайтед" => "united"
+        "псж" => "psg"
+        "интер" => "inter"
+        "милан" => "milan"
+        "ювентус" => "juventus"
+        "тоттенхэм" | "тоттенхем" => "tottenham"
+        "атлетико" => "atletico"
+        "дортмунд" => "dortmund"
+        "борусссия" | "боруссия" => "borussia"
+        "наполи" => "napoli"
+        "рома" => "roma"
+        "феррари" => "ferrari"
+        "макларен" => "mclaren"
+        "мерседес" => "mercedes"
+        "ред булл" => "red bull"
+        "астон мартин" => "aston martin"
+        "уильямс" | "вильямс" => "williams"
+        "ферстаппен" => "verstappen"
+        "леклер" => "leclerc"
+        "норрис" => "norris"
+        "пиастри" => "piastri"
+        "хэмилтон" | "хемилтон" => "hamilton"
+        "расселл" | "рассел" => "russell"
+        _ => ""
+    }
+    if !aliased.is_empty() {
+        return aliased
+    }
+    transliterate_cyrillic_to_latin(norm_q)
+}
+
+priv fn score_search_variant(
+    q_norm: str,
+    q_words: [str],
+    n_title: str,
+    n_alias: str,
+    combined: str,
+) -> u64 {
+    if q_norm.is_empty() { return 0 }
+    let all_match = for w in q_words {
+        if !w.is_empty() && !combined.contains(w) { break false }
+    } else {
+        true
+    }
+    if !all_match { return 0 }
+    if n_title == q_norm {
+        100
+    } else if n_title.starts_with(q_norm) {
+        70
+    } else if n_title.contains(q_norm) {
+        45
+    } else if n_alias.starts_with(q_norm) {
+        35
+    } else if n_alias.contains(q_norm) {
+        25
+    } else {
+        15
+    }
+}
+
+/// Queries the search index with Cyrillic `ё->е` + diacritic folding, Russian club/F1 aliases,
+/// Cyrillic-to-Latin transliteration fallback, and relevance scoring.
 pub fn SearchIndex.query(idx: SearchIndex, q: str, limit: u64) -> Vec<SearchItem> {
     if limit == 0 { return [] }
     let norm_q = fold_text(q)
@@ -449,6 +572,8 @@ pub fn SearchIndex.query(idx: SearchIndex, q: str, limit: u64) -> Vec<SearchItem
     }
 
     let words = norm_q.split(" ")
+    let alt_q = search_cyrillic_alt_query(norm_q)
+    let alt_words = if !alt_q.is_empty() && alt_q != norm_q { alt_q.split(" ") } else { [] }
     let scored: Vec<ScoredSearch> = []
     for it in idx.items {
         let n_title = fold_text(it.title)
@@ -456,26 +581,14 @@ pub fn SearchIndex.query(idx: SearchIndex, q: str, limit: u64) -> Vec<SearchItem
         let n_alias = fold_text(it.aliases)
         let combined = "$n_title $n_sub $n_alias"
 
-        let all_match = for w in words {
-            if !w.is_empty() && !combined.contains(w) { break false }
+        let s_primary = score_search_variant(norm_q, words.view_of(), n_title, n_alias, combined)
+        let s_alt = if !alt_words.is_empty() {
+            score_search_variant(alt_q, alt_words.view_of(), n_title, n_alias, combined)
         } else {
-            true
+            0u64
         }
-        if !all_match { continue }
-
-        let score: u64 = if n_title == norm_q {
-            100
-        } else if n_title.starts_with(norm_q) {
-            70
-        } else if n_title.contains(norm_q) {
-            45
-        } else if n_alias.starts_with(norm_q) {
-            35
-        } else if n_alias.contains(norm_q) {
-            25
-        } else {
-            15
-        }
+        let score = if s_primary >= s_alt { s_primary } else { s_alt }
+        if score == 0u64 { continue }
         scored.push(ScoredSearch {
             score
             item: it.clone()

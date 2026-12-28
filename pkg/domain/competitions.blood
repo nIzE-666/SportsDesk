@@ -158,20 +158,119 @@ pub fn find_competition_by_espn(slug: str) -> Option<Competition> {
     .None
 }
 
-/// Maps LiveScore `(CompD, CompN)` pair to a SportsDesk competition ID.
+priv fn is_lower_division_stage(folded: str) -> bool {
+    if folded.is_empty() { return false }
+    folded.contains("hypermotion")
+        || folded.contains("segunda")
+        || folded.contains("2 bundesliga")
+        || folded.contains("bundesliga 2")
+        || folded.contains("ligue 2")
+        || folded.contains("laliga 2")
+        || folded.contains("la liga 2")
+        || folded.contains("premier league 2")
+        || folded.contains("next pro")
+        || folded.contains("2nd division")
+        || folded.contains("second division")
+        || folded.contains("u16")
+        || folded.contains("u17")
+        || folded.contains("u18")
+        || folded.contains("primavera")
+        || folded.contains("club world cup")
+        || folded.contains("futsal")
+        || folded.contains("beach")
+}
+
+/// Maps LiveScore `(CompD/Cnm, CompN/Snm)` pair to a SportsDesk competition ID,
+/// rejecting women's, youth, reserve, and 2nd-division stages.
 pub fn find_competition_id_by_livescore(comp_d: str, comp_n: str) -> Option<str> {
-    let group = ascii_lower(comp_d.trim())
-    let name = ascii_lower(comp_n.trim())
-    if name == "world cup" { return .Some("l_1XLtP0") }
-    if group == "england" && name == "premier league" { return .Some("l_4WFCIZ") }
-    if group == "spain" && (name == "laliga" || name == "la liga") { return .Some("l_0ErfuF") }
-    if group == "italy" && name == "serie a" { return .Some("l_0ALvwF") }
-    if group == "germany" && name == "bundesliga" { return .Some("l_1Isor4") }
-    if group == "france" && name == "ligue 1" { return .Some("l_3FJFUl") }
-    if group == "usa" && name == "mls" { return .Some("l_0eg6C9") }
-    if group == "uefa" && name == "champions league" { return .Some("l_0bfbkO") }
-    if group == "uefa" && name == "europa league" { return .Some("l_38d9HA") }
-    if group == "uefa" && name == "conference league" { return .Some("l_2WZ2tt") }
+    if is_women_or_youth_team(comp_d) || is_women_or_youth_team(comp_n) {
+        return .None
+    }
+    let group = fold_text(comp_d)
+    let name = fold_text(comp_n)
+    if is_lower_division_stage(group) || is_lower_division_stage(name) {
+        return .None
+    }
+
+    if name == "world cup"
+        || name == "fifa world cup"
+        || ((group == "world cup" || group == "fifa world cup")
+            && !name.contains("qualif"))
+    {
+        return .Some("l_1XLtP0")
+    }
+    if group == "england" && (name == "premier league" || name == "english premier league") {
+        return .Some("l_4WFCIZ")
+    }
+    if group == "spain"
+        && (name == "laliga"
+            || name == "la liga"
+            || name == "laliga ea sports"
+            || name == "la liga ea sports"
+            || name.starts_with("laliga ea sports")
+            || name.starts_with("la liga ea sports")
+            || name == "primera division")
+    {
+        return .Some("l_0ErfuF")
+    }
+    if group == "italy"
+        && (name == "serie a"
+            || name == "serie a enilive"
+            || name.starts_with("serie a enilive")
+            || name == "serie a tim")
+    {
+        return .Some("l_0ALvwF")
+    }
+    if group == "germany" && name == "bundesliga" {
+        return .Some("l_1Isor4")
+    }
+    if group == "france"
+        && (name == "ligue 1"
+            || name == "ligue 1 mcdonald"
+            || name == "ligue 1 mcdonald s"
+            || name.starts_with("ligue 1 mcdonald")
+            || name == "ligue 1 uber eats")
+    {
+        return .Some("l_3FJFUl")
+    }
+    if (group == "usa" || group == "united states")
+        && (name == "mls"
+            || name == "major league soccer"
+            || name.starts_with("mls ")
+            || name.starts_with("major league soccer"))
+    {
+        return .Some("l_0eg6C9")
+    }
+
+    let is_euro_group = group == "uefa" || group == "europe"
+    if group == "champions league"
+        || group == "uefa champions league"
+        || (is_euro_group && (name == "champions league" || name == "uefa champions league"))
+        || name == "uefa champions league"
+    {
+        return .Some("l_0bfbkO")
+    }
+    if group == "europa league"
+        || group == "uefa europa league"
+        || (is_euro_group && (name == "europa league" || name == "uefa europa league"))
+        || name == "uefa europa league"
+    {
+        return .Some("l_38d9HA")
+    }
+    if group == "conference league"
+        || group == "europa conference league"
+        || group == "uefa conference league"
+        || group == "uefa europa conference league"
+        || (is_euro_group
+            && (name == "conference league"
+                || name == "europa conference league"
+                || name == "uefa conference league"
+                || name == "uefa europa conference league"))
+        || name == "uefa conference league"
+        || name == "uefa europa conference league"
+    {
+        return .Some("l_2WZ2tt")
+    }
     .None
 }
 
@@ -193,15 +292,20 @@ pub fn is_followed_competition_name(name: str) -> bool {
         | "england premier league"
         | "la liga"
         | "laliga"
+        | "laliga ea sports"
+        | "la liga ea sports"
         | "spanish la liga"
         | "spain la liga"
         | "serie a"
+        | "serie a enilive"
         | "italian serie a"
         | "italy serie a"
         | "bundesliga"
         | "german bundesliga"
         | "germany bundesliga"
         | "ligue 1"
+        | "ligue 1 mcdonald's"
+        | "ligue 1 mcdonald"
         | "french ligue 1"
         | "france ligue 1"
         | "mls"
