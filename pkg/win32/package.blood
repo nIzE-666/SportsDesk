@@ -29,6 +29,7 @@ Package {
                 "comdlg32"
                 "ole32"
                 "uuid"
+                "windowscodecs"
             ]
         }
     }

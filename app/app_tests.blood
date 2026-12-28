@@ -488,3 +488,148 @@ test "P0/P1/P2 audit fixes: ambient volume, F1 latest podium isolation + telemet
     step_headless(s, mut w, draw_main_window)
     assert(w.slab.v.decl.len() > 20u64)
 }
+
+test "resolve_team_logo, GPU image lookup helpers, f1_driver_headshot_url, and collect_needed_image_requests" {
+    let s = AppState.initial_live()
+    s.settings.favorite_team_ids = ["t_ars"]
+    s.settings.team_catalogue = [
+        sportsdesk.domain.TeamRef { id: "t_ars", name: "Arsenal", logo_url: "https://img.test/clubs/arsenal.png" }
+        sportsdesk.domain.TeamRef { id: "t_cat", name: "Catalogue FC", logo_url: "https://img.test/clubs/cat.png" }
+    ]
+    s.all_matches = [
+        sportsdesk.domain.Match {
+            id: "m_all_1"
+            competition_id: "l_4WFCIZ"
+            home: sportsdesk.domain.TeamRef { id: "t_che", name: "Chelsea", logo_url: "https://img.test/clubs/chelsea.png" }
+            away: sportsdesk.domain.TeamRef { id: "t_liv", name: "Liverpool", logo_url: "" }
+        }
+    ]
+    s.matches = [
+        sportsdesk.domain.Match {
+            id: "m_comp_1"
+            competition_id: "l_4WFCIZ"
+            home: sportsdesk.domain.TeamRef { id: "t_liv", name: "Liverpool", logo_url: "https://img.test/clubs/liverpool.png" }
+            away: sportsdesk.domain.TeamRef { id: "t_mci", name: "Man City", logo_url: "" }
+        }
+    ]
+    s.standings = [
+        sportsdesk.domain.StandingRow {
+            position: 1u64
+            team_id: "t_mci"
+            team_name: "Man City"
+            logo_url: "https://img.test/clubs/mancity.png"
+            played: 10u64
+            won: 8u64
+            drawn: 1u64
+            lost: 1u64
+            goals_for: 24u64
+            goals_against: 8u64
+            goal_diff: 16
+            points: 25u64
+        }
+    ]
+    s.players = [
+        sportsdesk.domain.PlayerSeasonStat {
+            player_id: "p_saka"
+            name: "Bukayo Saka"
+            team_id: "t_ars"
+            team_name: "Arsenal"
+            appearances: 20u64
+            minutes: 1700u64
+            goals: 12u64
+            assists: 9u64
+            photo_url: "https://img.test/players/saka.png"
+        }
+    ]
+    s.f1_openf1_drivers = [
+        sportsdesk.domain.F1OpenF1Driver {
+            driver_number: 4u64
+            acronym: "NOR"
+            full_name: "Lando NORRIS"
+            team_name: "McLaren"
+            team_colour: "FF8000"
+            headshot_url: "https://img.test/f1/norris.png"
+        }
+        sportsdesk.domain.F1OpenF1Driver {
+            driver_number: 1u64
+            acronym: "VER"
+            full_name: "Max VERSTAPPEN"
+            team_name: "Red Bull"
+            team_colour: "1E41FF"
+            headshot_url: "https://img.test/f1/verstappen.png"
+        }
+    ]
+    s.kino_channels = [
+        sportsdesk.domain.KinoChannel {
+            id: 101u64
+            title: "Match TV"
+            slug: "match-tv"
+            logo_url: "https://img.test/tv/matchtv.png"
+            is_sport: true
+        }
+    ]
+
+    // 1. resolve_team_logo precedence: fallback -> catalogue -> all_matches -> matches -> standings -> ""
+    assert(s.resolve_team_logo("t_ars", "  https://img.test/override.png  ") == "https://img.test/override.png")
+    assert(s.resolve_team_logo("t_ars", "") == "https://img.test/clubs/arsenal.png")
+    assert(s.resolve_team_logo("t_che", "") == "https://img.test/clubs/chelsea.png")
+    assert(s.resolve_team_logo("t_liv", "") == "https://img.test/clubs/liverpool.png")
+    assert(s.resolve_team_logo("t_mci", "") == "https://img.test/clubs/mancity.png")
+    assert(s.resolve_team_logo("t_unknown", "") == "")
+
+    // 2. f1_driver_headshot_url matching by acronym, full_name, and driver_id
+    assert(s.f1_driver_headshot_url("", "nor", "") == "https://img.test/f1/norris.png")
+    assert(s.f1_driver_headshot_url("", "", "Lando Norris") == "https://img.test/f1/norris.png")
+    assert(s.f1_driver_headshot_url("max_verstappen", "", "Макс Ферстаппен") == "https://img.test/f1/verstappen.png")
+    assert(s.f1_driver_headshot_url("unknown_drv", "UNK", "Nobody") == "")
+
+    // 3. GPU image lookup helpers & collect_needed_image_requests (CONTAIN vs COVER_TOP, skips already loaded)
+    let loaded_id = ui.ImageId.external(ui.ExternalSlot { raw: 1u32 })
+    assert(!loaded_id.is_none())
+    s.loaded_images.insert("https://img.test/clubs/arsenal.png", loaded_id)
+    s.mini_images.insert("https://img.test/clubs/chelsea.png", loaded_id)
+
+    assert(s.team_image("t_ars", "") == .Some(loaded_id))
+    assert(s.team_image("t_che", "").is_none())
+    assert(s.mini_team_image("t_che", "") == .Some(loaded_id))
+    assert(s.mini_team_image("t_ars", "").is_none())
+
+    let reqs = s.collect_needed_image_requests()
+    let has_ars = false
+    let liv_mode: Option<u32> = .None
+    let saka_mode: Option<u32> = .None
+    let nor_mode: Option<u32> = .None
+    let tv_mode: Option<u32> = .None
+    for req in reqs {
+        assert(req.target_size == 96u32)
+        if req.url == "https://img.test/clubs/arsenal.png" { has_ars = true }
+        if req.url == "https://img.test/clubs/liverpool.png" { liv_mode = .Some(req.fit_mode) }
+        if req.url == "https://img.test/players/saka.png" { saka_mode = .Some(req.fit_mode) }
+        if req.url == "https://img.test/f1/norris.png" { nor_mode = .Some(req.fit_mode) }
+        if req.url == "https://img.test/tv/matchtv.png" { tv_mode = .Some(req.fit_mode) }
+    }
+    assert(!has_ars)
+    assert(liv_mode == .Some(sportsdesk.win32.IMAGE_FIT_CONTAIN))
+    assert(tv_mode == .Some(sportsdesk.win32.IMAGE_FIT_CONTAIN))
+    assert(saka_mode == .Some(sportsdesk.win32.IMAGE_FIT_COVER_TOP))
+    assert(nor_mode == .Some(sportsdesk.win32.IMAGE_FIT_COVER_TOP))
+
+    // 4. Visual helpers (club_crest_image, player_photo_avatar, channel_logo_badge) render both GPU image & fallback cleanly
+    let w = ui.Scene.open<Msg>(256, 400.0, 400.0)
+    step_headless(s, mut w, draw_image_helpers_test)
+    assert(w.slab.v.decl.len() >= 10u64)
+}
+
+priv fn draw_image_helpers_test(s: AppState, mut v: ui.View<Msg>) {
+    let p = s.current_palette()
+    let id = ui.ImageId.external(ui.ExternalSlot { raw: 1u32 })
+    v.col("img_test_root", ui.Box { gap: 8.0 }) { mut v =>
+        club_crest_image(mut v, "crest_lg", "Arsenal", .Some(id), 48.0, p.accent, p)
+        club_crest_image(mut v, "crest_sm", "Arsenal", .Some(id), 24.0, p.accent, p)
+        club_crest_image(mut v, "crest_fb", "Arsenal", .None, 32.0, p.accent, p)
+        player_photo_avatar(mut v, "pl_img", "Букайо Сака", .Some(id), 40.0, p.accent, p)
+        player_photo_avatar(mut v, "pl_fb", "Букайо Сака", .None, 40.0, p.accent, p)
+        channel_logo_badge(mut v, "ch_img", "Матч ТВ", .Some(id), 40.0, p)
+        channel_logo_badge(mut v, "ch_fb", "Матч ТВ", .None, 40.0, p)
+    }
+}

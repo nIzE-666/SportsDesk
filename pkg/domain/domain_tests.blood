@@ -1263,7 +1263,115 @@ test "extended settings policy master switch and home profile prefix" {
 
     let fp = FavoritePlayer { id: "p_saka", name: "Bukayo Saka", team_id: "t_ars", team_name: "Arsenal" }
     assert fp.id == "p_saka"
+    assert fp.photo_url == ""
 
     assert is_allowed_profile_key("sportsdesk.home.hideInterest")
     assert !is_allowed_profile_key("sportsdesk.home.token")
+}
+
+test "image URL extraction normalization and preservation across football and F1 parsers" {
+    // PitchAPI matches & detail: image_url, logo_url, logoUrl, crest, protocol-relative "//..."
+    let pitch_json = r#"{"data":{"league":{"id":"l_4WFCIZ","name":"Premier League","season":"2025/2026"},"matches":[{"id":"pm_img1","date":"2026-04-14","time_utc":"2026-04-14T18:00:00Z","status":"scheduled","home_team":{"id":"t1","name":"FC Arsenal","image_url":"//cdn.pitch.test/arsenal.png"},"away_team":{"id":"t2","name":"Chelsea FC","crest":"https://cdn.pitch.test/chelsea.png"}},{"id":"pm_img2","date":"2026-04-14","time_utc":"2026-04-14T19:00:00Z","status":"scheduled","home_team":{"id":"t3","name":"Liverpool","logoUrl":"https://cdn.pitch.test/liv.png"},"away_team":{"id":"t4","name":"Brighton","logo_url":"//cdn.pitch.test/bri.png"}}]}}"#
+    let pms = parse_pitch_matches(pitch_json)
+    assert pms.len() == 2
+    assert pms[0].home.logo_url == "https://cdn.pitch.test/arsenal.png"
+    assert pms[0].away.logo_url == "https://cdn.pitch.test/chelsea.png"
+    assert pms[1].home.logo_url == "https://cdn.pitch.test/liv.png"
+    assert pms[1].away.logo_url == "https://cdn.pitch.test/bri.png"
+
+    let pitch_det_json = r#"{"data":{"match":{"id":"pd_img","status":"finished","home_team":{"id":"h","name":"Arsenal","imageUrl":"//cdn.pitch.test/ars.png"},"away_team":{"id":"a","name":"Liverpool","logo":"https://cdn.pitch.test/liv.png"},"score_home":2,"score_away":1}}}"#
+    let .Some(pdet) = parse_pitch_match_detail(pitch_det_json) else { assert false }
+    assert pdet.fixture.home.logo_url == "https://cdn.pitch.test/ars.png"
+    assert pdet.fixture.away.logo_url == "https://cdn.pitch.test/liv.png"
+
+    // ESPN scoreboard logos[] fallback + LiveScore Img & backfill during merge
+    let espn_json = r#"{"leagues":[{"slug":"eng.1","name":"Premier League"}],"events":[{"id":"88","date":"2026-04-14T18:00:00Z","status":{"type":{"name":"STATUS_FIRST_HALF","shortDetail":"32'"}},"competitions":[{"competitors":[{"homeAway":"home","score":"1","team":{"id":"359","displayName":"Arsenal","logos":[{"href":"//a.espncdn.com/ars.png"}]}},{"homeAway":"away","score":"0","team":{"id":"363","displayName":"Chelsea","image_url":"https://a.espncdn.com/che.png"}}]}]}]}"#
+    let espn_ms = parse_espn_scoreboard(espn_json)
+    assert espn_ms.len() == 1
+    assert espn_ms[0].home.logo_url == "https://a.espncdn.com/ars.png"
+    assert espn_ms[0].away.logo_url == "https://a.espncdn.com/che.png"
+
+    let base_no_logo = parse_pitch_matches(r#"{"data":{"matches":[{"id":"m_no_logo","date":"2026-04-14","time_utc":"2026-04-14T18:00:00Z","status":"scheduled","home_team":{"id":"t1","name":"FC Arsenal"},"away_team":{"id":"t2","name":"Chelsea FC"}}]}}"#)
+    let merged = merge_live_matches(base_no_logo, espn_ms)
+    assert merged.len() == 1
+    assert merged[0].home.logo_url == "https://a.espncdn.com/ars.png"
+    assert merged[0].away.logo_url == "https://a.espncdn.com/che.png"
+
+    // PitchAPI lineups: slot-level and nested player photo_url extraction
+    let lu_json = r#"{"data":{"home":{"formation":"4-3-3","starting_xi":[{"id":"p1","name":"Bukayo Saka","photo_url":"//cdn.pitch.test/saka.png"},{"shirt_number":"8","player":{"id":"p2","name":"Martin Odegaard","imageUrl":"https://cdn.pitch.test/odegaard.png"}}],"substitutes":[{"id":"p3","name":"Leandro Trossard","avatar":"https://cdn.pitch.test/trossard.png"}]},"away":{"formation":"4-2-3-1","starting_xi":[{"player":{"id":"p4","name":"Mo Salah","photo":"//cdn.pitch.test/salah.png"}}],"substitutes":[]}}}"#
+    let .Some(lu) = parse_pitch_lineups(lu_json, "m_lu_img") else { assert false }
+    assert lu.home_starters.len() == 2
+    assert lu.home_starters[0].photo_url == "https://cdn.pitch.test/saka.png"
+    assert lu.home_starters[1].photo_url == "https://cdn.pitch.test/odegaard.png"
+    assert lu.home_subs[0].photo_url == "https://cdn.pitch.test/trossard.png"
+    assert lu.away_starters[0].photo_url == "https://cdn.pitch.test/salah.png"
+
+    // LiveScore lineups: photo_url, nested player image_url, and Img fallback
+    let ls_lu_json = r#"{"Lu":[{"Tnb":1,"Fo":"4-3-3","Ps":[{"Pid":"p1","Snm":"Raya","Snu":22,"Pos":1,"photoUrl":"//cdn.ls.test/raya.png"},{"Pid":"p2","Snm":"Saliba","Snu":2,"Pos":2,"player":{"image_url":"https://cdn.ls.test/saliba.png"}}]},{"Tnb":2,"Fo":"4-2-3-1","Ps":[{"Pid":"p9","Snm":"Alisson","Snu":1,"Pos":1,"Img":"players/alisson.png"}]}]}"#
+    let .Some(ls_lu) = parse_livescore_lineups(ls_lu_json, "livescore:77") else { assert false }
+    assert ls_lu.home_starters[0].photo_url == "https://cdn.ls.test/raya.png"
+    assert ls_lu.home_starters[1].photo_url == "https://cdn.ls.test/saliba.png"
+    assert ls_lu.away_starters[0].photo_url == "https://lsm-static-prod.livescore.com/medium/players/alisson.png"
+
+    // ESPN summary roster headshot.href into LineupPlayer.photo_url
+    let espn_sum_json = r#"{"header":{"id":"704629","competitions":[{"date":"2026-11-24T12:15:00Z","status":{"type":{"state":"in","name":"STATUS_FIRST_HALF"}},"competitors":[{"homeAway":"home","score":"1","team":{"id":"359","displayName":"Arsenal","logo":"//a.espncdn.com/ars.png"}},{"homeAway":"away","score":"0","team":{"id":"363","displayName":"Chelsea","logo":"https://a.espncdn.com/che.png"}}]}]},"rosters":[{"homeAway":"home","formation":"4-3-3","team":{"displayName":"Arsenal"},"roster":[{"starter":true,"jersey":"7","athlete":{"id":"7","displayName":"Bukayo Saka","headshot":{"href":"//a.espncdn.com/saka.png"}}}]},{"homeAway":"away","formation":"4-2-3-1","team":{"displayName":"Chelsea"},"roster":[{"starter":true,"jersey":"20","athlete":{"id":"20","displayName":"Cole Palmer","headshot":"https://a.espncdn.com/palmer.png"}}]}]}"#
+    let .Some(espn_det) = parse_espn_summary(espn_sum_json, "espn:704629") else { assert false }
+    assert espn_det.fixture.home.logo_url == "https://a.espncdn.com/ars.png"
+    if espn_det.lineups is .Some(espn_lu) {
+        assert espn_lu.home_starters[0].photo_url == "https://a.espncdn.com/saka.png"
+        assert espn_lu.away_starters[0].photo_url == "https://a.espncdn.com/palmer.png"
+    } else {
+        assert false
+    }
+
+    // PitchAPI match players, SportScore topscorers, and aggregate_player_season photo preservation
+    let pl_json = r#"{"data":{"home":[{"player_id":"p_saka","name":"Bukayo Saka","team_id":"t_ars","team_name":"Arsenal","photo_url":"//cdn.pitch.test/saka.png","minutes":90,"goals":1}],"away":[{"player":{"id":"p_sal","name":"Mo Salah","image_url":"https://cdn.pitch.test/salah.png"},"team":{"id":"t_liv","name":"Liverpool"},"stats":{"minutes_played":88,"goals":1}}]}}"#
+    let mpl = parse_pitch_match_players(pl_json)
+    assert mpl.len() == 2
+    assert mpl[0].photo_url == "https://cdn.pitch.test/saka.png"
+    assert mpl[1].photo_url == "https://cdn.pitch.test/salah.png"
+
+    let ts_json = r#"{"data":[{"player_id":"p1","player_name":"Erling Haaland","team_name":"Man City","photoUrl":"//cdn.ss.test/haaland.png","team_logo":"https://cdn.ss.test/mci.png","goals":25},{"player":{"id":"p2","name":"Cole Palmer","avatar":"https://cdn.ss.test/palmer.png"},"team":"Chelsea","goals":18},{"player_id":"p3","player_name":"No Photo","team_name":"Wolves","team_logo":"https://cdn.ss.test/wolves.png","goals":10}]}"#
+    let scorers = parse_sportscore_topscorers(ts_json)
+    assert scorers.len() == 3
+    assert scorers[0].photo_url == "https://cdn.ss.test/haaland.png"
+    assert scorers[1].photo_url == "https://cdn.ss.test/palmer.png"
+    assert scorers[2].photo_url == ""
+
+    let form_pts: Vec<PlayerFormPoint> = [
+        PlayerFormPoint { player_id: "p_saka", match_id: "m1", date: "2026-04-01", opponent: "Chelsea", minutes: 90, goals: 1, assists: 0, rating: 8.0 }
+        PlayerFormPoint { player_id: "p_saka", match_id: "m2", date: "2026-04-08", opponent: "Liverpool", minutes: 90, goals: 2, assists: 1, rating: 9.0, photo_url: "//cdn.pitch.test/saka.png" }
+        PlayerFormPoint { player_id: "p_saka", match_id: "m3", date: "2026-04-14", opponent: "Brighton", minutes: 80, goals: 0, assists: 1, rating: 7.5 }
+    ]
+    let agg = aggregate_player_season(form_pts, "p_saka", "Bukayo Saka", "t_ars", "Arsenal")
+    assert agg.photo_url == "https://cdn.pitch.test/saka.png"
+    assert agg.appearances == 3 && agg.goals == 3
+
+    // SportScore standings: nested team object & row-level image_url/logo_url/crest/team_logo
+    let ss_json = r#"{"tables":[{"rows":[{"pos":1,"team":{"id":"ars","name":"Arsenal","image_url":"//cdn.ss.test/ars.png"},"p":30,"w":22,"d":5,"l":3,"gf":70,"ga":22,"pts":71},{"pos":2,"team":"Liverpool","crest":"https://cdn.ss.test/liv.png","p":30,"w":20,"d":6,"l":4,"gf":65,"ga":28,"pts":66},{"pos":3,"team":"Chelsea","logo_url":"//cdn.ss.test/che.png","p":30,"w":18,"d":6,"l":6,"gf":58,"ga":30,"pts":60}]}]}"#
+    let ss_rows = parse_sportscore_standings(ss_json)
+    assert ss_rows.len() == 3
+    assert ss_rows[0].team_name == "Arsenal" && ss_rows[0].logo_url == "https://cdn.ss.test/ars.png"
+    assert ss_rows[1].team_name == "Liverpool" && ss_rows[1].logo_url == "https://cdn.ss.test/liv.png"
+    assert ss_rows[2].team_name == "Chelsea" && ss_rows[2].logo_url == "https://cdn.ss.test/che.png"
+
+    // OpenF1 drivers: headshot_url extraction, "//..." normalization, and dedup preservation
+    let f1_drv_json = r#"[{"driver_number":4,"name_acronym":"NOR","full_name":"Lando NORRIS","team_name":"McLaren","team_colour":"FF8000","headshot_url":"//media.formula1.com/norris.png"},{"driver_number":1,"name_acronym":"VER","full_name":"Max VERSTAPPEN","team_name":"Red Bull","team_colour":"3671C6","headshot_url":null},{"driver_number":4,"name_acronym":"NOR","full_name":"Lando Norris","team_name":"McLaren","team_colour":"FF8000","headshot_url":null},{"driver_number":1,"name_acronym":"VER","full_name":"Max Verstappen","team_name":"Red Bull Racing","team_colour":"3671C6","headshot_url":"https://media.formula1.com/verstappen.png"}]"#
+    let f1_drvs = parse_openf1_drivers(f1_drv_json)
+    assert f1_drvs.len() == 2
+    assert f1_drvs[0].driver_number == 4
+    assert f1_drvs[0].full_name == "Lando Norris"
+    assert f1_drvs[0].headshot_url == "https://media.formula1.com/norris.png"
+    assert f1_drvs[1].driver_number == 1
+    assert f1_drvs[1].headshot_url == "https://media.formula1.com/verstappen.png"
+
+    // Backwards-compatible JSON decoding when new image fields are absent
+    let .Some(dec_lu) = (try std.json.decode<LineupPlayer>(r#"{"player_id":"p1","name":"Saka"}"#)).ok() else { assert false }
+    assert dec_lu.photo_url == ""
+    let .Some(dec_ps) = (try std.json.decode<PlayerSeasonStat>(r#"{"player_id":"p1","name":"Saka","team_id":"t1","team_name":"Arsenal","appearances":10,"minutes":900,"goals":5,"assists":3}"#)).ok() else { assert false }
+    assert dec_ps.photo_url == ""
+    let .Some(dec_fp) = (try std.json.decode<FavoritePlayer>(r#"{"id":"p1","name":"Saka"}"#)).ok() else { assert false }
+    assert dec_fp.photo_url == ""
+    let .Some(dec_f1) = (try std.json.decode<F1OpenF1Driver>(r#"{"driver_number":4,"acronym":"NOR","full_name":"Lando Norris"}"#)).ok() else { assert false }
+    assert dec_f1.headshot_url == ""
 }

@@ -1,0 +1,396 @@
+namespace sportsdesk.core
+
+/// Maximum image payload size accepted for download or disk cache decode (2 MiB).
+pub const IMAGE_MAX_BYTES: u32 = 2_097_152
+priv const IMAGE_MAX_BYTES_U64: u64 = 2_097_152
+
+/// HTTP request timeout for remote club crests and player photos (8s).
+pub const IMAGE_TIMEOUT_MS: u32 = 8_000
+
+/// Maximum session deduplication set size in `run_image_worker` to bound memory.
+pub const IMAGE_SEEN_CAP: u64 = 512
+
+/// Request payload for fetching and decoding a remote image into RGBA pixels.
+@derive(Eq, Show)
+pub struct ImageFetchReq {
+    pub url: str
+    pub target_size: u32 = 96
+    pub fit_mode: u32 = 0
+}
+
+/// Commands sent from the UI thread to the dedicated background image worker.
+@derive(Eq, Show)
+pub enum ImageCmd {
+    Fetch(ImageFetchReq)
+    ClearDiskCache
+    Shutdown
+}
+
+/// Events emitted by the dedicated background image worker back to the UI thread.
+@derive(Eq, Show)
+pub enum ImageEvt {
+    Loaded {
+        url: str
+        width: u32
+        height: u32
+        rgba: Vec<u8>
+    }
+    Failed {
+        url: str
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Image URL SSRF / Safety Validation
+// ---------------------------------------------------------------------------
+
+priv fn is_private_ipv4_172(host: str) -> bool {
+    if !host.starts_with("172.") {
+        return false
+    }
+    let tail_v: view str = host[4..]
+    let tail = tail_v.to_owned()
+    let .Some(dot_idx) = (try tail.find(".")).ok() else {
+        return false
+    }
+    if dot_idx == 0 {
+        return false
+    }
+    let oct_v: view str = tail[0..dot_idx]
+    let oct_str = oct_v.to_owned()
+    let .Some(oct) = (try std.num.parse_u64(oct_str)).ok() else {
+        return false
+    }
+    oct >= 16 && oct <= 31
+}
+
+priv fn is_unsafe_ipv6_host(inner: str) -> bool {
+    if inner.is_empty() {
+        return true
+    }
+    if inner == "::1"
+        || inner == "::"
+        || inner == "0:0:0:0:0:0:0:1"
+        || inner == "0:0:0:0:0:0:0:0"
+    {
+        return true
+    }
+    if inner.starts_with("fe8")
+        || inner.starts_with("fe9")
+        || inner.starts_with("fea")
+        || inner.starts_with("feb")
+        || inner.starts_with("fc")
+        || inner.starts_with("fd")
+        || inner.starts_with("::ffff:")
+        || inner.contains("127.")
+        || inner.contains("10.")
+        || inner.contains("192.168.")
+        || inner.contains("169.254.")
+    {
+        return true
+    }
+    false
+}
+
+priv fn is_unsafe_image_host(raw_host: str) -> bool {
+    if raw_host.is_empty() {
+        return true
+    }
+    let end = raw_host.len()
+    while end > 0 && raw_host.byte(end - 1) == '.' {
+        end -= 1
+    }
+    if end == 0 {
+        return true
+    }
+    let host_v: view str = raw_host[0..end]
+    let host = host_v.to_owned()
+
+    if host.starts_with(".") || host.contains("..") {
+        return true
+    }
+    if host == "localhost"
+        || host.ends_with(".localhost")
+        || host.ends_with(".local")
+        || host.ends_with(".internal")
+        || host == "::1"
+        || host == "[::1]"
+        || host == "0.0.0.0"
+        || host.starts_with("0.")
+        || host.starts_with("127.")
+        || host.starts_with("10.")
+        || host.starts_with("192.168.")
+        || host.starts_with("169.254.")
+        || is_private_ipv4_172(host)
+    {
+        return true
+    }
+    if !host.contains(".") {
+        return true
+    }
+    false
+}
+
+/// Validates that `url` is a safe public `https://` or `http://` image URL:
+/// length `10..=1024`, zero whitespace/control chars/backslash/userinfo, and rejects
+/// loopback/private/link-local hosts (`localhost`, `127.`, `10.`, `192.168.`, `169.254.`,
+/// `172.16-31.`, `::1`, `[::1]`, `0.0.0.0`) to prevent local SSRF.
+pub fn is_safe_image_url(url: str) -> bool {
+    let n = url.len()
+    if n < 10 || n > 1024 {
+        return false
+    }
+    for i in 0u64..n {
+        let b = url.byte(i)
+        if b <= 32 || b == 127 || b == '\\' {
+            return false
+        }
+    }
+    let lower = sportsdesk.domain.ascii_lower(url)
+    let scheme_len: u64 = if lower.starts_with("https://") {
+        8
+    } else if lower.starts_with("http://") {
+        7
+    } else {
+        return false
+    }
+    let rest_v: view str = lower[scheme_len..]
+    let rest = rest_v.to_owned()
+    if rest.is_empty() {
+        return false
+    }
+
+    let auth_end = rest.len()
+    for i in 0u64..rest.len() {
+        let b = rest.byte(i)
+        if b == '/' || b == '?' || b == '#' {
+            auth_end = i
+            break
+        }
+    }
+    if auth_end == 0 {
+        return false
+    }
+    let auth_v: view str = rest[0..auth_end]
+    let auth = auth_v.to_owned()
+    if auth.contains("@") {
+        return false
+    }
+
+    if auth.starts_with("[") {
+        let .Some(close_idx) = (try auth.find("]")).ok() else {
+            return false
+        }
+        let inner_v: view str = auth[1..close_idx]
+        let inner = inner_v.to_owned()
+        if is_unsafe_ipv6_host(inner) {
+            return false
+        }
+        if close_idx + 1 < auth.len() {
+            if auth.byte(close_idx + 1) != ':' {
+                return false
+            }
+            let port_v: view str = auth[(close_idx + 2)..]
+            if !is_ascii_digits(port_v.to_owned()) {
+                return false
+            }
+        }
+        return true
+    }
+
+    let host = if (try auth.find(":")).ok() is .Some(colon_idx) {
+        let h_owned = {
+            let h_v: view str = auth[0..colon_idx]
+            h_v.to_owned()
+        }
+        let p_owned = {
+            let p_v: view str = auth[(colon_idx + 1)..]
+            p_v.to_owned()
+        }
+        if !is_ascii_digits(p_owned) {
+            return false
+        }
+        h_owned
+    } else {
+        auth
+    }
+
+    !is_unsafe_image_host(host)
+}
+
+// ---------------------------------------------------------------------------
+// Disk-Cached Image Fetch & Decode
+// ---------------------------------------------------------------------------
+
+/// Fetches (or reads from `<data_dir>/img-cache/<sha256>.bin`) and decodes an image into RGBA.
+/// Rejects unsafe/private URLs, verifies HTTP 200 and non-empty payload, decodes BEFORE writing
+/// to disk cache so HTML error pages are never cached, and purges corrupt cache entries once.
+pub fn fetch_and_decode_image(
+    data_dir: str,
+    req: ImageFetchReq,
+) -> Option<sportsdesk.win32.DecodedImage> needs {
+    std.sys.Fs,
+    sportsdesk.win32.NetClient,
+    sportsdesk.win32.CryptoHost,
+    sportsdesk.win32.ImageDecoder,
+} {
+    if !is_safe_image_url(req.url) {
+        return .None
+    }
+
+    let url_bytes = std.bytes.of_str(req.url)
+    let .Some(sha) = (try sportsdesk.win32.CryptoHost.sha256_hex(url_bytes.view_of())).ok() else {
+        return .None
+    }
+    if sha.is_empty() {
+        return .None
+    }
+
+    let img_cache_dir = std.path.join(data_dir, "img-cache")
+    let cache_path = std.path.join(img_cache_dir, "$sha.bin")
+
+    // 1. Check disk cache first (zero network I/O on hit).
+    let cached_opt = (try std.sys.Fs.read(cache_path)).ok()
+    if cached_opt is .Some(cached_bytes) {
+        if cached_bytes.len() > 0 && cached_bytes.len() <= IMAGE_MAX_BYTES_U64 {
+            let cached_decoded = sportsdesk.win32.ImageDecoder.decode_rgba(
+                cached_bytes.view_of(),
+                req.target_size,
+                req.fit_mode,
+            )
+            if cached_decoded.is_some() {
+                return cached_decoded
+            }
+        }
+        // Corrupt or oversized cached bytes failed decode: delete and re-fetch once.
+        let _ = (try std.sys.Fs.remove(cache_path)).is_ok()
+    }
+
+    // 2. Cache miss: fetch image bytes over HTTP(S).
+    let net_req = sportsdesk.win32.NetRequest {
+        method: "GET"
+        url: req.url.clone()
+        headers: [
+            sportsdesk.win32.NetHeader {
+                name: "Accept"
+                value: "image/webp,image/png,image/jpeg,image/*;q=0.8"
+            }
+        ]
+        timeout_ms: IMAGE_TIMEOUT_MS
+        max_bytes: IMAGE_MAX_BYTES
+        allow_http: true
+    }
+    let resp_opt = (try sportsdesk.win32.NetClient.request(net_req)).ok()
+    let .Some(resp) = resp_opt else {
+        return .None
+    }
+    if resp.status != 200 || resp.body.is_empty() || resp.body.len() > IMAGE_MAX_BYTES_U64 {
+        return .None
+    }
+
+    // 3. Decode BEFORE caching so HTML error pages / invalid images are never stored on disk.
+    let decoded = sportsdesk.win32.ImageDecoder.decode_rgba(
+        resp.body.view_of(),
+        req.target_size,
+        req.fit_mode,
+    )
+    if decoded.is_some() {
+        let _ = (try std.sys.Fs.make_dir_all(img_cache_dir)).is_ok()
+        let _ = (try std.sys.Fs.write_atomic(cache_path, resp.body.view_of())).is_ok()
+        return decoded
+    }
+    .None
+}
+
+// ---------------------------------------------------------------------------
+// Dedicated Non-Blocking Background Image Worker
+// ---------------------------------------------------------------------------
+
+priv fn clear_image_disk_cache(data_dir: str) needs { std.sys.Fs } {
+    let img_cache_dir = std.path.join(data_dir, "img-cache")
+    let .Some(entries) = (try std.sys.Fs.list(img_cache_dir)).ok() else {
+        return
+    }
+    for e in entries {
+        if !(e.kind is .File) { continue }
+        let full = std.path.join(img_cache_dir, e.name)
+        let _ = (try std.sys.Fs.remove(full)).is_ok()
+    }
+}
+
+priv fn image_evt_from_decoded(
+    url: str,
+    move decoded_opt: Option<sportsdesk.win32.DecodedImage>,
+) -> ImageEvt {
+    match move decoded_opt {
+        .Some(img) => {
+            let w = img.width
+            let h = img.height
+            let px = img.rgba.clone()
+            .Loaded {
+                url: url.clone()
+                width: w
+                height: h
+                rgba: px
+            }
+        }
+        .None => .Failed { url: url.clone() }
+    }
+}
+
+priv fn process_image_fetch(
+    mut seen: Set<str>,
+    data_dir: str,
+    req: ImageFetchReq,
+    evt_ch: std.sync.Channel<ImageEvt>,
+) needs {
+    std.sys.Fs,
+    sportsdesk.win32.NetClient,
+    sportsdesk.win32.CryptoHost,
+    sportsdesk.win32.ImageDecoder,
+} {
+    if seen.contains(req.url) {
+        return
+    }
+    if seen.len() >= IMAGE_SEEN_CAP {
+        seen.clear()
+    }
+    let _ = seen.insert(req.url.clone())
+    let decoded_opt = fetch_and_decode_image(data_dir, req)
+    let evt = image_evt_from_decoded(req.url, move decoded_opt)
+    let _ = evt_ch.send(move evt)
+}
+
+/// Runs the dedicated background image fetch/decode worker without blocking `IoActor`.
+/// Maintains a bounded session deduplication `Set<str>` (512 entries), serves disk-cached
+/// images from `<data_dir>/img-cache/`, and exits immediately on `.Shutdown` or channel close.
+pub fn run_image_worker(
+    cmd_ch: std.sync.Channel<ImageCmd>,
+    evt_ch: std.sync.Channel<ImageEvt>,
+    data_dir: str,
+) needs {
+    std.sys.Fs,
+    sportsdesk.win32.NetClient,
+    sportsdesk.win32.CryptoHost,
+    sportsdesk.win32.ImageDecoder,
+} {
+    let seen: Set<str> = Set.new()
+    loop {
+        let recv_res = try cmd_ch.recv()
+        match recv_res {
+            .Ok(cmd) => {
+                match cmd {
+                    .Shutdown => break
+                    .ClearDiskCache => {
+                        seen.clear()
+                        clear_image_disk_cache(data_dir)
+                    }
+                    .Fetch(req) => {
+                        process_image_fetch(mut seen, data_dir, req, evt_ch)
+                    }
+                }
+            }
+            .Err(_) => break
+        }
+    }
+}

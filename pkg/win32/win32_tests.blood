@@ -411,3 +411,146 @@ test "tray rapid init and shutdown cycle" {
         DesktopHost.tray_shutdown()
     }
 }
+
+priv fn test_hex_nibble(ch: u8) -> u8 {
+    if ch >= '0' && ch <= '9' {
+        ch - '0'
+    } else if ch >= 'a' && ch <= 'f' {
+        10 + (ch - 'a')
+    } else if ch >= 'A' && ch <= 'F' {
+        10 + (ch - 'A')
+    } else {
+        0
+    }
+}
+
+priv fn test_decode_hex(hex: str) -> Vec<u8> {
+    let n: u64 = hex.len() / 2
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n)
+    for i in 0..n {
+        let hi: u8 = test_hex_nibble(hex.byte(i * 2))
+        let lo: u8 = test_hex_nibble(hex.byte(i * 2 + 1))
+        out.push_byte((hi << 4) | lo)
+    }
+    out.into_vec()
+}
+
+// 2x2 RGBA PNG: (0,0)=Red, (1,0)=Green, (0,1)=Blue, (1,1)=Yellow.
+priv fn minimal_png_2x2() -> Vec<u8> {
+    test_decode_hex(
+        "89504E470D0A1A0A0000000D494844520000000200000002080600000072B60D24000000017352474200AECE1CE90000000467414D410000B18F0BFC6105000000097048597300000EC300000EC301C76FA8640000001649444154185763F8CFC0F01F0C1918FEFFFF0F64000047CA08F8267B18990000000049454E44AE426082"
+    )
+}
+
+// 2x4 RGBA PNG: row 0=Red, row 1=Green, rows 2..3=Blue.
+priv fn minimal_png_2x4() -> Vec<u8> {
+    test_decode_hex(
+        "89504E470D0A1A0A0000000D4948445200000002000000040806000000A4EFEE39000000017352474200AECE1CE90000000467414D410000B18F0BFC6105000000097048597300000EC300000EC301C76FA8640000001549444154185763F8CFC0F01F84410802A102080600151D0FF1E3BF59620000000049454E44AE426082"
+    )
+}
+
+test "image decoder stub deterministic and validation" {
+    provide { ImageDecoder.Stub } {
+        let dim32: u64 = 32
+        let expected_32: u64 = dim32 * dim32 * 4
+        let dim96: u64 = 96
+        let expected_96: u64 = dim96 * dim96 * 4
+
+        let empty: Vec<u8> = []
+        assert ImageDecoder.decode_rgba(empty.view_of(), 64, IMAGE_FIT_CONTAIN) == .None
+
+        let bad: Vec<u8> = std.bytes.of_str("BAD_PAYLOAD")
+        assert ImageDecoder.decode_rgba(bad.view_of(), 64, IMAGE_FIT_CONTAIN) == .None
+        assert ImageDecoder.decode_rgba(bad.view_of(), 64, IMAGE_FIT_COVER_TOP) == .None
+
+        let payload: Vec<u8> = std.bytes.of_str("PNG_OK_SAMPLE")
+        let .Some(img1) = ImageDecoder.decode_rgba(payload.view_of(), 32, IMAGE_FIT_CONTAIN) else {
+            assert false
+            return
+        }
+        let .Some(img2) = ImageDecoder.decode_rgba(payload.view_of(), 32, IMAGE_FIT_CONTAIN) else {
+            assert false
+            return
+        }
+        assert img1.width == 32 && img1.height == 32
+        assert img1.rgba.len() == expected_32
+        assert img1 == img2
+
+        // Default target_size (0 -> 96) and clamping ([16, 256]).
+        let .Some(img_def) = ImageDecoder.decode_rgba(payload.view_of(), 0, IMAGE_FIT_COVER_TOP) else {
+            assert false
+            return
+        }
+        assert img_def.width == 96 && img_def.height == 96
+        assert img_def.rgba.len() == expected_96
+
+        let .Some(img_min) = ImageDecoder.decode_rgba(payload.view_of(), 4, IMAGE_FIT_CONTAIN) else {
+            assert false
+            return
+        }
+        assert img_min.width == 16 && img_min.height == 16
+
+        let .Some(img_max) = ImageDecoder.decode_rgba(payload.view_of(), 1024, IMAGE_FIT_COVER_TOP) else {
+            assert false
+            return
+        }
+        assert img_max.width == 256 && img_max.height == 256
+    }
+}
+
+test "image decoder wic decodes embedded png contain cover-top and rejects corrupt bytes" {
+    provide { Win32Sys, ImageDecoder.Wic } {
+        let dim32: u64 = 32
+        let expected_32: u64 = dim32 * dim32 * 4
+        let png2: Vec<u8> = minimal_png_2x2()
+
+        let .Some(contain_img) = ImageDecoder.decode_rgba(png2.view_of(), 32, IMAGE_FIT_CONTAIN) else {
+            assert false
+            return
+        }
+        assert contain_img.width == 32 && contain_img.height == 32
+        assert contain_img.rgba.len() == expected_32
+        // Top-left pixel is red in RGBA order (R high, B low, A opaque).
+        assert contain_img.rgba[0] > 200 && contain_img.rgba[2] < 50 && contain_img.rgba[3] == 255
+        // Bottom-left pixel (y=31, x=0) is blue in RGBA order (B high, R low, A opaque).
+        let bl_off: u64 = (dim32 - 1) * dim32 * 4
+        assert contain_img.rgba[bl_off] < 50 && contain_img.rgba[bl_off + 2] > 200 && contain_img.rgba[bl_off + 3] == 255
+
+        let .Some(cover_img) = ImageDecoder.decode_rgba(png2.view_of(), 32, IMAGE_FIT_COVER_TOP) else {
+            assert false
+            return
+        }
+        assert cover_img.width == 32 && cover_img.height == 32
+        assert cover_img.rgba.len() == expected_32
+        assert cover_img.rgba[0] > 200 && cover_img.rgba[2] < 50 && cover_img.rgba[3] == 255
+
+        // Non-square 2x4 PNG verifies transparent Contain pillarbox vs opaque Cover-Top crop.
+        let png24: Vec<u8> = minimal_png_2x4()
+        let .Some(tall_contain) = ImageDecoder.decode_rgba(png24.view_of(), 32, IMAGE_FIT_CONTAIN) else {
+            assert false
+            return
+        }
+        assert tall_contain.width == 32 && tall_contain.height == 32
+        assert tall_contain.rgba.len() == expected_32
+        // Left margin (x=0, y=0) is transparent padding; centered pixel (x=16, y=0) is opaque red.
+        assert tall_contain.rgba[3] == 0
+        let center_top: u64 = (dim32 / 2) * 4
+        assert tall_contain.rgba[center_top] > 200 && tall_contain.rgba[center_top + 3] == 255
+
+        let .Some(tall_cover) = ImageDecoder.decode_rgba(png24.view_of(), 32, IMAGE_FIT_COVER_TOP) else {
+            assert false
+            return
+        }
+        assert tall_cover.width == 32 && tall_cover.height == 32
+        assert tall_cover.rgba.len() == expected_32
+        // Cover-Top fills the full 32x32 square with opaque pixels and anchors near top (1/5 crop keeps top red band).
+        assert tall_cover.rgba[3] == 255 && tall_cover.rgba[0] > 100 && tall_cover.rgba[2] == 0
+
+        // Rejects empty and corrupt payloads cleanly.
+        let empty: Vec<u8> = []
+        assert ImageDecoder.decode_rgba(empty.view_of(), 32, IMAGE_FIT_CONTAIN) == .None
+        let corrupt: Vec<u8> = std.bytes.of_str("not-a-valid-image-payload-123456")
+        assert ImageDecoder.decode_rgba(corrupt.view_of(), 32, IMAGE_FIT_CONTAIN) == .None
+        assert ImageDecoder.decode_rgba(corrupt.view_of(), 32, IMAGE_FIT_COVER_TOP) == .None
+    }
+}

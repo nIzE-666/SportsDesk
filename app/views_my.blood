@@ -39,6 +39,19 @@ priv fn my_fav_settings_item() -> sportsdesk.domain.SearchItem {
     }
 }
 
+priv fn my_find_f1_driver_idx(
+    drivers: [sportsdesk.domain.F1DriverStanding],
+    driver_id: str,
+) -> Option<u64> {
+    let want = sportsdesk.domain.ascii_lower(driver_id.trim())
+    for i in 0u64..drivers.len() {
+        if sportsdesk.domain.ascii_lower(drivers[i].driver_id.trim()) == want {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
 priv fn draw_my_favorites(s: AppState, p: Palette, mut v: ui.View<Msg>) {
     let card_st = st_card(mut v, p)
     let click_st = st_card_clickable(mut v, p)
@@ -61,7 +74,7 @@ priv fn draw_my_favorites(s: AppState, p: Palette, mut v: ui.View<Msg>) {
         v.button_box("edit_favs", "Изменить", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.ActivateSearchItem(my_fav_settings_item()))
     }
 
-    // 1. КЛУБЫ (resolved team names via `s.resolve_team_name(id)` + `club_crest_badge`)
+    // 1. КЛУБЫ (resolved team names via `s.resolve_team_name(id)` + `club_crest_image`)
     v.col("fav_clubs_sec", ui.Box { w: ui.Sizing.fill(), gap: 10.0 }) { mut v =>
         v.text("lbl", "КЛУБЫ", sec_lbl_st)
         if s.settings.favorite_team_ids.is_empty() {
@@ -83,7 +96,7 @@ priv fn draw_my_favorites(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                     v.row_ix(i, ui.Box { style: click_st, justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
                         v.on_click(Msg.SelectClub(.Some(tid.clone())))
                         v.row("l", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.hug(), gap: 10.0, align: .Center }) { mut v =>
-                            club_crest_badge(mut v, "cr", tnm, 34.0, p.accent, p)
+                            club_crest_image(mut v, "cr", tnm, s.team_image(tid, ""), 28.0, p.accent, p)
                             v.col("nm", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.hug(), gap: 2.0 }) { mut v =>
                                 v.text_box("t", tnm, ui.Sizing.fill(), ui.Sizing.hug(), sub_st)
                                 v.text_box("s", "Футбольный клуб", ui.Sizing.fill(), ui.Sizing.hug(), muted_st)
@@ -142,7 +155,6 @@ priv fn draw_my_favorites(s: AppState, p: Palette, mut v: ui.View<Msg>) {
             v.grid("fav_pl_full_grid", ui.Box { gap: 12.0 }, [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }]) { mut v =>
                 for i in 0u64..s.settings.favorite_players_full.len() {
                     let fp_id = s.settings.favorite_players_full[i].id.clone()
-                    let fp_nm = s.settings.favorite_players_full[i].name.clone()
                     let fp_tm = if !s.settings.favorite_players_full[i].team_name.is_empty() {
                         s.settings.favorite_players_full[i].team_name.clone()
                     } else if !s.settings.favorite_players_full[i].team_id.is_empty() {
@@ -150,10 +162,18 @@ priv fn draw_my_favorites(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                     } else {
                         "Футбол"
                     }
-                    v.col_ix(i, ui.Box { style: click_st, gap: 4.0 }) { mut v =>
+                    v.row_ix(i, ui.Box { style: click_st, align: .Center, gap: 12.0 }) { mut v =>
                         v.on_click(Msg.SelectPlayer(fp_id))
-                        v.text("n", fp_nm, sub_st)
-                        v.text("t", fp_tm, muted_st)
+                        player_photo_avatar(mut v, "pav", s.settings.favorite_players_full[i].name, s.image_for_url(s.settings.favorite_players_full[i].photo_url), 40.0, p.accent, p)
+                        v.col("meta", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.hug(), gap: 3.0 }) { mut v =>
+                            v.text("n", s.settings.favorite_players_full[i].name, sub_st)
+                            v.row("tm_r", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), align: .Center, gap: 5.0 }) { mut v =>
+                                if !s.settings.favorite_players_full[i].team_id.is_empty() {
+                                    club_crest_image(mut v, "tcr", fp_tm, s.team_image(s.settings.favorite_players_full[i].team_id, ""), 18.0, p.accent, p)
+                                }
+                                v.text_box("t", fp_tm, ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
+                            }
+                        }
                     }
                 }
             }
@@ -161,10 +181,13 @@ priv fn draw_my_favorites(s: AppState, p: Palette, mut v: ui.View<Msg>) {
             v.grid("fav_pl_str_grid", ui.Box { gap: 12.0 }, [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }]) { mut v =>
                 for i in 0u64..s.favorite_players.len() {
                     let pname = s.favorite_players[i].clone()
-                    v.col_ix(i, ui.Box { style: click_st, gap: 4.0 }) { mut v =>
+                    v.row_ix(i, ui.Box { style: click_st, align: .Center, gap: 12.0 }) { mut v =>
                         v.on_click(Msg.SelectPlayer(pname.clone()))
-                        v.text("n", pname, sub_st)
-                        v.text("t", "Избранный игрок", muted_st)
+                        player_photo_avatar(mut v, "pav", pname, .None, 40.0, p.accent, p)
+                        v.col("meta", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.hug(), gap: 2.0 }) { mut v =>
+                            v.text("n", pname, sub_st)
+                            v.text("t", "Избранный игрок", muted_st)
+                        }
                     }
                 }
             }
@@ -236,18 +259,44 @@ priv fn draw_my_favorites(s: AppState, p: Palette, mut v: ui.View<Msg>) {
             if s.settings.favorite_f1_drivers.is_empty() {
                 v.text("no_fd", "Избранные пилоты Ф1 не выбраны.", muted_st)
             } else {
-                v.row("drv_chips", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                let fp_pal = palette(s.current_scheme(), .F1)
+                v.grid("drv_chips", ui.Box { gap: 10.0 }, [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }]) { mut v =>
                     for i in 0u64..s.settings.favorite_f1_drivers.len() {
                         let did = s.settings.favorite_f1_drivers[i].clone()
                         let dname = sportsdesk.domain.f1_driver_name_ru(did)
-                        v.button_box(
-                            "rm_drv_$i",
-                            "★ $dname ×",
-                            ui.Sizing.hug(),
-                            ui.Sizing.hug(),
-                            pill_act,
-                            Msg.ToggleFavoriteDriver(did),
-                        )
+                        let idx_opt = my_find_f1_driver_idx(s.f1_drivers.view_of(), did)
+                        let dcol = if idx_opt is .Some(di) {
+                            color_hex(sportsdesk.domain.f1_team_color_hex(s.f1_drivers[di].constructor_id), 1.0)
+                        } else {
+                            fp_pal.accent
+                        }
+                        let hurl = if idx_opt is .Some(di) {
+                            s.f1_driver_headshot_url(did, s.f1_drivers[di].code, s.f1_drivers[di].full_name)
+                        } else {
+                            s.f1_driver_headshot_url(did, "", dname)
+                        }
+                        let chip_st = v.style(ui.Style {
+                            bg: .Some(p.surface2)
+                            border: .Some(ui.Color.with_alpha(dcol, 0.50))
+                            border_w: 1.0
+                            radius: 12.0
+                            squircle: true
+                            pad: ui.Insets.xy(10.0, 8.0)
+                        })
+                        v.row_ix(i, ui.Box { style: chip_st, justify: .SpaceBetween, align: .Center, gap: 8.0 }) { mut v =>
+                            v.row("l", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.hug(), align: .Center, gap: 10.0 }) { mut v =>
+                                player_photo_avatar(mut v, "fav_f1_av", dname, s.image_for_url(hurl), 32.0, dcol, fp_pal)
+                                v.col("info", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.hug(), gap: 2.0 }) { mut v =>
+                                    v.text("nm", dname, sub_st)
+                                    if idx_opt is .Some(di) {
+                                        v.text("tm", s.f1_drivers[di].constructor_name, muted_st)
+                                    } else {
+                                        v.text("tm", "Формула 1", muted_st)
+                                    }
+                                }
+                            }
+                            v.button_box("rm", "×", ui.Sizing.fixed(28.0), ui.Sizing.hug(), ghost_st, Msg.ToggleFavoriteDriver(did))
+                        }
                     }
                 }
             }
@@ -803,7 +852,9 @@ priv fn draw_my_predictions(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                         v.row("l", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 8.0, align: .Center }) { mut v =>
                             pill_badge(mut v, "lg", eligible[i].competition_name, p, .Accent)
                             v.text_box("dt", kickoff_lbl, ui.Sizing.hug(), ui.Sizing.hug(), mono_st)
+                            club_crest_image(mut v, "hc", eligible[i].home.name, s.team_image(eligible[i].home.id, eligible[i].home.logo_url), 22.0, p.team_home, p)
                             v.text_box("vs", "${eligible[i].home.name} — ${eligible[i].away.name}", ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
+                            club_crest_image(mut v, "ac", eligible[i].away.name, s.team_image(eligible[i].away.id, eligible[i].away.logo_url), 22.0, p.team_away, p)
                         }
                         v.row("r", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 8.0, align: .Center }) { mut v =>
                             if saved is .Some(pair) {
@@ -824,6 +875,7 @@ priv fn draw_my_predictions(s: AppState, p: Palette, mut v: ui.View<Msg>) {
 
                         v.row("picker", ui.Box { justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
                             v.row("scores", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 8.0, align: .Center }) { mut v =>
+                                club_crest_image(mut v, "phc", eligible[i].home.name, s.team_image(eligible[i].home.id, eligible[i].home.logo_url), 22.0, p.team_home, p)
                                 v.text_box("hn", eligible[i].home.name, ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
                                 v.button_box("h_dn", "−", ui.Sizing.fixed(30.0), ui.Sizing.hug(), ghost_st, Msg.SetPredictionDraft { home: dec_h, away: s.pred_draft_away })
                                 v.text_box("h_v", "${s.pred_draft_home}", ui.Sizing.fixed(28.0), ui.Sizing.hug(), score_st)
@@ -833,6 +885,7 @@ priv fn draw_my_predictions(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                                 v.text_box("a_v", "${s.pred_draft_away}", ui.Sizing.fixed(28.0), ui.Sizing.hug(), score_st)
                                 v.button_box("a_up", "+", ui.Sizing.fixed(30.0), ui.Sizing.hug(), ghost_st, Msg.SetPredictionDraft { home: s.pred_draft_home, away: inc_a })
                                 v.text_box("an", eligible[i].away.name, ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
+                                club_crest_image(mut v, "pac", eligible[i].away.name, s.team_image(eligible[i].away.id, eligible[i].away.logo_url), 22.0, p.team_away, p)
                             }
                             v.button_box("save_pred", "Сохранить прогноз", ui.Sizing.hug(), ui.Sizing.hug(), prim_st, Msg.PlacePrediction)
                         }

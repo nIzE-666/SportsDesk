@@ -205,9 +205,15 @@ priv fn draw_mini_match_card(
         }
 
         v.row("body", ui.Box { w: ui.Sizing.fill(), justify: .SpaceBetween, align: .Center, gap: 8.0 }) { mut v =>
-            v.col("teams", ui.Box { w: ui.Sizing.fill(), gap: 3.0 }) { mut v =>
-                v.text_box("h", home_lbl, ui.Sizing.fill(), ui.Sizing.hug(), if home_fav { team_fav_st } else { team_st })
-                v.text_box("a", away_lbl, ui.Sizing.fill(), ui.Sizing.hug(), if away_fav { team_fav_st } else { team_st })
+            v.col("teams", ui.Box { w: ui.Sizing.fill(), gap: 4.0 }) { mut v =>
+                v.row("h_row", ui.Box { w: ui.Sizing.fill(), align: .Center, gap: 6.0 }) { mut v =>
+                    club_crest_image(mut v, "hc", m.home.name, s.mini_team_image(m.home.id, m.home.logo_url), 18.0, p.team_home, p)
+                    v.text_box("h", home_lbl, ui.Sizing.fill(), ui.Sizing.hug(), if home_fav { team_fav_st } else { team_st })
+                }
+                v.row("a_row", ui.Box { w: ui.Sizing.fill(), align: .Center, gap: 6.0 }) { mut v =>
+                    club_crest_image(mut v, "ac", m.away.name, s.mini_team_image(m.away.id, m.away.logo_url), 18.0, p.team_away, p)
+                    v.text_box("a", away_lbl, ui.Sizing.fill(), ui.Sizing.hug(), if away_fav { team_fav_st } else { team_st })
+                }
             }
             v.text_box("score", score_txt, ui.Sizing.hug(), ui.Sizing.hug(), score_st)
         }

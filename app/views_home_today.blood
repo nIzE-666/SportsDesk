@@ -747,8 +747,8 @@ priv fn ht_draw_home_hero_match(s: AppState, pool: [sportsdesk.domain.Match], p:
                 gap: 28.0
                 style: ov_pass
             }) { mut v =>
-                club_crest_badge(mut v, "hc_home", h_name, 62.0, hp.accent, hp)
-                club_crest_badge(mut v, "hc_away", a_name, 62.0, hp.accent, hp)
+                club_crest_image(mut v, "hc_home", h_name, s.team_image(hero.home.id, hero.home.logo_url), 64.0, hp.accent, hp)
+                club_crest_image(mut v, "hc_away", a_name, s.team_image(hero.away.id, hero.away.logo_url), 64.0, hp.accent, hp)
             }
         }
     }
@@ -1127,6 +1127,8 @@ priv fn ht_draw_selected_day_strip(
                         v.on_click(Msg.OpenMatch(pool[mi].id.clone()))
                         v.row("l", ui.Box { w: ui.Sizing.fill(), align: .Center, gap: 6.0 }) { mut v =>
                             pill_badge(mut v, "cp", comp_lbl, cp, .Accent)
+                            club_crest_image(mut v, "hc", h_name, s.team_image(pool[mi].home.id, pool[mi].home.logo_url), 20.0, cp.accent, cp)
+                            club_crest_image(mut v, "ac", a_name, s.team_image(pool[mi].away.id, pool[mi].away.logo_url), 20.0, cp.accent, cp)
                             v.text_box("vs", "$h_name — $a_name", ui.Sizing.fill(), ui.Sizing.hug(), sub_st)
                         }
                         v.text_box("sc", sc_or_tm, ui.Sizing.hug(), ui.Sizing.hug(), mono_st)
@@ -1286,11 +1288,11 @@ pub fn draw_home_view(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                                 v.row("lm", ui.Box { justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
                                     v.col("teams", ui.Box { gap: 6.0 }) { mut v =>
                                         v.row("hr", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-                                            club_crest_badge(mut v, "hc", h_name, 24.0, cp.accent, cp)
+                                            club_crest_image(mut v, "hc", h_name, s.team_image(pool[mi].home.id, pool[mi].home.logo_url), 24.0, cp.accent, cp)
                                             v.text_box("hn", h_name, ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
                                         }
                                         v.row("ar", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-                                            club_crest_badge(mut v, "ac", a_name, 24.0, cp.accent, cp)
+                                            club_crest_image(mut v, "ac", a_name, s.team_image(pool[mi].away.id, pool[mi].away.logo_url), 24.0, cp.accent, cp)
                                             v.text_box("an", a_name, ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
                                         }
                                     }
@@ -1349,11 +1351,11 @@ pub fn draw_home_view(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                                 v.row("bm", ui.Box { justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
                                     v.col("teams", ui.Box { gap: 6.0 }) { mut v =>
                                         v.row("hr", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-                                            club_crest_badge(mut v, "hc", h_name, 24.0, cp.accent, cp)
+                                            club_crest_image(mut v, "hc", h_name, s.team_image(pool[mi].home.id, pool[mi].home.logo_url), 24.0, cp.accent, cp)
                                             v.text_box("hn", h_name, ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
                                         }
                                         v.row("ar", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-                                            club_crest_badge(mut v, "ac", a_name, 24.0, cp.accent, cp)
+                                            club_crest_image(mut v, "ac", a_name, s.team_image(pool[mi].away.id, pool[mi].away.logo_url), 24.0, cp.accent, cp)
                                             v.text_box("an", a_name, ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
                                         }
                                     }
@@ -1415,11 +1417,11 @@ pub fn draw_home_view(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                                 v.row("um", ui.Box { justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
                                     v.col("teams", ui.Box { gap: 6.0 }) { mut v =>
                                         v.row("hr", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-                                            club_crest_badge(mut v, "hc", h_name, 24.0, cp.accent, cp)
+                                            club_crest_image(mut v, "hc", h_name, s.team_image(pool[mi].home.id, pool[mi].home.logo_url), 24.0, cp.accent, cp)
                                             v.text_box("hn", h_name, ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
                                         }
                                         v.row("ar", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-                                            club_crest_badge(mut v, "ac", a_name, 24.0, cp.accent, cp)
+                                            club_crest_image(mut v, "ac", a_name, s.team_image(pool[mi].away.id, pool[mi].away.logo_url), 24.0, cp.accent, cp)
                                             v.text_box("an", a_name, ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
                                         }
                                     }
@@ -1541,11 +1543,13 @@ pub fn draw_home_view(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                             for pi in 0u64..plim {
                                 let team_c = color_hex(sportsdesk.domain.f1_team_color_hex(s.f1_latest_results[pi].constructor_id), 1.0)
                                 let dot_st = v.style(ui.Style { bg: .Some(team_c), radius: 3.0 })
+                                let hurl = s.f1_driver_headshot_url(s.f1_latest_results[pi].driver_id, "", s.f1_latest_results[pi].driver_name)
                                 v.row_ix(pi, ui.Box { justify: .SpaceBetween, align: .Center, gap: 8.0 }) { mut v =>
                                     v.on_click(Msg.GoSection(.F1))
                                     v.row("pl", ui.Box { w: ui.Sizing.hug(), gap: 8.0, align: .Center }) { mut v =>
-                                        v.rect("tc", ui.Box { w: ui.Sizing.fixed(4.0), h: ui.Sizing.fixed(18.0), style: dot_st })
+                                        v.rect("tc", ui.Box { w: ui.Sizing.fixed(4.0), h: ui.Sizing.fixed(24.0), style: dot_st })
                                         v.text_box("pos", "P${s.f1_latest_results[pi].position}", ui.Sizing.fixed(28.0), ui.Sizing.hug(), mono_st)
+                                        player_photo_avatar(mut v, "pav", s.f1_latest_results[pi].driver_name, s.image_for_url(hurl), 28.0, team_c, f1_p)
                                         v.text_box("drv", s.f1_latest_results[pi].driver_name, ui.Sizing.hug(), ui.Sizing.hug(), body_st)
                                     }
                                     v.row("pr", ui.Box { w: ui.Sizing.hug(), gap: 8.0, align: .Center }) { mut v =>
@@ -1566,6 +1570,24 @@ pub fn draw_home_view(s: AppState, p: Palette, mut v: ui.View<Msg>) {
 // Exported View 2: «Сегодня» (Today / Week / Viewing Planner)
 // ---------------------------------------------------------------------------
 
+priv fn ht_f1_driver_info(s: AppState, drv_id: str, fallback_col: ui.Color) -> (str, str, ui.Color) {
+    let found: Option<u64> = .None
+    for fi in 0u64..s.f1_drivers.len() {
+        if s.f1_drivers[fi].driver_id == drv_id {
+            found = .Some(fi)
+            break
+        }
+    }
+    if found is .Some(fi) {
+        let hurl = s.f1_driver_headshot_url(drv_id, s.f1_drivers[fi].code, s.f1_drivers[fi].full_name)
+        let col = color_hex(sportsdesk.domain.f1_team_color_hex(s.f1_drivers[fi].constructor_id), 1.0)
+        return (s.f1_drivers[fi].full_name.clone(), hurl, col)
+    }
+    let ru = sportsdesk.domain.f1_driver_name_ru(drv_id)
+    let hurl = s.f1_driver_headshot_url(drv_id, "", ru)
+    (ru, hurl, fallback_col)
+}
+
 priv fn ht_draw_my_teams_section(
     s: AppState,
     pool: [sportsdesk.domain.Match],
@@ -1581,10 +1603,6 @@ priv fn ht_draw_my_teams_section(
     let pos_st = v.style(ui.Style {
         color: .Some(p.accent)
         font: ui.Font.sized(12.0, ui.FACE_TABULAR_MONO)
-    })
-    let f1_flag_st = v.style(ui.Style {
-        color: .Some(color_hex(0xff453au32, 1.0))
-        font: ui.Font.sized(18.0, ui.FACE_BOLD)
     })
     let tile_st = v.style(ui.Style {
         bg: .Some(p.bg)
@@ -1636,7 +1654,7 @@ priv fn ht_draw_my_teams_section(
 
                 v.row("mc_$ci", ui.Box { style: tile_st, align: .Center, gap: 12.0 }) { mut v =>
                     v.on_click(Msg.SelectClub(.Some(target_cid)))
-                    club_crest_badge(mut v, "cr", cname, 36.0, p.accent, p)
+                    club_crest_image(mut v, "cr", cname, s.team_image(cid, ""), 36.0, p.accent, p)
                     v.col("info", ui.Box { w: ui.Sizing.fill(), gap: 3.0 }) { mut v =>
                         v.row("top", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
                             v.text_box("nm", cname, ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
@@ -1657,19 +1675,13 @@ priv fn ht_draw_my_teams_section(
             }
 
             if s.modules.f1 {
+                let f1_p = palette(s.current_scheme(), .F1)
                 let drv_lim = if s.settings.favorite_f1_drivers.len() > 2u64 { 2u64 } else { s.settings.favorite_f1_drivers.len() }
                 for di in 0u64..drv_lim {
-                    let drv_id = s.settings.favorite_f1_drivers[di].clone()
-                    let drv_lbl = drv_id.clone()
-                    for fi in 0u64..s.f1_drivers.len() {
-                        if s.f1_drivers[fi].driver_id == drv_id {
-                            drv_lbl = s.f1_drivers[fi].full_name.clone()
-                            break
-                        }
-                    }
+                    let (drv_lbl, hurl, drv_col) = ht_f1_driver_info(s, s.settings.favorite_f1_drivers[di], f1_p.accent)
                     v.row("md_$di", ui.Box { style: tile_st, align: .Center, gap: 12.0 }) { mut v =>
                         v.on_click(Msg.GoSection(.F1))
-                        v.text_box("fg", "⚑", ui.Sizing.fixed(28.0), ui.Sizing.hug(), f1_flag_st)
+                        player_photo_avatar(mut v, "pav", drv_lbl, s.image_for_url(hurl), 36.0, drv_col, f1_p)
                         v.col("info", ui.Box { w: ui.Sizing.fill(), gap: 2.0 }) { mut v =>
                             v.text("nm", drv_lbl, sub_st)
                             v.text("sub", "Формула 1", muted_st)
@@ -1777,13 +1789,13 @@ priv fn ht_draw_today_tab(s: AppState, pool: [sportsdesk.domain.Match], p: Palet
                             v.text("st", "Идёт", live_lbl_st)
                         }
                         v.row("h_grp", ui.Box { w: ui.Sizing.fill(), align: .Center, gap: 8.0 }) { mut v =>
-                            club_crest_badge(mut v, "hc", h_name, 24.0, cp.accent, cp)
+                            club_crest_image(mut v, "hc", h_name, s.team_image(pool[mi].home.id, pool[mi].home.logo_url), 24.0, cp.accent, cp)
                             v.text_box("hn", h_name, ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
                         }
                         v.text_box("sc", score_txt, ui.Sizing.fixed(72.0), ui.Sizing.hug(), score_st)
                         v.row("a_grp", ui.Box { w: ui.Sizing.fill(), align: .Center, justify: .End, gap: 8.0 }) { mut v =>
                             v.text_box("an", a_name, ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
-                            club_crest_badge(mut v, "ac", a_name, 24.0, cp.accent, cp)
+                            club_crest_image(mut v, "ac", a_name, s.team_image(pool[mi].away.id, pool[mi].away.logo_url), 24.0, cp.accent, cp)
                             v.text_box("cp", comp_nm, ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
                         }
                     }
@@ -1824,7 +1836,10 @@ priv fn ht_draw_today_tab(s: AppState, pool: [sportsdesk.domain.Match], p: Palet
                             v.text("day", rel_day, muted_st)
                         }
                         v.row("match_col", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
-                            club_crest_badge(mut v, "hc", h_name, 24.0, cp.accent, cp)
+                            v.row("crests", ui.Box { w: ui.Sizing.hug(), align: .Center, gap: 4.0 }) { mut v =>
+                                club_crest_image(mut v, "hc", h_name, s.team_image(pool[mi].home.id, pool[mi].home.logo_url), 24.0, cp.accent, cp)
+                                club_crest_image(mut v, "ac", a_name, s.team_image(pool[mi].away.id, pool[mi].away.logo_url), 24.0, cp.accent, cp)
+                            }
                             v.col("txt", ui.Box { gap: 2.0 }) { mut v =>
                                 v.text("teams", "$h_name — $a_name", sub_st)
                                 v.text("comp", comp_nm, muted_st)
@@ -1857,11 +1872,11 @@ priv fn ht_draw_today_tab(s: AppState, pool: [sportsdesk.domain.Match], p: Palet
                     v.row("f_main", ui.Box { w: ui.Sizing.fill(), align: .Center, gap: 12.0 }) { mut v =>
                         v.on_click(Msg.OpenMatch(pool[mi].id.clone()))
                         pill_badge(mut v, "cp", comp_lbl, cp, .Accent)
-                        club_crest_badge(mut v, "hc", h_name, 22.0, cp.accent, cp)
+                        club_crest_image(mut v, "hc", h_name, s.team_image(pool[mi].home.id, pool[mi].home.logo_url), 22.0, cp.accent, cp)
                         v.text_box("hn", h_name, ui.Sizing.fill(), ui.Sizing.hug(), sub_st)
                         v.text_box("sc", score_txt, ui.Sizing.fixed(72.0), ui.Sizing.hug(), score_st)
                         v.text_box("an", a_name, ui.Sizing.fill(), ui.Sizing.hug(), sub_st)
-                        club_crest_badge(mut v, "ac", a_name, 22.0, cp.accent, cp)
+                        club_crest_image(mut v, "ac", a_name, s.team_image(pool[mi].away.id, pool[mi].away.logo_url), 22.0, cp.accent, cp)
                     }
                     let sp_lbl = if hidden { "Показать" } else { "Скрыть" }
                     v.button_box("sp", sp_lbl, ui.Sizing.hug(), ui.Sizing.hug(), btn_gho, Msg.ToggleFootballSpoiler(pool[mi].id.clone()))
@@ -1988,8 +2003,9 @@ priv fn ht_draw_week_tab(s: AppState, pool: [sportsdesk.domain.Match], p: Palett
                                 v.on_click(Msg.OpenMatch(pool[idx].id.clone()))
                                 v.text_box("tm", ht_local_hm(pool[idx].kickoff_ms, tz), ui.Sizing.fixed(52.0), ui.Sizing.hug(), mono_st)
                                 pill_badge(mut v, "cp", comp_lbl, cp, .Accent)
-                                club_crest_badge(mut v, "hc", h_name, 20.0, cp.accent, cp)
+                                club_crest_image(mut v, "hc", h_name, s.team_image(pool[idx].home.id, pool[idx].home.logo_url), 20.0, cp.accent, cp)
                                 v.text_box("nm", "$h_name — $a_name", ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
+                                club_crest_image(mut v, "ac", a_name, s.team_image(pool[idx].away.id, pool[idx].away.logo_url), 20.0, cp.accent, cp)
                                 if !(pool[idx].phase is .Scheduled) {
                                     v.text_box("sc", score_txt, ui.Sizing.hug(), ui.Sizing.hug(), mono_st)
                                 }
@@ -2046,7 +2062,17 @@ priv fn ht_draw_week_tab(s: AppState, pool: [sportsdesk.domain.Match], p: Palett
     }
 }
 
-priv fn ht_draw_plan_tab(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+priv fn ht_find_plan_match_idx(pool: [sportsdesk.domain.Match], ev_id: str) -> Option<u64> {
+    if !ev_id.starts_with("football:") { return .None }
+    let mid_v: view str = ev_id[9..]
+    let mid = mid_v.to_owned()
+    for i in 0u64..pool.len() {
+        if pool[i].id == mid { return .Some(i) }
+    }
+    .None
+}
+
+priv fn ht_draw_plan_tab(s: AppState, pool: [sportsdesk.domain.Match], p: Palette, mut v: ui.View<Msg>) {
     let tz = s.settings.timezone
     let sub_st = st_subhead(mut v, p)
     let body_st = st_body(mut v, p)
@@ -2148,10 +2174,19 @@ priv fn ht_draw_plan_tab(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                     }
 
                     v.row("pmid", ui.Box { justify: .SpaceBetween, align: .Center, gap: 12.0 }) { mut v =>
-                        v.col("info", ui.Box { gap: 3.0 }) { mut v =>
-                            v.text("t", visible[i].title, sub_st)
-                            if !visible[i].subtitle.is_empty() {
-                                v.text("s", visible[i].subtitle, muted_st)
+                        v.row("info_row", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+                            if ht_find_plan_match_idx(pool, visible[i].id) is .Some(mi) {
+                                let cp = palette(s.current_scheme(), accent_for_competition(pool[mi].competition_id))
+                                v.row("pcrests", ui.Box { w: ui.Sizing.hug(), align: .Center, gap: 4.0 }) { mut v =>
+                                    club_crest_image(mut v, "hc", pool[mi].home.name, s.team_image(pool[mi].home.id, pool[mi].home.logo_url), 22.0, cp.accent, cp)
+                                    club_crest_image(mut v, "ac", pool[mi].away.name, s.team_image(pool[mi].away.id, pool[mi].away.logo_url), 22.0, cp.accent, cp)
+                                }
+                            }
+                            v.col("info", ui.Box { gap: 3.0 }) { mut v =>
+                                v.text("t", visible[i].title, sub_st)
+                                if !visible[i].subtitle.is_empty() {
+                                    v.text("s", visible[i].subtitle, muted_st)
+                                }
                             }
                         }
                         v.row("p_pills", ui.Box { w: ui.Sizing.hug(), gap: 6.0, align: .Center }) { mut v =>
@@ -2197,7 +2232,7 @@ pub fn draw_today_view(s: AppState, p: Palette, mut v: ui.View<Msg>) {
         match s.today_tab {
             .Today => ht_draw_today_tab(s, pool, p, mut v)
             .Week => ht_draw_week_tab(s, pool, p, mut v)
-            .Plan => ht_draw_plan_tab(s, p, mut v)
+            .Plan => ht_draw_plan_tab(s, pool, p, mut v)
         }
     }
 }

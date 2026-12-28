@@ -23,6 +23,7 @@
 #include <wincrypt.h>
 #include <bcrypt.h>
 #include <mmsystem.h>
+#include <wincodec.h>
 
 #include <limits.h>
 #include <stdbool.h>
@@ -3782,4 +3783,429 @@ uint64_t sd_win32_video_poll(
     }
     ReleaseSRWLockShared(&g_video_lock);
     return ret_seq;
+}
+
+/* ========================================================================= */
+/* Native Windows WIC Image Decoder (WebP/PNG/JPEG/GIF/BMP/ICO -> RGBA8)     */
+/* ========================================================================= */
+
+#define SD_IMG_MAX_INPUT_BYTES (8u * 1024u * 1024u)
+#define SD_IMG_MAX_SRC_DIM 4096u
+#define SD_IMG_MAX_SCALED_DIM 8192u
+#define SD_IMG_MIN_TARGET 16u
+#define SD_IMG_MAX_TARGET 256u
+#define SD_IMG_DEFAULT_TARGET 96u
+
+#define SD_IMG_FIT_CONTAIN 0u
+#define SD_IMG_FIT_COVER_TOP 1u
+
+int32_t sd_win32_decode_image_rgba(
+    const uint8_t *data,
+    size_t data_len,
+    uint32_t target_size,
+    uint32_t fit_mode,
+    uint32_t *out_w,
+    uint32_t *out_h,
+    uint64_t *out_tok
+) {
+    if (out_w != NULL) {
+        *out_w = 0u;
+    }
+    if (out_h != NULL) {
+        *out_h = 0u;
+    }
+    if (out_tok != NULL) {
+        *out_tok = 0u;
+    }
+    if (data == NULL || data_len == 0u || data_len > SD_IMG_MAX_INPUT_BYTES ||
+        out_w == NULL || out_h == NULL || out_tok == NULL) {
+        return 1;
+    }
+
+    uint32_t dim = (target_size == 0u) ? SD_IMG_DEFAULT_TARGET : target_size;
+    if (dim < SD_IMG_MIN_TARGET) {
+        dim = SD_IMG_MIN_TARGET;
+    } else if (dim > SD_IMG_MAX_TARGET) {
+        dim = SD_IMG_MAX_TARGET;
+    }
+
+    HRESULT hr_co = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    bool need_uninit = SUCCEEDED(hr_co);
+    if (FAILED(hr_co) && hr_co != RPC_E_CHANGED_MODE) {
+        return 2;
+    }
+
+    int32_t rc = 2;
+    IWICImagingFactory *fac = NULL;
+    IWICStream *stream = NULL;
+    IWICBitmapDecoder *dec = NULL;
+    IWICBitmapFrameDecode *frame = NULL;
+    IWICFormatConverter *pre_conv = NULL;
+    IWICBitmapClipper *pre_clipper = NULL;
+    IWICBitmapScaler *scaler = NULL;
+    IWICBitmapClipper *post_clipper = NULL;
+    IWICFormatConverter *out_conv = NULL;
+    uint8_t *canvas = NULL;
+    uint8_t *scaled_tmp = NULL;
+
+    HRESULT hr = CoCreateInstance(
+        &CLSID_WICImagingFactory,
+        NULL,
+        CLSCTX_INPROC_SERVER,
+        &IID_IWICImagingFactory,
+        (void **)&fac
+    );
+    if (FAILED(hr) || fac == NULL) {
+        rc = 2;
+        goto cleanup;
+    }
+
+    hr = IWICImagingFactory_CreateStream(fac, &stream);
+    if (FAILED(hr) || stream == NULL) {
+        rc = 3;
+        goto cleanup;
+    }
+
+    hr = IWICStream_InitializeFromMemory(
+        stream,
+        (WICInProcPointer)(uintptr_t)data,
+        (DWORD)data_len
+    );
+    if (FAILED(hr)) {
+        rc = 3;
+        goto cleanup;
+    }
+
+    hr = IWICImagingFactory_CreateDecoderFromStream(
+        fac,
+        (IStream *)stream,
+        NULL,
+        WICDecodeMetadataCacheOnDemand,
+        &dec
+    );
+    if (FAILED(hr) || dec == NULL) {
+        rc = 4;
+        goto cleanup;
+    }
+
+    hr = IWICBitmapDecoder_GetFrame(dec, 0u, &frame);
+    if (FAILED(hr) || frame == NULL) {
+        rc = 4;
+        goto cleanup;
+    }
+
+    UINT src_w = 0u;
+    UINT src_h = 0u;
+    hr = IWICBitmapFrameDecode_GetSize(frame, &src_w, &src_h);
+    if (FAILED(hr) || src_w == 0u || src_h == 0u ||
+        src_w > SD_IMG_MAX_SRC_DIM || src_h > SD_IMG_MAX_SRC_DIM) {
+        rc = 5;
+        goto cleanup;
+    }
+
+    /* Convert source to premultiplied 32bppPRGBA before Fant resampling so
+       anti-aliased transparent edges never bleed black/garbage RGB halos, then
+       convert final pixels to straight-alpha GUID_WICPixelFormat32bppRGBA. */
+    hr = IWICImagingFactory_CreateFormatConverter(fac, &pre_conv);
+    if (FAILED(hr) || pre_conv == NULL) {
+        rc = 6;
+        goto cleanup;
+    }
+    hr = IWICFormatConverter_Initialize(
+        pre_conv,
+        (IWICBitmapSource *)frame,
+        &GUID_WICPixelFormat32bppPRGBA,
+        WICBitmapDitherTypeNone,
+        NULL,
+        0.0,
+        WICBitmapPaletteTypeCustom
+    );
+    if (FAILED(hr)) {
+        rc = 6;
+        goto cleanup;
+    }
+
+    size_t canvas_stride = (size_t)dim * 4u;
+    size_t canvas_bytes = canvas_stride * (size_t)dim;
+    canvas = (uint8_t *)calloc(1u, canvas_bytes);
+    if (canvas == NULL) {
+        rc = 7;
+        goto cleanup;
+    }
+
+    hr = IWICImagingFactory_CreateBitmapScaler(fac, &scaler);
+    if (FAILED(hr) || scaler == NULL) {
+        rc = 6;
+        goto cleanup;
+    }
+
+    hr = IWICImagingFactory_CreateFormatConverter(fac, &out_conv);
+    if (FAILED(hr) || out_conv == NULL) {
+        rc = 6;
+        goto cleanup;
+    }
+
+    if (fit_mode == SD_IMG_FIT_COVER_TOP) {
+        uint64_t scaled_w_u64 = dim;
+        uint64_t scaled_h_u64 = dim;
+        if (src_w <= src_h) {
+            scaled_w_u64 = (uint64_t)dim;
+            scaled_h_u64 = ((uint64_t)src_h * (uint64_t)dim + (uint64_t)(src_w / 2u)) /
+                           (uint64_t)src_w;
+            if (scaled_h_u64 < (uint64_t)dim) {
+                scaled_h_u64 = (uint64_t)dim;
+            }
+        } else {
+            scaled_h_u64 = (uint64_t)dim;
+            scaled_w_u64 = ((uint64_t)src_w * (uint64_t)dim + (uint64_t)(src_h / 2u)) /
+                           (uint64_t)src_h;
+            if (scaled_w_u64 < (uint64_t)dim) {
+                scaled_w_u64 = (uint64_t)dim;
+            }
+        }
+
+        IWICBitmapSource *final_src = NULL;
+        if (scaled_w_u64 > SD_IMG_MAX_SCALED_DIM || scaled_h_u64 > SD_IMG_MAX_SCALED_DIM) {
+            /* Guard pathological extreme aspect ratios (>32:1) by pre-clipping source. */
+            UINT side = (src_w < src_h) ? src_w : src_h;
+            WICRect src_rc;
+            src_rc.X = (INT)((src_w - side) / 2u);
+            src_rc.Y = (INT)((src_h - side) / 5u);
+            src_rc.Width = (INT)side;
+            src_rc.Height = (INT)side;
+
+            hr = IWICImagingFactory_CreateBitmapClipper(fac, &pre_clipper);
+            if (FAILED(hr) || pre_clipper == NULL) {
+                rc = 6;
+                goto cleanup;
+            }
+            hr = IWICBitmapClipper_Initialize(
+                pre_clipper,
+                (IWICBitmapSource *)pre_conv,
+                &src_rc
+            );
+            if (FAILED(hr)) {
+                rc = 6;
+                goto cleanup;
+            }
+            hr = IWICBitmapScaler_Initialize(
+                scaler,
+                (IWICBitmapSource *)pre_clipper,
+                dim,
+                dim,
+                WICBitmapInterpolationModeFant
+            );
+            if (FAILED(hr)) {
+                rc = 6;
+                goto cleanup;
+            }
+            final_src = (IWICBitmapSource *)scaler;
+        } else {
+            UINT scaled_w = (UINT)scaled_w_u64;
+            UINT scaled_h = (UINT)scaled_h_u64;
+            hr = IWICBitmapScaler_Initialize(
+                scaler,
+                (IWICBitmapSource *)pre_conv,
+                scaled_w,
+                scaled_h,
+                WICBitmapInterpolationModeFant
+            );
+            if (FAILED(hr)) {
+                rc = 6;
+                goto cleanup;
+            }
+
+            if (scaled_w == dim && scaled_h == dim) {
+                final_src = (IWICBitmapSource *)scaler;
+            } else {
+                WICRect crop_rc;
+                crop_rc.X = (INT)((scaled_w - dim) / 2u);
+                crop_rc.Y = (INT)((scaled_h - dim) / 5u);
+                crop_rc.Width = (INT)dim;
+                crop_rc.Height = (INT)dim;
+
+                hr = IWICImagingFactory_CreateBitmapClipper(fac, &post_clipper);
+                if (FAILED(hr) || post_clipper == NULL) {
+                    rc = 6;
+                    goto cleanup;
+                }
+                hr = IWICBitmapClipper_Initialize(
+                    post_clipper,
+                    (IWICBitmapSource *)scaler,
+                    &crop_rc
+                );
+                if (FAILED(hr)) {
+                    rc = 6;
+                    goto cleanup;
+                }
+                final_src = (IWICBitmapSource *)post_clipper;
+            }
+        }
+
+        hr = IWICFormatConverter_Initialize(
+            out_conv,
+            final_src,
+            &GUID_WICPixelFormat32bppRGBA,
+            WICBitmapDitherTypeNone,
+            NULL,
+            0.0,
+            WICBitmapPaletteTypeCustom
+        );
+        if (FAILED(hr)) {
+            rc = 6;
+            goto cleanup;
+        }
+
+        hr = IWICFormatConverter_CopyPixels(
+            out_conv,
+            NULL,
+            (UINT)canvas_stride,
+            (UINT)canvas_bytes,
+            canvas
+        );
+        if (FAILED(hr)) {
+            rc = 6;
+            goto cleanup;
+        }
+    } else {
+        /* fit_mode == SD_IMG_FIT_CONTAIN: proportional fit inside dim x dim,
+           centered on a transparent (0,0,0,0) RGBA8 canvas. */
+        UINT scaled_w = dim;
+        UINT scaled_h = dim;
+        if (src_w >= src_h) {
+            scaled_w = dim;
+            uint64_t sh = ((uint64_t)src_h * (uint64_t)dim + (uint64_t)(src_w / 2u)) /
+                          (uint64_t)src_w;
+            if (sh < 1u) {
+                sh = 1u;
+            } else if (sh > (uint64_t)dim) {
+                sh = (uint64_t)dim;
+            }
+            scaled_h = (UINT)sh;
+        } else {
+            scaled_h = dim;
+            uint64_t sw = ((uint64_t)src_w * (uint64_t)dim + (uint64_t)(src_h / 2u)) /
+                          (uint64_t)src_h;
+            if (sw < 1u) {
+                sw = 1u;
+            } else if (sw > (uint64_t)dim) {
+                sw = (uint64_t)dim;
+            }
+            scaled_w = (UINT)sw;
+        }
+
+        hr = IWICBitmapScaler_Initialize(
+            scaler,
+            (IWICBitmapSource *)pre_conv,
+            scaled_w,
+            scaled_h,
+            WICBitmapInterpolationModeFant
+        );
+        if (FAILED(hr)) {
+            rc = 6;
+            goto cleanup;
+        }
+
+        hr = IWICFormatConverter_Initialize(
+            out_conv,
+            (IWICBitmapSource *)scaler,
+            &GUID_WICPixelFormat32bppRGBA,
+            WICBitmapDitherTypeNone,
+            NULL,
+            0.0,
+            WICBitmapPaletteTypeCustom
+        );
+        if (FAILED(hr)) {
+            rc = 6;
+            goto cleanup;
+        }
+
+        if (scaled_w == dim && scaled_h == dim) {
+            hr = IWICFormatConverter_CopyPixels(
+                out_conv,
+                NULL,
+                (UINT)canvas_stride,
+                (UINT)canvas_bytes,
+                canvas
+            );
+            if (FAILED(hr)) {
+                rc = 6;
+                goto cleanup;
+            }
+        } else {
+            size_t row_bytes = (size_t)scaled_w * 4u;
+            size_t tmp_bytes = row_bytes * (size_t)scaled_h;
+            scaled_tmp = (uint8_t *)malloc(tmp_bytes);
+            if (scaled_tmp == NULL) {
+                rc = 7;
+                goto cleanup;
+            }
+            hr = IWICFormatConverter_CopyPixels(
+                out_conv,
+                NULL,
+                (UINT)row_bytes,
+                (UINT)tmp_bytes,
+                scaled_tmp
+            );
+            if (FAILED(hr)) {
+                rc = 6;
+                goto cleanup;
+            }
+            uint32_t off_x = (dim - scaled_w) / 2u;
+            uint32_t off_y = (dim - scaled_h) / 2u;
+            for (uint32_t row = 0u; row < scaled_h; ++row) {
+                uint8_t *dst_row =
+                    canvas + (((size_t)(off_y + row) * (size_t)dim) + (size_t)off_x) * 4u;
+                const uint8_t *src_row = scaled_tmp + (size_t)row * row_bytes;
+                memcpy(dst_row, src_row, row_bytes);
+            }
+        }
+    }
+
+    uint64_t tok = sd_tok_store(canvas, canvas_bytes, false);
+    canvas = NULL; /* Ownership transferred to sd_tok_store (or freed on failure). */
+    if (tok == 0u) {
+        rc = 8;
+        goto cleanup;
+    }
+
+    *out_w = dim;
+    *out_h = dim;
+    *out_tok = tok;
+    rc = 0;
+
+cleanup:
+    free(scaled_tmp);
+    free(canvas);
+    if (out_conv != NULL) {
+        (void)IWICFormatConverter_Release(out_conv);
+    }
+    if (post_clipper != NULL) {
+        (void)IWICBitmapClipper_Release(post_clipper);
+    }
+    if (scaler != NULL) {
+        (void)IWICBitmapScaler_Release(scaler);
+    }
+    if (pre_clipper != NULL) {
+        (void)IWICBitmapClipper_Release(pre_clipper);
+    }
+    if (pre_conv != NULL) {
+        (void)IWICFormatConverter_Release(pre_conv);
+    }
+    if (frame != NULL) {
+        (void)IWICBitmapFrameDecode_Release(frame);
+    }
+    if (dec != NULL) {
+        (void)IWICBitmapDecoder_Release(dec);
+    }
+    if (stream != NULL) {
+        (void)IWICStream_Release(stream);
+    }
+    if (fac != NULL) {
+        (void)IWICImagingFactory_Release(fac);
+    }
+    if (need_uninit) {
+        CoUninitialize();
+    }
+    return rc;
 }

@@ -278,29 +278,41 @@ priv fn f1_content_width(v: ui.View<Msg>) -> f32 {
     std.f32.clamp(vp_w - 300.0, 560.0, 960.0)
 }
 
-priv fn f1_draw_driver_monogram_circle(
-    mut v: ui.View<Msg>,
-    key: str,
-    driver_name: str,
-    constructor_id: str,
-    fp: Palette,
-) {
-    let tcol = f1_team_accent(constructor_id, fp, 0u64)
-    let badge_st = v.style(ui.Style {
-        bg: .Some(ui.Color.over_srgb(fp.surface2, tcol, 0.22))
-        border: .Some(ui.Color.with_alpha(tcol, 0.72))
-        border_w: 1.2
-        radius: 999.0
-        corners: ui.CornerShape.Circle
-    })
-    let txt_st = v.style(ui.Style {
-        color: .Some(fp.text)
-        font: ui.Font.aligned(11.0, ui.FACE_BOLD, ui.TextAlign.Center)
-    })
-    let mono = team_monogram(driver_name)
-    v.row(key, ui.Box { w: ui.Sizing.fixed(30.0), h: ui.Sizing.fixed(30.0), style: badge_st, align: .Center, justify: .Center }) { mut v =>
-        v.text_box("m", mono, ui.Sizing.hug(), ui.Sizing.hug(), txt_st)
+priv fn f1_headshot_for_driver_number(s: AppState, num: u64) -> (str, str) {
+    let found_od: Option<u64> = .None
+    for i in 0u64..s.f1_openf1_drivers.len() {
+        if s.f1_openf1_drivers[i].driver_number == num {
+            found_od = .Some(i)
+            break
+        }
     }
+    if found_od is .Some(i) {
+        let nm = if !s.f1_openf1_drivers[i].full_name.trim().is_empty() {
+            s.f1_openf1_drivers[i].full_name.trim()
+        } else {
+            s.f1_openf1_drivers[i].acronym.trim()
+        }
+        let u = if !s.f1_openf1_drivers[i].headshot_url.trim().is_empty() {
+            s.f1_openf1_drivers[i].headshot_url.trim()
+        } else {
+            s.f1_driver_headshot_url("", s.f1_openf1_drivers[i].acronym, nm)
+        }
+        return (nm, u)
+    }
+    let found_d: Option<u64> = .None
+    for i in 0u64..s.f1_drivers.len() {
+        let did = sportsdesk.domain.ascii_lower(s.f1_drivers[i].driver_id.trim())
+        let is_norris_4 = num == 4u64 && (did == "norris" || did == "lando_norris")
+        if f1_fallback_driver_number_for_season(s.f1_drivers[i].driver_id, s.selected_f1_season) == num || is_norris_4 {
+            found_d = .Some(i)
+            break
+        }
+    }
+    if found_d is .Some(i) {
+        let u = s.f1_driver_headshot_url(s.f1_drivers[i].driver_id, s.f1_drivers[i].code, s.f1_drivers[i].full_name)
+        return (s.f1_drivers[i].full_name.clone(), u)
+    }
+    ("Пилот #$num", "")
 }
 
 priv fn f1_is_finished_status(status: str) -> bool {
@@ -526,6 +538,7 @@ priv fn draw_f1_overview(s: AppState, fp: Palette, mut v: ui.View<Msg>) {
                     for i in 0u64..plim {
                         let tcol = f1_team_accent(s.f1_latest_results[i].constructor_id, fp, i)
                         let dot_st = v.style(ui.Style { bg: .Some(tcol), radius: 999.0, corners: ui.CornerShape.Circle })
+                        let hurl = s.f1_driver_headshot_url(s.f1_latest_results[i].driver_id, "", s.f1_latest_results[i].driver_name)
                         let gap_txt = if s.f1_latest_results[i].position == 1u64 {
                             "Победитель"
                         } else if !s.f1_latest_results[i].time_text.is_empty() {
@@ -536,7 +549,7 @@ priv fn draw_f1_overview(s: AppState, fp: Palette, mut v: ui.View<Msg>) {
                         v.row_ix(i, ui.Box { style: row_st, gap: 10.0, align: .Center, justify: .SpaceBetween }) { mut v =>
                             v.row("l", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 10.0, align: .Center }) { mut v =>
                                 v.text_box("pos", "${s.f1_latest_results[i].position}", ui.Sizing.fixed(18.0), ui.Sizing.hug(), pos_num_st)
-                                f1_draw_driver_monogram_circle(mut v, "dm", s.f1_latest_results[i].driver_name, s.f1_latest_results[i].constructor_id, fp)
+                                player_photo_avatar(mut v, "dm", s.f1_latest_results[i].driver_name, s.image_for_url(hurl), 34.0, tcol, fp)
                                 v.col("info", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 2.0 }) { mut v =>
                                     v.text_box("dn", s.f1_latest_results[i].driver_name, ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
                                     v.row("tm_r", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 5.0, align: .Center }) { mut v =>
@@ -583,10 +596,12 @@ priv fn draw_f1_overview(s: AppState, fp: Palette, mut v: ui.View<Msg>) {
                 for i in 0u64..lim {
                     let tcol = f1_team_accent(s.f1_drivers[i].constructor_id, fp, i)
                     let strip_st = v.style(ui.Style { bg: .Some(tcol), radius: 2.0 })
+                    let hurl = s.f1_driver_headshot_url(s.f1_drivers[i].driver_id, s.f1_drivers[i].code, s.f1_drivers[i].full_name)
                     v.row_ix(i, ui.Box { style: row_st, gap: 10.0, align: .Center, justify: .SpaceBetween }) { mut v =>
                         v.row("l", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 10.0, align: .Center }) { mut v =>
                             v.text_box("pos", "P${s.f1_drivers[i].position}", ui.Sizing.fixed(28.0), ui.Sizing.hug(), mono_st)
                             v.rect("bar", ui.Box { w: ui.Sizing.fixed(4.0), h: ui.Sizing.fixed(28.0), style: strip_st })
+                            player_photo_avatar(mut v, "dav", s.f1_drivers[i].full_name, s.image_for_url(hurl), 32.0, tcol, fp)
                             v.col("nm", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 2.0 }) { mut v =>
                                 v.text_box("fn", s.f1_drivers[i].full_name, ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
                                 v.text_box("tm", s.f1_drivers[i].constructor_name, ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
@@ -642,6 +657,7 @@ priv fn draw_f1_overview(s: AppState, fp: Palette, mut v: ui.View<Msg>) {
 // ---------------------------------------------------------------------------
 
 priv fn draw_f1_race_result_table(
+    s: AppState,
     key: str,
     rows: [sportsdesk.domain.F1RaceResultRow],
     fl_drv_num: Option<u64>,
@@ -714,11 +730,13 @@ priv fn draw_f1_race_result_table(
             } else {
                 false
             }
+            let hurl = s.f1_driver_headshot_url(rows[ri].driver_id, "", rows[ri].driver_name)
 
             v.row_ix(ri, ui.Box { style: tbl_row_st, gap: 8.0, align: .Center }) { mut v =>
                 v.text_box("pos", pos_lbl, ui.Sizing.fixed(36.0), ui.Sizing.hug(), mono_st)
                 v.row("drv", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.hug(), gap: 8.0, align: .Center }) { mut v =>
-                    v.rect("tb", ui.Box { w: ui.Sizing.fixed(4.0), h: ui.Sizing.fixed(22.0), style: bar_st })
+                    v.rect("tb", ui.Box { w: ui.Sizing.fixed(4.0), h: ui.Sizing.fixed(26.0), style: bar_st })
+                    player_photo_avatar(mut v, "rav", rows[ri].driver_name, s.image_for_url(hurl), 28.0, tcol, fp)
                     v.col("dn", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 1.0 }) { mut v =>
                         v.row("top", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 6.0, align: .Center }) { mut v =>
                             v.text_box("n", rows[ri].driver_name, ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
@@ -740,6 +758,7 @@ priv fn draw_f1_race_result_table(
 }
 
 priv fn draw_f1_qualifying_table(
+    s: AppState,
     rows: [sportsdesk.domain.F1QualifyingRow],
     fp: Palette,
     mut v: ui.View<Msg>,
@@ -764,10 +783,12 @@ priv fn draw_f1_qualifying_table(
             let q1 = if !rows[qi].q1.is_empty() { rows[qi].q1.clone() } else { "—" }
             let q2 = if !rows[qi].q2.is_empty() { rows[qi].q2.clone() } else { "—" }
             let q3 = if !rows[qi].q3.is_empty() { rows[qi].q3.clone() } else { "—" }
+            let hurl = s.f1_driver_headshot_url(rows[qi].driver_id, "", rows[qi].driver_name)
             v.row_ix(qi, ui.Box { style: tbl_row_st, gap: 8.0, align: .Center }) { mut v =>
                 v.text_box("pos", "${rows[qi].position}", ui.Sizing.fixed(36.0), ui.Sizing.hug(), mono_st)
                 v.row("drv", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.hug(), gap: 8.0, align: .Center }) { mut v =>
-                    v.rect("tb", ui.Box { w: ui.Sizing.fixed(4.0), h: ui.Sizing.fixed(22.0), style: bar_st })
+                    v.rect("tb", ui.Box { w: ui.Sizing.fixed(4.0), h: ui.Sizing.fixed(26.0), style: bar_st })
+                    player_photo_avatar(mut v, "qav", rows[qi].driver_name, s.image_for_url(hurl), 28.0, tcol, fp)
                     v.col("dn", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 1.0 }) { mut v =>
                         v.text_box("n", rows[qi].driver_name, ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
                         v.text_box("cn", rows[qi].constructor_name, ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
@@ -936,21 +957,21 @@ priv fn draw_f1_calendar(s: AppState, fp: Palette, mut v: ui.View<Msg>) {
                     if s.f1_results.is_empty() {
                         v.text("no_res", "Протокол гонки этого этапа пока недоступен.", muted_st)
                     } else {
-                        draw_f1_race_result_table("wk_race_tbl", s.f1_results.view_of(), fl_drv_num, s.f1_openf1_drivers.view_of(), fp, mut v)
+                        draw_f1_race_result_table(s, "wk_race_tbl", s.f1_results.view_of(), fl_drv_num, s.f1_openf1_drivers.view_of(), fp, mut v)
                     }
                 }
                 .Qualifying => {
                     if s.f1_qualifying.is_empty() {
                         v.text("no_quali", "Протокол квалификации (Q1/Q2/Q3) для этого этапа пока не загружен.", muted_st)
                     } else {
-                        draw_f1_qualifying_table(s.f1_qualifying.view_of(), fp, mut v)
+                        draw_f1_qualifying_table(s, s.f1_qualifying.view_of(), fp, mut v)
                     }
                 }
                 .Sprint => {
                     if s.f1_sprint.is_empty() {
                         v.text("no_spr", "На этом этапе спринт не проводится или результаты ещё не опубликованы.", muted_st)
                     } else {
-                        draw_f1_race_result_table("wk_sprint_tbl", s.f1_sprint.view_of(), .None, s.f1_openf1_drivers.view_of(), fp, mut v)
+                        draw_f1_race_result_table(s, "wk_sprint_tbl", s.f1_sprint.view_of(), .None, s.f1_openf1_drivers.view_of(), fp, mut v)
                     }
                 }
             }
@@ -1059,11 +1080,13 @@ priv fn draw_f1_standings(s: AppState, fp: Palette, mut v: ui.View<Msg>) {
                         let is_fav = f1_is_favorite_id(s.settings.favorite_f1_drivers.view_of(), s.f1_drivers[i].driver_id)
                         let diff = leader_pts - s.f1_drivers[i].points
                         let gap_lbl = if i == 0u64 || diff <= 0.0 { "—" } else { "-${fmt_f64_fixed(diff, 0u64)}" }
+                        let hurl = s.f1_driver_headshot_url(s.f1_drivers[i].driver_id, s.f1_drivers[i].code, s.f1_drivers[i].full_name)
 
                         v.row_ix(i, ui.Box { style: tbl_row_st, gap: 8.0, align: .Center }) { mut v =>
                             v.text_box("pos", "${s.f1_drivers[i].position}", ui.Sizing.fixed(30.0), ui.Sizing.hug(), mono_st)
                             v.row("info", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.hug(), gap: 8.0, align: .Center }) { mut v =>
-                                v.rect("tb", ui.Box { w: ui.Sizing.fixed(4.0), h: ui.Sizing.fixed(24.0), style: bar_st })
+                                v.rect("tb", ui.Box { w: ui.Sizing.fixed(4.0), h: ui.Sizing.fixed(28.0), style: bar_st })
+                                player_photo_avatar(mut v, "sav", s.f1_drivers[i].full_name, s.image_for_url(hurl), 30.0, tcol, fp)
                                 v.col("nm", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 1.0 }) { mut v =>
                                     v.row("n_row", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 6.0, align: .Center }) { mut v =>
                                         v.text_box("fn", s.f1_drivers[i].full_name, ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
@@ -1181,9 +1204,32 @@ priv fn draw_f1_standings(s: AppState, fp: Palette, mut v: ui.View<Msg>) {
 // ---------------------------------------------------------------------------
 
 priv fn draw_f1_driver_chips(s: AppState, fp: Palette, mut v: ui.View<Msg>, key: str) {
-    let pill_idle = st_pill(mut v, fp)
-    let pill_act = st_pill_active(mut v, fp)
     let muted_st = st_muted(mut v, fp)
+    let chip_idle_st = v.style(ui.Style {
+        bg: .Some(fp.surface2)
+        hover_bg: .Some(ui.Color.over_srgb(fp.surface2, fp.text, 0.06))
+        pressed_bg: .Some(ui.Color.over_srgb(fp.surface2, fp.text, 0.12))
+        border: .Some(fp.glass_border)
+        border_w: 1.0
+        radius: 999.0
+        corners: ui.CornerShape.Capsule
+        pad: ui.Insets { left: 4.0, right: 10.0, top: 3.0, bottom: 3.0, specified: true }
+    })
+    let chip_act_st = v.style(ui.Style {
+        bg: .Some(fp.accent)
+        hover_bg: .Some(ui.Color.over_srgb(fp.accent, fp.on_accent, 0.08))
+        radius: 999.0
+        corners: ui.CornerShape.Capsule
+        pad: ui.Insets { left: 4.0, right: 10.0, top: 3.0, bottom: 3.0, specified: true }
+    })
+    let txt_idle_st = v.style(ui.Style {
+        color: .Some(fp.text_secondary)
+        font: ui.Font.sized(12.0, ui.FACE_MEDIUM)
+    })
+    let txt_act_st = v.style(ui.Style {
+        color: .Some(fp.on_accent)
+        font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD)
+    })
 
     v.col(key, ui.Box { gap: 6.0 }) { mut v =>
         v.text("hint", "Выберите до 4 пилотов для сравнения:", muted_st)
@@ -1203,14 +1249,19 @@ priv fn draw_f1_driver_chips(s: AppState, fp: Palette, mut v: ui.View<Msg>, key:
                 } else {
                     "${s.f1_drivers[i].full_name}"
                 }
-                v.button_box(
-                    "dc$i",
-                    lbl,
-                    ui.Sizing.hug(),
-                    ui.Sizing.hug(),
-                    if active { pill_act } else { pill_idle },
-                    Msg.ToggleF1DriverCompare(eff_num),
-                )
+                let tcol = f1_team_accent(s.f1_drivers[i].constructor_id, fp, i)
+                let hurl = s.f1_driver_headshot_url(s.f1_drivers[i].driver_id, s.f1_drivers[i].code, s.f1_drivers[i].full_name)
+                v.row("dc$i", ui.Box {
+                    w: ui.Sizing.hug()
+                    h: ui.Sizing.hug()
+                    align: .Center
+                    gap: 6.0
+                    style: if active { chip_act_st } else { chip_idle_st }
+                }) { mut v =>
+                    v.on_click(Msg.ToggleF1DriverCompare(eff_num))
+                    player_photo_avatar(mut v, "av", s.f1_drivers[i].full_name, s.image_for_url(hurl), 22.0, tcol, fp)
+                    v.text_box("lbl", lbl, ui.Sizing.hug(), ui.Sizing.hug(), if active { txt_act_st } else { txt_idle_st })
+                }
             }
         }
     }
@@ -1285,9 +1336,11 @@ priv fn draw_f1_analysis_compare(s: AppState, fp: Palette, mut v: ui.View<Msg>) 
                 if !selected_ids.contains(s.f1_drivers[i].driver_id) { continue }
                 let tcol = f1_team_accent(s.f1_drivers[i].constructor_id, fp, i)
                 let bar_st = v.style(ui.Style { bg: .Some(tcol), radius: 2.0 })
+                let hurl = s.f1_driver_headshot_url(s.f1_drivers[i].driver_id, s.f1_drivers[i].code, s.f1_drivers[i].full_name)
                 v.row_ix(i, ui.Box { style: tbl_row_st, gap: 8.0, align: .Center }) { mut v =>
                     v.row("d", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.hug(), gap: 8.0, align: .Center }) { mut v =>
-                        v.rect("b", ui.Box { w: ui.Sizing.fixed(4.0), h: ui.Sizing.fixed(18.0), style: bar_st })
+                        v.rect("b", ui.Box { w: ui.Sizing.fixed(4.0), h: ui.Sizing.fixed(22.0), style: bar_st })
+                        player_photo_avatar(mut v, "cav", s.f1_drivers[i].full_name, s.image_for_url(hurl), 26.0, tcol, fp)
                         v.text_box("n", s.f1_drivers[i].full_name, ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
                     }
                     v.text_box("tm", s.f1_drivers[i].constructor_name, ui.Sizing.fixed(130.0), ui.Sizing.hug(), muted_st)
@@ -1329,20 +1382,49 @@ priv fn draw_f1_analysis_pace(s: AppState, fp: Palette, mut v: ui.View<Msg>) {
         }
 
         // Dynamic driver toggles resolved from OpenF1 `/drivers` (fallback `s.f1_drivers`)
+        let pchip_idle = v.style(ui.Style {
+            bg: .Some(fp.surface2)
+            hover_bg: .Some(ui.Color.over_srgb(fp.surface2, fp.text, 0.06))
+            pressed_bg: .Some(ui.Color.over_srgb(fp.surface2, fp.text, 0.12))
+            border: .Some(fp.glass_border)
+            border_w: 1.0
+            radius: 999.0
+            corners: ui.CornerShape.Capsule
+            pad: ui.Insets { left: 4.0, right: 10.0, top: 3.0, bottom: 3.0, specified: true }
+        })
+        let pchip_act = v.style(ui.Style {
+            bg: .Some(fp.accent)
+            hover_bg: .Some(ui.Color.over_srgb(fp.accent, fp.on_accent, 0.08))
+            radius: 999.0
+            corners: ui.CornerShape.Capsule
+            pad: ui.Insets { left: 4.0, right: 10.0, top: 3.0, bottom: 3.0, specified: true }
+        })
+        let ptxt_idle = v.style(ui.Style {
+            color: .Some(fp.text_secondary)
+            font: ui.Font.sized(12.0, ui.FACE_MEDIUM)
+        })
+        let ptxt_act = v.style(ui.Style {
+            color: .Some(fp.on_accent)
+            font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD)
+        })
         v.row("pace_drvs", ui.Box { gap: 6.0, align: .Center }) { mut v =>
             v.text_box("l", "Пилоты:", ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
             for i in 0u64..avail_drivers.len() {
                 let dnum = avail_drivers[i]
-                let (lbl, _) = f1_driver_meta_by_number(dnum, s.f1_openf1_drivers.view_of(), s.f1_drivers.view_of(), s.selected_f1_season, fp, i)
+                let (lbl, dcol) = f1_driver_meta_by_number(dnum, s.f1_openf1_drivers.view_of(), s.f1_drivers.view_of(), s.selected_f1_season, fp, i)
+                let (dname, hurl) = f1_headshot_for_driver_number(s, dnum)
                 let is_on = s.selected_f1_drivers.contains(dnum)
-                v.button_box(
-                    "pd$i",
-                    lbl,
-                    ui.Sizing.hug(),
-                    ui.Sizing.hug(),
-                    if is_on { pill_act } else { pill_idle },
-                    Msg.ToggleF1DriverCompare(dnum),
-                )
+                v.row("pd$i", ui.Box {
+                    w: ui.Sizing.hug()
+                    h: ui.Sizing.hug()
+                    align: .Center
+                    gap: 6.0
+                    style: if is_on { pchip_act } else { pchip_idle }
+                }) { mut v =>
+                    v.on_click(Msg.ToggleF1DriverCompare(dnum))
+                    player_photo_avatar(mut v, "pav", dname, s.image_for_url(hurl), 22.0, dcol, fp)
+                    v.text_box("lbl", lbl, ui.Sizing.hug(), ui.Sizing.hug(), if is_on { ptxt_act } else { ptxt_idle })
+                }
             }
         }
 
@@ -1456,6 +1538,7 @@ priv fn draw_f1_analysis_session(s: AppState, fp: Palette, mut v: ui.View<Msg>) 
             for di in 0u64..stint_drivers.len() {
                 let dnum = stint_drivers[di]
                 let (dlbl, tcol) = f1_driver_meta_by_number(dnum, s.f1_openf1_drivers.view_of(), s.f1_drivers.view_of(), s.selected_f1_season, fp, di)
+                let (dname, hurl) = f1_headshot_for_driver_number(s, dnum)
                 let dot_st = v.style(ui.Style { bg: .Some(tcol), radius: 999.0, corners: ui.CornerShape.Circle })
                 let drv_stints: Vec<sportsdesk.domain.F1Stint> = []
                 for st in s.f1_stints {
@@ -1466,6 +1549,7 @@ priv fn draw_f1_analysis_session(s: AppState, fp: Palette, mut v: ui.View<Msg>) 
                 v.col_ix(di, ui.Box { gap: 6.0 }) { mut v =>
                     v.row("dl", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                         v.rect("dot", ui.Box { w: ui.Sizing.fixed(8.0), h: ui.Sizing.fixed(8.0), style: dot_st })
+                        player_photo_avatar(mut v, "stav", dname, s.image_for_url(hurl), 24.0, tcol, fp)
                         v.text_box("nm", dlbl, ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
                         v.text_box("cnt", "${drv_stints.len()} стинт.", ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
                     }
@@ -1490,6 +1574,7 @@ priv fn draw_f1_analysis_session(s: AppState, fp: Palette, mut v: ui.View<Msg>) 
             for i in 0u64..s.f1_pits.len() {
                 let pit = s.f1_pits[i]
                 let (dlbl, tcol) = f1_driver_meta_by_number(pit.driver_number, s.f1_openf1_drivers.view_of(), s.f1_drivers.view_of(), s.selected_f1_season, fp, i)
+                let (dname, hurl) = f1_headshot_for_driver_number(s, pit.driver_number)
                 let bar_st = v.style(ui.Style { bg: .Some(tcol), radius: 2.0 })
                 let comp = f1_compound_after_pit(s.f1_stints.view_of(), pit.driver_number, pit.lap_number)
                 let dur_txt = "${fmt_f64_fixed(pit.pit_duration_s, 1u64)} с"
@@ -1497,7 +1582,8 @@ priv fn draw_f1_analysis_session(s: AppState, fp: Palette, mut v: ui.View<Msg>) 
                 v.row_ix(i, ui.Box { style: tbl_row_st, gap: 10.0, align: .Center }) { mut v =>
                     v.text_box("lap", "Кр. ${pit.lap_number}", ui.Sizing.fixed(72.0), ui.Sizing.hug(), mono_st)
                     v.row("drv", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.hug(), gap: 8.0, align: .Center }) { mut v =>
-                        v.rect("tb", ui.Box { w: ui.Sizing.fixed(4.0), h: ui.Sizing.fixed(18.0), style: bar_st })
+                        v.rect("tb", ui.Box { w: ui.Sizing.fixed(4.0), h: ui.Sizing.fixed(22.0), style: bar_st })
+                        player_photo_avatar(mut v, "pitav", dname, s.image_for_url(hurl), 24.0, tcol, fp)
                         v.text_box("dn", dlbl, ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
                     }
                     v.text_box("dur", dur_txt, ui.Sizing.fixed(110.0), ui.Sizing.hug(), mono_st)

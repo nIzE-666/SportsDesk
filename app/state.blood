@@ -405,6 +405,10 @@ pub struct AppState {
     pub kino_auth_poll_countdown_s: u64 = 0u64
     pub kino_last_poll_ms: i64 = 0
     pub nav_history: Vec<Section> = []
+
+    // Per-window GPU image texture handle caches
+    pub loaded_images: Map<str, ui.ImageId> = Map.new()
+    pub mini_images: Map<str, ui.ImageId> = Map.new()
 }
 
 // ---------------------------------------------------------------------------
@@ -744,6 +748,321 @@ pub fn AppState.resolve_team_name(s: AppState, team_id: str) -> str {
         }
     }
     tid
+}
+
+priv const IMAGE_SWEEP_CAP: u64 = 120u64
+
+/// Resolves a club crest URL from `fallback_url`, then `team_catalogue`, `all_matches`, `matches`,
+/// `standings`, `live_matches`, `bracket`, and `match_detail`. Returns `""` if none found.
+pub fn AppState.resolve_team_logo(s: AppState, team_id: str, fallback_url: str) -> str {
+    let fb = fallback_url.trim()
+    if !fb.is_empty() { return fb }
+    let tid = team_id.trim()
+    if tid.is_empty() { return "" }
+    for t in s.settings.team_catalogue {
+        if t.id == tid {
+            let u = t.logo_url.trim()
+            if !u.is_empty() { return u }
+        }
+    }
+    for m in s.all_matches {
+        if m.home.id == tid {
+            let u = m.home.logo_url.trim()
+            if !u.is_empty() { return u }
+        }
+        if m.away.id == tid {
+            let u = m.away.logo_url.trim()
+            if !u.is_empty() { return u }
+        }
+    }
+    for m in s.matches {
+        if m.home.id == tid {
+            let u = m.home.logo_url.trim()
+            if !u.is_empty() { return u }
+        }
+        if m.away.id == tid {
+            let u = m.away.logo_url.trim()
+            if !u.is_empty() { return u }
+        }
+    }
+    for r in s.standings {
+        if r.team_id == tid {
+            let u = r.logo_url.trim()
+            if !u.is_empty() { return u }
+        }
+    }
+    for m in s.live_matches {
+        if m.home.id == tid {
+            let u = m.home.logo_url.trim()
+            if !u.is_empty() { return u }
+        }
+        if m.away.id == tid {
+            let u = m.away.logo_url.trim()
+            if !u.is_empty() { return u }
+        }
+    }
+    for tie in s.bracket {
+        if tie.home.id == tid {
+            let u = tie.home.logo_url.trim()
+            if !u.is_empty() { return u }
+        }
+        if tie.away.id == tid {
+            let u = tie.away.logo_url.trim()
+            if !u.is_empty() { return u }
+        }
+    }
+    if s.match_detail is .Some(b) {
+        if b.fixture.home.id == tid {
+            let u = b.fixture.home.logo_url.trim()
+            if !u.is_empty() { return u }
+        }
+        if b.fixture.away.id == tid {
+            let u = b.fixture.away.logo_url.trim()
+            if !u.is_empty() { return u }
+        }
+    }
+    ""
+}
+
+/// Looks up a main-window GPU image handle by trimmed URL, returning `.Some(id)` iff `!id.is_none()`.
+pub fn AppState.image_for_url(s: AppState, url: str) -> Option<ui.ImageId> {
+    let u = url.trim()
+    if u.is_empty() { return .None }
+    if s.loaded_images.lookup(u) is .Some(id) && !id.is_none() {
+        return .Some(id)
+    }
+    .None
+}
+
+/// Looks up a MiniWindow GPU image handle by trimmed URL, returning `.Some(id)` iff `!id.is_none()`.
+pub fn AppState.mini_image_for_url(s: AppState, url: str) -> Option<ui.ImageId> {
+    let u = url.trim()
+    if u.is_empty() { return .None }
+    if s.mini_images.lookup(u) is .Some(id) && !id.is_none() {
+        return .Some(id)
+    }
+    .None
+}
+
+/// Resolves a club logo URL and returns its main-window GPU handle if loaded.
+pub fn AppState.team_image(s: AppState, team_id: str, fallback_url: str) -> Option<ui.ImageId> {
+    let u = s.resolve_team_logo(team_id, fallback_url)
+    s.image_for_url(u)
+}
+
+/// Resolves a club logo URL and returns its MiniWindow GPU handle if loaded.
+pub fn AppState.mini_team_image(s: AppState, team_id: str, fallback_url: str) -> Option<ui.ImageId> {
+    let u = s.resolve_team_logo(team_id, fallback_url)
+    s.mini_image_for_url(u)
+}
+
+priv fn f1_driver_id_matches_name(want_id: str, folded_name: str) -> bool {
+    if want_id.is_empty() || folded_name.is_empty() { return false }
+    if folded_name == want_id || folded_name.contains(want_id) {
+        return true
+    }
+    let parts = want_id.split(" ")
+    if parts.len() >= 2u64 {
+        let surname = parts[parts.len() - 1u64]
+        if surname.len() >= 4u64 && folded_name.contains(surname) {
+            return true
+        }
+    }
+    false
+}
+
+/// Resolves an OpenF1 driver headshot URL by 3-letter `code`, folded `full_name`, or `driver_id`.
+pub fn AppState.f1_driver_headshot_url(
+    s: AppState,
+    driver_id: str,
+    code: str,
+    full_name: str,
+) -> str {
+    let want_code = sportsdesk.domain.ascii_lower(code.trim())
+    if !want_code.is_empty() {
+        for od in s.f1_openf1_drivers {
+            let url = od.headshot_url.trim()
+            if url.is_empty() { continue }
+            if sportsdesk.domain.ascii_lower(od.acronym.trim()) == want_code {
+                return url
+            }
+        }
+    }
+    let want_name = sportsdesk.domain.fold_text(full_name)
+    if !want_name.is_empty() {
+        for od in s.f1_openf1_drivers {
+            let url = od.headshot_url.trim()
+            if url.is_empty() { continue }
+            if sportsdesk.domain.fold_text(od.full_name) == want_name {
+                return url
+            }
+        }
+    }
+    let want_id = sportsdesk.domain.fold_text(driver_id)
+    if !want_id.is_empty() {
+        for od in s.f1_openf1_drivers {
+            let url = od.headshot_url.trim()
+            if url.is_empty() { continue }
+            let of_name = sportsdesk.domain.fold_text(od.full_name)
+            if f1_driver_id_matches_name(want_id, of_name) {
+                return url
+            }
+        }
+    }
+    if !want_name.is_empty() {
+        for od in s.f1_openf1_drivers {
+            let url = od.headshot_url.trim()
+            if url.is_empty() { continue }
+            let of_name = sportsdesk.domain.fold_text(od.full_name)
+            if !of_name.is_empty() && (of_name.contains(want_name) || want_name.contains(of_name)) {
+                return url
+            }
+        }
+    }
+    ""
+}
+
+priv fn push_needed_image(
+    s: AppState,
+    raw_url: str,
+    fit_mode: u32,
+    mut seen: Set<str>,
+    mut out: Vec<sportsdesk.core.ImageFetchReq>,
+) {
+    if out.len() >= IMAGE_SWEEP_CAP { return }
+    let u = raw_url.trim()
+    if u.is_empty() { return }
+    if s.image_for_url(u).is_some() { return }
+    if seen.contains(u) { return }
+    let _ = seen.insert(u.clone())
+    out.push(sportsdesk.core.ImageFetchReq {
+        url: move u
+        target_size: 96u32
+        fit_mode
+    })
+}
+
+priv fn push_needed_team_logo(
+    s: AppState,
+    team_id: str,
+    fallback_url: str,
+    mut seen: Set<str>,
+    mut out: Vec<sportsdesk.core.ImageFetchReq>,
+) {
+    if out.len() >= IMAGE_SWEEP_CAP { return }
+    let u = s.resolve_team_logo(team_id, fallback_url)
+    push_needed_image(s, u, sportsdesk.win32.IMAGE_FIT_CONTAIN, mut seen, mut out)
+}
+
+priv fn push_needed_match_logos(
+    s: AppState,
+    matches: [sportsdesk.domain.Match],
+    mut seen: Set<str>,
+    mut out: Vec<sportsdesk.core.ImageFetchReq>,
+) {
+    for m in matches {
+        if out.len() >= IMAGE_SWEEP_CAP { return }
+        push_needed_team_logo(s, m.home.id, m.home.logo_url, mut seen, mut out)
+        push_needed_team_logo(s, m.away.id, m.away.logo_url, mut seen, mut out)
+    }
+}
+
+priv fn push_needed_lineup_photos(
+    s: AppState,
+    players: [sportsdesk.domain.LineupPlayer],
+    mut seen: Set<str>,
+    mut out: Vec<sportsdesk.core.ImageFetchReq>,
+) {
+    for pl in players {
+        if out.len() >= IMAGE_SWEEP_CAP { return }
+        push_needed_image(s, pl.photo_url, sportsdesk.win32.IMAGE_FIT_COVER_TOP, mut seen, mut out)
+    }
+}
+
+/// Collects up to 120 prioritized, deduplicated image fetch requests for URLs not yet loaded in
+/// `s.loaded_images`: `IMAGE_FIT_CONTAIN` for club crests & TV channel logos, and
+/// `IMAGE_FIT_COVER_TOP` for player portraits & Formula 1 driver headshots.
+pub fn AppState.collect_needed_image_requests(s: AppState) -> Vec<sportsdesk.core.ImageFetchReq> {
+    let out: Vec<sportsdesk.core.ImageFetchReq> = []
+    let seen: Set<str> = Set.new()
+
+    // 1. Favorite clubs
+    for tid in s.settings.favorite_team_ids {
+        if out.len() >= IMAGE_SWEEP_CAP { return out }
+        push_needed_team_logo(s, tid, "", mut seen, mut out)
+    }
+
+    // 2. Live matches
+    push_needed_match_logos(s, s.live_matches.view_of(), mut seen, mut out)
+
+    // 3. Active competition matches, standings, and knockout bracket
+    push_needed_match_logos(s, s.matches.view_of(), mut seen, mut out)
+    for r in s.standings {
+        if out.len() >= IMAGE_SWEEP_CAP { return out }
+        push_needed_team_logo(s, r.team_id, r.logo_url, mut seen, mut out)
+    }
+    for tie in s.bracket {
+        if out.len() >= IMAGE_SWEEP_CAP { return out }
+        push_needed_team_logo(s, tie.home.id, tie.home.logo_url, mut seen, mut out)
+        push_needed_team_logo(s, tie.away.id, tie.away.logo_url, mut seen, mut out)
+    }
+
+    // 4. Match detail fixture crests & lineup portraits
+    if s.match_detail is .Some(b) {
+        push_needed_team_logo(s, b.fixture.home.id, b.fixture.home.logo_url, mut seen, mut out)
+        push_needed_team_logo(s, b.fixture.away.id, b.fixture.away.logo_url, mut seen, mut out)
+        if b.lineups is .Some(lu) {
+            push_needed_lineup_photos(s, lu.home_starters.view_of(), mut seen, mut out)
+            push_needed_lineup_photos(s, lu.away_starters.view_of(), mut seen, mut out)
+            push_needed_lineup_photos(s, lu.home_subs.view_of(), mut seen, mut out)
+            push_needed_lineup_photos(s, lu.away_subs.view_of(), mut seen, mut out)
+        }
+    }
+
+    // 5. Favorite players (portraits + their club crests)
+    for fp in s.settings.favorite_players_full {
+        if out.len() >= IMAGE_SWEEP_CAP { return out }
+        push_needed_image(s, fp.photo_url, sportsdesk.win32.IMAGE_FIT_COVER_TOP, mut seen, mut out)
+        if !fp.team_id.is_empty() {
+            push_needed_team_logo(s, fp.team_id, "", mut seen, mut out)
+        }
+    }
+
+    // 6. Players tab portraits & recent form photos
+    for pl in s.players {
+        if out.len() >= IMAGE_SWEEP_CAP { return out }
+        push_needed_image(s, pl.photo_url, sportsdesk.win32.IMAGE_FIT_COVER_TOP, mut seen, mut out)
+        if !pl.team_id.is_empty() {
+            push_needed_team_logo(s, pl.team_id, "", mut seen, mut out)
+        }
+    }
+    for pf in s.player_form {
+        if out.len() >= IMAGE_SWEEP_CAP { return out }
+        push_needed_image(s, pf.photo_url, sportsdesk.win32.IMAGE_FIT_COVER_TOP, mut seen, mut out)
+    }
+
+    // 7. Home multi-league all_matches crests
+    push_needed_match_logos(s, s.all_matches.view_of(), mut seen, mut out)
+
+    // 8. Formula 1 OpenF1 driver headshots
+    for od in s.f1_openf1_drivers {
+        if out.len() >= IMAGE_SWEEP_CAP { return out }
+        push_needed_image(s, od.headshot_url, sportsdesk.win32.IMAGE_FIT_COVER_TOP, mut seen, mut out)
+    }
+
+    // 9. KinoPub TV channel logos
+    for ch in s.kino_channels {
+        if out.len() >= IMAGE_SWEEP_CAP { return out }
+        push_needed_image(s, ch.logo_url, sportsdesk.win32.IMAGE_FIT_CONTAIN, mut seen, mut out)
+    }
+
+    // 10. Remaining team catalogue clubs
+    for t in s.settings.team_catalogue {
+        if out.len() >= IMAGE_SWEEP_CAP { return out }
+        push_needed_image(s, t.logo_url, sportsdesk.win32.IMAGE_FIT_CONTAIN, mut seen, mut out)
+    }
+
+    out
 }
 
 /// Returns matches for `comp_id` from `s.matches` when populated for that competition,

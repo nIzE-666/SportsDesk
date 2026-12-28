@@ -22,6 +22,7 @@ pub struct FavoritePlayer {
     pub name: str
     pub team_id: str = ""
     pub team_name: str = ""
+    pub photo_url: str = ""
 }
 
 /// Global and per-team notification preferences including quiet hours.

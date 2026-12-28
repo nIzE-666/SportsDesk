@@ -343,6 +343,22 @@ priv struct LegacyFavTeamsPayload {
     pub names: Vec<str> = []
 }
 
+priv fn encode_favorite_players_legacy(players: [sportsdesk.domain.FavoritePlayer]) -> str {
+    let w = std.json.Writer.new()
+    w.begin_array()
+    for p in players {
+        w.begin_object()
+        w.field_str("id", p.id)
+        w.field_str("name", p.name)
+        w.field_str("teamId", p.team_id)
+        w.field_str("teamName", p.team_name)
+        w.field_str("imageUrl", p.photo_url)
+        w.end_object()
+    }
+    w.end_array()
+    w.finish()
+}
+
 priv fn encode_modules_with_disabled(
     modules: sportsdesk.domain.ModulesConfig,
     disabled_leagues: [str],
@@ -434,7 +450,7 @@ pub fn bundle_to_profile_envelope(bundle: PersistedBundle, exported_at_ms: i64) 
         push_profile_entry(
             mut entries,
             "sportsdesk.football.favorites.players",
-            std.json.encode(bundle.settings.favorite_players_full),
+            encode_favorite_players_legacy(bundle.settings.favorite_players_full.view_of()),
         )
     } else {
         push_profile_entry(mut entries, "sportsdesk.football.favorites.players", std.json.encode(bundle.favorite_players))
@@ -560,15 +576,29 @@ priv fn upsert_catalogue_team(
 }
 
 priv fn extract_catalogue_logo(c: std.json.Cursor) -> str {
-    let l1 = cj_str_field(c, "logo_url")
+    let l1 = cj_str_field(c, "logo_url").trim()
     if !l1.is_empty() { return l1 }
-    let l2 = cj_str_field(c, "logoUrl")
+    let l2 = cj_str_field(c, "logoUrl").trim()
     if !l2.is_empty() { return l2 }
-    let l3 = cj_str_field(c, "image_url")
+    let l3 = cj_str_field(c, "image_url").trim()
     if !l3.is_empty() { return l3 }
-    let l4 = cj_str_field(c, "imageUrl")
+    let l4 = cj_str_field(c, "imageUrl").trim()
     if !l4.is_empty() { return l4 }
-    cj_str_field(c, "logo")
+    cj_str_field(c, "logo").trim()
+}
+
+priv fn extract_player_photo(c: std.json.Cursor) -> str {
+    let p1 = cj_str_field(c, "imageUrl").trim()
+    if !p1.is_empty() { return p1 }
+    let p2 = cj_str_field(c, "image_url").trim()
+    if !p2.is_empty() { return p2 }
+    let p3 = cj_str_field(c, "photo_url").trim()
+    if !p3.is_empty() { return p3 }
+    let p4 = cj_str_field(c, "photoUrl").trim()
+    if !p4.is_empty() { return p4 }
+    let p5 = cj_str_field(c, "photo").trim()
+    if !p5.is_empty() { return p5 }
+    cj_str_field(c, "avatar").trim()
 }
 
 priv fn parse_catalogue_array_into(
@@ -746,6 +776,7 @@ priv fn parse_favorite_players(raw: str) -> (Vec<sportsdesk.domain.FavoritePlaye
             }
             let eff_name = if !name.is_empty() { name } else { id.clone() }
             let eff_id = if !id.is_empty() { id } else { eff_name.clone() }
+            let photo_url = extract_player_photo(el)
             if !eff_name.is_empty() {
                 if !names.contains(eff_name) {
                     names.push(eff_name.clone())
@@ -755,6 +786,7 @@ priv fn parse_favorite_players(raw: str) -> (Vec<sportsdesk.domain.FavoritePlaye
                     name: eff_name
                     team_id
                     team_name
+                    photo_url
                 })
             }
         } else if cj_str(el) is .Some(s) {
@@ -768,6 +800,7 @@ priv fn parse_favorite_players(raw: str) -> (Vec<sportsdesk.domain.FavoritePlaye
                     name: t
                     team_id: ""
                     team_name: ""
+                    photo_url: ""
                 })
             }
         }
@@ -1987,6 +2020,97 @@ priv fn fill_missing_from_mirror(
     resolve_favorite_team_names(mut target.settings)
 }
 
+priv fn read_mirror_bundle(data_dir: str) -> Option<PersistedBundle> needs { std.sys.Fs } {
+    let mirror_path = std.path.join(data_dir, "profile-mirror.json")
+    let .Some(mraw) = (try std.sys.Fs.read_text(mirror_path)).ok() else {
+        return .None
+    }
+    let mcur = std.json.Cursor.new(mraw)
+    let .Some(menv) = (try parse_profile_cursor(mcur, false)).ok() else {
+        return .None
+    }
+    .Some(apply_profile_envelope(menv, PersistedBundle {}))
+}
+
+priv fn needs_mirror_media_backfill(s: sportsdesk.domain.AppSettings) -> bool {
+    for p in s.favorite_players_full {
+        if p.photo_url.trim().is_empty() {
+            return true
+        }
+    }
+    for t in s.team_catalogue {
+        if t.logo_url.trim().is_empty() {
+            return true
+        }
+    }
+    false
+}
+
+priv fn insert_media_url(mut map: Map<str, str>, key: str, url: str) {
+    let k = key.trim()
+    let u = url.trim()
+    if !k.is_empty() && !u.is_empty() && !map.contains(k) {
+        map.insert(k, u)
+    }
+}
+
+priv fn backfill_media_urls_from_mirror(
+    mut target: sportsdesk.domain.AppSettings,
+    mirror: sportsdesk.domain.AppSettings,
+) -> bool {
+    let changed = false
+
+    let photo_by_id: Map<str, str> = Map.new()
+    let photo_by_name: Map<str, str> = Map.new()
+    for mp in mirror.favorite_players_full {
+        let u = mp.photo_url.trim()
+        if u.is_empty() { continue }
+        insert_media_url(mut photo_by_id, mp.id, u)
+        insert_media_url(mut photo_by_name, sportsdesk.domain.fold_text(mp.name), u)
+    }
+
+    for i in 0u64..target.favorite_players_full.len() {
+        if !target.favorite_players_full[i].photo_url.trim().is_empty() { continue }
+        let tid = target.favorite_players_full[i].id.trim()
+        let found: Option<str> = if !tid.is_empty() {
+            photo_by_id.lookup(tid)
+        } else {
+            .None
+        }
+        let resolved: Option<str> = if found.is_some() {
+            found
+        } else {
+            let nk = sportsdesk.domain.fold_text(target.favorite_players_full[i].name)
+            if !nk.is_empty() { photo_by_name.lookup(nk) } else { .None }
+        }
+        let .Some(url) = resolved else { continue }
+        if !url.is_empty() {
+            target.favorite_players_full[i].photo_url = url
+            changed = true
+        }
+    }
+
+    let logo_by_id: Map<str, str> = Map.new()
+    for mt in mirror.team_catalogue {
+        let u = mt.logo_url.trim()
+        if u.is_empty() { continue }
+        insert_media_url(mut logo_by_id, mt.id, u)
+    }
+
+    for i in 0u64..target.team_catalogue.len() {
+        if !target.team_catalogue[i].logo_url.trim().is_empty() { continue }
+        let tid = target.team_catalogue[i].id.trim()
+        if tid.is_empty() { continue }
+        let .Some(url) = logo_by_id.lookup(tid) else { continue }
+        if !url.is_empty() {
+            target.team_catalogue[i].logo_url = url
+            changed = true
+        }
+    }
+
+    changed
+}
+
 /// Loads `<data_dir>/profile.json`, or migrates SportsDesk 2.3.0 `<data_dir>/profile-mirror.json`
 /// plus sidecar files (`appearance.txt`, `shortcut.json`, `tray-settings.json`), strictly filtering
 /// keys through the non-secret allowlist and re-hydrating previously unmigrated 2.3.0 keys.
@@ -2034,17 +2158,23 @@ pub fn load_profile(data_dir: str) -> PersistedBundle needs { std.sys.Fs } {
 
             // One-time migration from SportsDesk 2.3.0 profile-mirror.json without overwriting
             // newer 3.0 edits; persisted via migrated_v23_mirror so deleted favorites never return.
+            // Even if migrated_v23_mirror is already true, backfill missing photo_url / logo_url
+            // once without touching user selections or deletions.
             if !clean.migrated_v23_mirror {
-                let mirror_path = std.path.join(data_dir, "profile-mirror.json")
-                if (try std.sys.Fs.read_text(mirror_path)).ok() is .Some(mraw) {
-                    let mcur = std.json.Cursor.new(mraw)
-                    if (try parse_profile_cursor(mcur, false)).ok() is .Some(menv) {
-                        let mirror_bundle = apply_profile_envelope(menv, PersistedBundle {})
-                        fill_missing_from_mirror(mut clean, mirror_bundle, !had_extra_league)
+                if read_mirror_bundle(data_dir) is .Some(mirror_bundle) {
+                    fill_missing_from_mirror(mut clean, mirror_bundle, !had_extra_league)
+                    if needs_mirror_media_backfill(clean.settings) {
+                        let _ = backfill_media_urls_from_mirror(mut clean.settings, mirror_bundle.settings)
                     }
                 }
                 clean.migrated_v23_mirror = true
                 changed = true
+            } else if needs_mirror_media_backfill(clean.settings) {
+                if read_mirror_bundle(data_dir) is .Some(mirror_bundle) {
+                    if backfill_media_urls_from_mirror(mut clean.settings, mirror_bundle.settings) {
+                        changed = true
+                    }
+                }
             }
 
             // Strip any non-allowlisted extra keys defensively.

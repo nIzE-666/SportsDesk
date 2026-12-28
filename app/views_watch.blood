@@ -75,6 +75,7 @@ priv fn watch_matches_search(ch: sportsdesk.domain.KinoChannel, query: str) -> b
 }
 
 priv fn draw_channel_tile(
+    s: AppState,
     ch: sportsdesk.domain.KinoChannel,
     idx: u64,
     is_active: bool,
@@ -95,17 +96,6 @@ priv fn draw_channel_tile(
     let muted_st = st_muted(mut v, p)
     let ghost_st = st_btn_ghost(mut v, p)
     let prim_st = st_btn_primary(mut v, p)
-    let icon_box_st = v.style(ui.Style {
-        bg: .Some(if is_active { p.accent_soft } else { p.surface2 })
-        border: .Some(if is_active { p.accent } else { p.glass_border })
-        border_w: 1.0
-        radius: 12.0
-        squircle: true
-    })
-    let icon_txt_st = v.style(ui.Style {
-        color: .Some(if is_active { p.accent } else { p.text_secondary })
-        font: ui.Font.aligned(15.0, ui.FACE_BOLD, ui.TextAlign.Center)
-    })
     let star_on_st = v.style(ui.Style {
         bg: .Some(ui.Color.over_srgb(p.surface2, p.accent, 0.22))
         border: .Some(ui.Color.with_alpha(p.accent, 0.55))
@@ -115,8 +105,6 @@ priv fn draw_channel_tile(
         radius: 8.0
         pad: ui.Insets.xy(8.0, 4.0)
     })
-
-    let mono = team_monogram(ch.title)
 
     v.col_ix(idx, ui.Box { style: if is_active { active_st } else { click_st }, gap: 10.0 }) { mut v =>
         v.on_click(Msg.SelectChannel(ch.id))
@@ -142,9 +130,7 @@ priv fn draw_channel_tile(
         }
 
         v.row("center_brand", ui.Box { w: ui.Sizing.fill(), gap: 10.0, align: .Center }) { mut v =>
-            v.row("ico", ui.Box { w: ui.Sizing.fixed(40.0), h: ui.Sizing.fixed(40.0), style: icon_box_st, align: .Center, justify: .Center }) { mut v =>
-                v.text_box("m", mono, ui.Sizing.hug(), ui.Sizing.hug(), icon_txt_st)
-            }
+            channel_logo_badge(mut v, "ch_logo_$idx", ch.title, s.image_for_url(ch.logo_url), 40.0, p)
             v.col("meta", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.hug(), gap: 2.0 }) { mut v =>
                 v.text("title", ch.title, sub_st)
                 if !ch.slug.is_empty() {
@@ -169,6 +155,7 @@ priv fn draw_channel_tile(
 }
 
 priv fn draw_channel_list_row(
+    s: AppState,
     ch: sportsdesk.domain.KinoChannel,
     idx: u64,
     is_active: bool,
@@ -207,7 +194,7 @@ priv fn draw_channel_list_row(
     }) { mut v =>
         v.on_click(Msg.SelectChannel(ch.id))
         v.row("l", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.hug(), gap: 10.0, align: .Center }) { mut v =>
-            club_crest_badge(mut v, "ch_bdg", ch.title, 28.0, p.accent, p)
+            channel_logo_badge(mut v, "ch_logo_$idx", ch.title, s.image_for_url(ch.logo_url), 28.0, p)
             v.col("t", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.hug(), gap: 1.0 }) { mut v =>
                 v.row("tr", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 6.0, align: .Center }) { mut v =>
                     v.text_box("nm", ch.title, ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
@@ -268,7 +255,7 @@ priv fn draw_channel_collection(
                     let cid = items[i].id
                     let is_act = if s.active_channel_id is .Some(aid) { aid == cid } else { false }
                     let is_fav = s.favorite_channel_ids.contains(cid)
-                    draw_channel_tile(items[i], i, is_act, is_fav, p, mut v)
+                    draw_channel_tile(s, items[i], i, is_act, is_fav, p, mut v)
                 }
             }
         } else {
@@ -277,7 +264,7 @@ priv fn draw_channel_collection(
                     let cid = items[i].id
                     let is_act = if s.active_channel_id is .Some(aid) { aid == cid } else { false }
                     let is_fav = s.favorite_channel_ids.contains(cid)
-                    draw_channel_list_row(items[i], i, is_act, is_fav, p, mut v)
+                    draw_channel_list_row(s, items[i], i, is_act, is_fav, p, mut v)
                 }
             }
         }
@@ -401,6 +388,7 @@ priv fn draw_video_player_card(s: AppState, p: Palette, mut v: ui.View<Msg>) {
     let (video_w, video_h) = watch_player_dimensions(s, v)
     let ch_opt = watch_find_active_channel(s.kino_channels.view_of(), s.active_channel_id)
     let ch_title = if ch_opt is .Some(ci) { s.kino_channels[ci].title.clone() } else { "Канал не выбран" }
+    let active_logo_url = if ch_opt is .Some(ci) { s.kino_channels[ci].logo_url.clone() } else { "" }
     let active_cid: Option<u64> = if ch_opt is .Some(ci) { .Some(s.kino_channels[ci].id) } else { s.active_channel_id }
     let browser_url = if ch_opt is .Some(ci) {
         watch_browser_url_for_channel(s.kino_channels[ci])
@@ -470,6 +458,9 @@ priv fn draw_video_player_card(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                     )
                 } else {
                     v.col("broadcast_standby", ui.Box { w: ui.Sizing.fixed(video_w), h: ui.Sizing.fixed(video_h), gap: 10.0, align: .Center, justify: .Center }) { mut v =>
+                        if ch_opt.is_some() {
+                            channel_logo_badge(mut v, "standby_logo", ch_title, s.image_for_url(active_logo_url), 48.0, p)
+                        }
                         pill_badge(mut v, "st_badge", state_lbl, p, state_tone)
                         v.text("standby_title", ch_title, placeholder_title_st)
                         let sub_msg = if !s.video_has_ffmpeg && s.video_playing {
@@ -512,6 +503,7 @@ priv fn draw_video_player_card(s: AppState, p: Palette, mut v: ui.View<Msg>) {
         // Primary controls bar
         v.row("controls_row1", ui.Box { justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
             v.row("ch_info", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 8.0, align: .Center }) { mut v =>
+                channel_logo_badge(mut v, "act_logo", ch_title, s.image_for_url(active_logo_url), 26.0, p)
                 v.text_box("ch_name", ch_title, ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
                 pill_badge(mut v, "pl_st", state_lbl, p, state_tone)
                 if s.video_has_ffmpeg {

@@ -1030,6 +1030,123 @@ pub fn club_crest_badge<Msg>(
     }
 }
 
+/// Renders an uploaded GPU club crest (`ui.ImageId`) or falls back seamlessly to `club_crest_badge`.
+/// Hero/header crests (`>= 40pt`) sit inside a soft circular glass frame; inline list/table crests
+/// (`< 40pt`) render directly on a clean transparent `size x size` box.
+pub fn club_crest_image<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    name: str,
+    img: Option<ui.ImageId>,
+    size: f32,
+    col: ui.Color,
+    p: Palette,
+) {
+    if img is .Some(id) && !id.is_none() {
+        let safe_sz = std.f32.max(size, 18.0)
+        if safe_sz >= 40.0 {
+            let frame_st = v.style(ui.Style {
+                bg: .Some(ui.Color.with_alpha(col, 0.10))
+                border: .Some(ui.Color.with_alpha(col, 0.34))
+                border_w: 1.2
+                radius: 999.0
+                corners: ui.CornerShape.Circle
+            })
+            let img_sz = safe_sz * 0.72
+            v.row(key, ui.Box {
+                w: ui.Sizing.fixed(safe_sz)
+                h: ui.Sizing.fixed(safe_sz)
+                align: .Center
+                justify: .Center
+                style: frame_st
+            }) { mut v =>
+                v.image("img", ui.Size { w: img_sz, h: img_sz }, id)
+            }
+        } else {
+            v.row(key, ui.Box {
+                w: ui.Sizing.fixed(safe_sz)
+                h: ui.Sizing.fixed(safe_sz)
+                align: .Center
+                justify: .Center
+            }) { mut v =>
+                v.image("img", ui.Size { w: safe_sz, h: safe_sz }, id)
+            }
+        }
+    } else {
+        club_crest_badge(mut v, key, name, size, col, p)
+    }
+}
+
+/// Renders a circular clipped portrait (`ui.ImageId`) for players and F1 drivers,
+/// falling back to `club_crest_badge` when no portrait texture is loaded.
+pub fn player_photo_avatar<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    name: str,
+    img: Option<ui.ImageId>,
+    size: f32,
+    col: ui.Color,
+    p: Palette,
+) {
+    if img is .Some(id) && !id.is_none() {
+        let safe_sz = std.f32.max(size, 18.0)
+        let avatar_st = v.style(ui.Style {
+            bg: .Some(p.surface2)
+            border: .Some(ui.Color.with_alpha(col, 0.45))
+            border_w: 1.4
+            radius: 999.0
+            corners: ui.CornerShape.Circle
+            clip_children: true
+        })
+        v.row(key, ui.Box {
+            w: ui.Sizing.fixed(safe_sz)
+            h: ui.Sizing.fixed(safe_sz)
+            align: .Center
+            justify: .Center
+            style: avatar_st
+        }) { mut v =>
+            v.image("photo", ui.Size { w: safe_sz, h: safe_sz }, id)
+        }
+    } else {
+        club_crest_badge(mut v, key, name, size, col, p)
+    }
+}
+
+/// Renders a rounded squircle TV channel logo badge (`ui.ImageId`),
+/// falling back to `club_crest_badge` in the active accent color when unavailable.
+pub fn channel_logo_badge<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    title: str,
+    img: Option<ui.ImageId>,
+    size: f32,
+    p: Palette,
+) {
+    if img is .Some(id) && !id.is_none() {
+        let safe_sz = std.f32.max(size, 18.0)
+        let box_st = v.style(ui.Style {
+            bg: .Some(p.surface2)
+            border: .Some(p.border)
+            border_w: 1.0
+            radius: 10.0
+            squircle: true
+            clip_children: true
+        })
+        let logo_sz = safe_sz * 0.78
+        v.row(key, ui.Box {
+            w: ui.Sizing.fixed(safe_sz)
+            h: ui.Sizing.fixed(safe_sz)
+            align: .Center
+            justify: .Center
+            style: box_st
+        }) { mut v =>
+            v.image("logo", ui.Size { w: logo_sz, h: logo_sz }, id)
+        }
+    } else {
+        club_crest_badge(mut v, key, title, size, p.accent, p)
+    }
+}
+
 /// Renders a clean editorial underline tab (semibold active label above a crisp 2.5px accent bar).
 pub fn draw_underline_tab<Msg>(
     mut v: ui.View<Msg>,

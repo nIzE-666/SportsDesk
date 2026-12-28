@@ -446,12 +446,493 @@ priv fn poll_sportsdesk_window(
 }
 
 // ---------------------------------------------------------------------------
+// GPU Image Texture Cache, Image Worker Dispatch & Synthetic Tour Textures
+// ---------------------------------------------------------------------------
+
+priv fn release_image_map(
+    mut sh: ui.Window,
+    mut images: Map<str, ui.ImageId>,
+) needs { ui.WindowHost } {
+    let old = std.mem.replace<Map<str, ui.ImageId>>(mut images, Map.new())
+    for id in old.values_view() {
+        if !id.is_none() {
+            sh.release_image(id)
+        }
+    }
+}
+
+priv fn upload_one_cached_to_mini(
+    mut msh: ui.Window,
+    url: str,
+    w: u32,
+    h: u32,
+    rgba: [u8],
+    mut mini_images: Map<str, ui.ImageId>,
+) needs { ui.WindowHost } {
+    if mini_images.contains(url) { return }
+    if w == 0u32 || h == 0u32 || rgba.len() != w.to_u64() * h.to_u64() * 4u64 {
+        return
+    }
+    let id = msh.upload_image(rgba, w.to_u64(), h.to_u64())
+    if !id.is_none() {
+        mini_images.insert(url.clone(), id)
+    }
+}
+
+priv fn upload_cached_images_to_mini(
+    mut msh: ui.Window,
+    cached_rgba: Map<str, (u32, u32, Vec<u8>)>,
+    mut mini_images: Map<str, ui.ImageId>,
+) needs { ui.WindowHost } {
+    for url in cached_rgba.keys_view() {
+        if cached_rgba.get_view(url) is .Some(entry) {
+            upload_one_cached_to_mini(mut msh, url, entry.0, entry.1, entry.2.view_of(), mut mini_images)
+        }
+    }
+}
+
+priv fn enqueue_one_image_req(
+    mut requested: Set<str>,
+    img_cmd_ch: std.sync.Channel<sportsdesk.core.ImageCmd>,
+    move req: sportsdesk.core.ImageFetchReq,
+) {
+    if requested.contains(req.url) { return }
+    let _ = requested.insert(req.url.clone())
+    let _ = img_cmd_ch.try_send(sportsdesk.core.ImageCmd.Fetch(move req))
+}
+
+priv fn enqueue_missing_images(
+    s: AppState,
+    mut requested: Set<str>,
+    img_cmd_ch: std.sync.Channel<sportsdesk.core.ImageCmd>,
+) {
+    let reqs = s.collect_needed_image_requests()
+    for req in move reqs {
+        enqueue_one_image_req(mut requested, img_cmd_ch, move req)
+    }
+}
+
+priv fn ingest_image_event(
+    mut state: AppState,
+    move evt: sportsdesk.core.ImageEvt,
+    mut main_sh: ui.Window,
+    mut main_scene: ui.Scene<Msg>,
+    mut mini_sh: Option<ui.Window>,
+    mut mini_scene: ui.Scene<Msg>,
+    mut cached_rgba: Map<str, (u32, u32, Vec<u8>)>,
+) needs { ui.WindowHost } {
+    match move evt {
+        .Loaded { url, width, height, rgba } => {
+            let u = url.trim()
+            let expected = width.to_u64() * height.to_u64() * 4u64
+            if u.is_empty() || width == 0u32 || height == 0u32 || rgba.len() != expected {
+                return
+            }
+            if state.loaded_images.lookup(u) is .Some(prev_id) && !prev_id.is_none() {
+                main_sh.release_image(prev_id)
+            }
+            let main_id = main_sh.upload_image(rgba.view_of(), width.to_u64(), height.to_u64())
+            if !main_id.is_none() {
+                state.loaded_images.insert(u.clone(), main_id)
+                main_scene.invalidate()
+            }
+            if mini_sh is .Some(_) {
+                let cur_mini = std.mem.replace<Option<ui.Window>>(mut mini_sh, .None)
+                if cur_mini is .Some(msh) {
+                    if state.mini_images.lookup(u) is .Some(prev_mid) && !prev_mid.is_none() {
+                        msh.release_image(prev_mid)
+                    }
+                    let mini_id = msh.upload_image(rgba.view_of(), width.to_u64(), height.to_u64())
+                    if !mini_id.is_none() {
+                        state.mini_images.insert(u.clone(), mini_id)
+                        mini_scene.invalidate()
+                    }
+                    mini_sh = .Some(move msh)
+                }
+            }
+            if cached_rgba.len() < 64u64 && !cached_rgba.contains(u) {
+                let entry = (width, height, rgba)
+                cached_rgba.insert(move u, move entry)
+            }
+        }
+        .Failed { .. } => ()
+    }
+}
+
+priv fn hex_r(hex: u32) -> f32 { ((hex >> 16u32) & 0xFFu32).to_u64().to_f32() }
+priv fn hex_g(hex: u32) -> f32 { ((hex >> 8u32) & 0xFFu32).to_u64().to_f32() }
+priv fn hex_b(hex: u32) -> f32 { (hex & 0xFFu32).to_u64().to_f32() }
+
+priv fn clamp_u8(v: f32) -> u8 {
+    std.f32.clamp(v, 0.0, 255.0).to_u64().to_u8()
+}
+
+priv fn blend_rgb(c0: u32, c1: u32, t: f32) -> (f32, f32, f32) {
+    let k = ui.clamp01(t)
+    let r = hex_r(c0) + (hex_r(c1) - hex_r(c0)) * k
+    let g = hex_g(c0) + (hex_g(c1) - hex_g(c0)) * k
+    let b = hex_b(c0) + (hex_b(c1) - hex_b(c0)) * k
+    (r, g, b)
+}
+
+/// Generates a crisp 64x64 RGBA8 heraldic shield club crest for `--render-tour`.
+priv fn build_synthetic_crest_rgba(primary: u32, secondary: u32, trim: u32, pattern: u32) -> Vec<u8> {
+    let dim: u64 = 64u64
+    let px = Vec.with_capacity<u8>(dim * dim * 4u64)
+    for y in 0u64..dim {
+        let ny = (y.to_f32() + 0.5) / 32.0 - 1.0
+        for x in 0u64..dim {
+            let nx = (x.to_f32() + 0.5) / 32.0 - 1.0
+            let ax = std.f32.abs(nx)
+            let half_w: f32 = if ny < -0.84 || ny > 0.88 {
+                -1.0
+            } else if ny <= 0.02 {
+                // Slight top-corner bevel for authentic heraldic shield silhouette
+                let top_t = std.f32.max(0.0, (-0.70 - ny) / 0.14)
+                0.78 - top_t * top_t * 0.08
+            } else {
+                let t = (ny - 0.02) / 0.86
+                0.78 * std.f32.max(0.0, 1.0 - t * t)
+            }
+            let dist_x = half_w - ax
+            let dist_top = ny + 0.84
+            let dist_bot = 0.88 - ny
+            let inside = std.f32.min(dist_x, std.f32.min(dist_top, dist_bot))
+            if inside <= -0.02 {
+                px.push(0u8)
+                px.push(0u8)
+                px.push(0u8)
+                px.push(0u8)
+                continue
+            }
+            let alpha_f = ui.clamp01((inside + 0.02) / 0.05)
+            let is_border = inside < 0.10
+            let (fr, fg, fb) = if is_border {
+                let sheen = 0.88 + 0.18 * (1.0 - ui.clamp01((ny + 0.84) / 1.72))
+                (hex_r(trim) * sheen, hex_g(trim) * sheen, hex_b(trim) * sheen)
+            } else {
+                let use_sec = match pattern {
+                    0u32 => {
+                        // Classic vertical stripes with top band
+                        let stripe_band = ((x / 9u64) % 2u64) == 1u64
+                        ny < -0.44 || stripe_band
+                    }
+                    1u32 => {
+                        // Royal diagonal sash + crown crest band
+                        let diag = std.f32.abs(nx * 0.82 - ny * 0.65)
+                        diag < 0.18 || ny < -0.58
+                    }
+                    2u32 => {
+                        // Bold chevron / central crest emblem
+                        let r2 = nx * nx + (ny + 0.04) * (ny + 0.04)
+                        (r2 > 0.06 && r2 < 0.17) || (ny > -0.14 && ny < 0.06 && ax < 0.44)
+                    }
+                    _ => {
+                        // Bavarian diamond lozenge / quartered shield
+                        let u_d = ((nx + ny) * 4.5 + 10.0).to_u64()
+                        let v_d = ((nx - ny) * 4.5 + 10.0).to_u64()
+                        ((u_d + v_d) % 2u64) == 0u64
+                    }
+                }
+                let base_col = if use_sec { secondary } else { primary }
+                let grad = 0.92 + 0.14 * (1.0 - ui.clamp01((ny + 0.84) / 1.72))
+                let gloss: f32 = if ny < -0.10 && nx < 0.25 { 18.0 * (1.0 - ui.clamp01((ny + 0.84) / 0.80)) } else { 0.0 }
+                (hex_r(base_col) * grad + gloss, hex_g(base_col) * grad + gloss, hex_b(base_col) * grad + gloss)
+            }
+            px.push(clamp_u8(fr))
+            px.push(clamp_u8(fg))
+            px.push(clamp_u8(fb))
+            px.push(clamp_u8(alpha_f * 255.0))
+        }
+    }
+    px
+}
+
+/// Generates a crisp 64x64 RGBA8 stylized athlete portrait texture for `--render-tour`.
+priv fn build_synthetic_portrait_rgba(
+    bg_top: u32,
+    bg_bot: u32,
+    skin: u32,
+    hair: u32,
+    kit: u32,
+) -> Vec<u8> {
+    let dim: u64 = 64u64
+    let px = Vec.with_capacity<u8>(dim * dim * 4u64)
+    for y in 0u64..dim {
+        let ny = (y.to_f32() + 0.5) / 32.0 - 1.0
+        let bg_t = ui.clamp01((ny + 1.0) * 0.5)
+        let (br, bg, bb) = blend_rgb(bg_top, bg_bot, bg_t)
+        for x in 0u64..dim {
+            let nx = (x.to_f32() + 0.5) / 32.0 - 1.0
+            let ax = std.f32.abs(nx)
+            let cr = br
+            let cg = bg
+            let cb = bb
+
+            // Subtle studio rim glow behind shoulders/head
+            let glow_d = nx * nx + (ny + 0.10) * (ny + 0.10)
+            if glow_d < 0.72 {
+                let gboost = (1.0 - glow_d / 0.72) * 26.0
+                cr += gboost
+                cg += gboost
+                cb += gboost
+            }
+
+            // Jersey shoulders ellipse
+            let sh_x = nx / 0.78
+            let sh_y = (ny - 0.96) / 0.62
+            if sh_x * sh_x + sh_y * sh_y <= 1.0 {
+                let shade = 0.84 + 0.22 * (1.0 - ui.clamp01(ax))
+                cr = hex_r(kit) * shade
+                cg = hex_g(kit) * shade
+                cb = hex_b(kit) * shade
+                // Crisp collar V-trim
+                if ny < 0.54 && ax < 0.24 && std.f32.abs(ax - (0.54 - ny) * 0.9) < 0.045 {
+                    cr = 242.0
+                    cg = 245.0
+                    cb = 250.0
+                }
+            }
+
+            // Neck
+            if ax < 0.145 && ny >= 0.14 && ny <= 0.44 {
+                cr = hex_r(skin) * 0.86
+                cg = hex_g(skin) * 0.86
+                cb = hex_b(skin) * 0.86
+            }
+
+            // Head ellipse
+            let hx = nx / 0.285
+            let hy = (ny + 0.16) / 0.345
+            let head_r2 = hx * hx + hy * hy
+            if head_r2 <= 1.0 {
+                let light = 0.88 + 0.18 * (1.0 - ui.clamp01((nx + 0.12) * (nx + 0.12) + (ny + 0.24) * (ny + 0.24)))
+                cr = hex_r(skin) * light
+                cg = hex_g(skin) * light
+                cb = hex_b(skin) * light
+
+                // Hair crown along upper skull
+                let is_hair = ny < -0.26 || (ny < -0.14 && ax > 0.20)
+                if is_hair {
+                    let hshade = 0.85 + 0.20 * (1.0 - ui.clamp01(ax))
+                    cr = hex_r(hair) * hshade
+                    cg = hex_g(hair) * hshade
+                    cb = hex_b(hair) * hshade
+                } else {
+                    // Subtle brow/eye accents for realistic silhouette readability
+                    let eye_y = std.f32.abs(ny + 0.17) < 0.032
+                    let eye_x = std.f32.abs(ax - 0.105) < 0.036
+                    if eye_y && eye_x {
+                        cr *= 0.42
+                        cg *= 0.42
+                        cb *= 0.42
+                    }
+                }
+            } else {
+                // Outer hair halo around upper crown
+                let hr_x = nx / 0.315
+                let hr_y = (ny + 0.22) / 0.34
+                if ny < -0.14 && hr_x * hr_x + hr_y * hr_y <= 1.0 {
+                    cr = hex_r(hair)
+                    cg = hex_g(hair)
+                    cb = hex_b(hair)
+                }
+            }
+
+            px.push(clamp_u8(cr))
+            px.push(clamp_u8(cg))
+            px.push(clamp_u8(cb))
+            px.push(255u8)
+        }
+    }
+    px
+}
+
+priv fn demo_crest_url_for_team(team_id: str) -> str {
+    match team_id {
+        "t_ars" => "demo://crest/arsenal"
+        "t_che" => "demo://crest/chelsea"
+        "t_bar" => "demo://crest/barcelona"
+        "t_rma" => "demo://crest/real_madrid"
+        "t_liv" => "demo://crest/liverpool"
+        "t_mci" => "demo://crest/man_city"
+        "t_bay" => "demo://crest/bayern"
+        "t_atm" => "demo://crest/atletico"
+        _ => ""
+    }
+}
+
+priv fn demo_player_url_for_id(player_id: str) -> str {
+    match player_id {
+        "p_saka" => "demo://player/saka"
+        "p_salah" => "demo://player/salah"
+        "p_yamal" => "demo://player/yamal"
+        _ => ""
+    }
+}
+
+priv fn wire_demo_match_logos(mut m: sportsdesk.domain.Match) {
+    let hu = demo_crest_url_for_team(m.home.id)
+    if !hu.is_empty() { m.home.logo_url = hu }
+    let au = demo_crest_url_for_team(m.away.id)
+    if !au.is_empty() { m.away.logo_url = au }
+}
+
+priv fn wire_demo_lineup_photos(mut players: Vec<sportsdesk.domain.LineupPlayer>) {
+    for i in 0u64..players.len() {
+        let pu = demo_player_url_for_id(players[i].player_id)
+        if !pu.is_empty() {
+            players[i].photo_url = pu
+        }
+    }
+}
+
+priv fn upload_demo_crest(
+    mut sh: ui.Window,
+    mut map: Map<str, ui.ImageId>,
+    url: str,
+    primary: u32,
+    secondary: u32,
+    trim: u32,
+    pattern: u32,
+) needs { ui.WindowHost } {
+    let px = build_synthetic_crest_rgba(primary, secondary, trim, pattern)
+    let id = sh.upload_image(px.view_of(), 64u64, 64u64)
+    if !id.is_none() {
+        map.insert(url.clone(), id)
+    }
+}
+
+priv fn upload_demo_portrait(
+    mut sh: ui.Window,
+    mut map: Map<str, ui.ImageId>,
+    url: str,
+    bg_top: u32,
+    bg_bot: u32,
+    skin: u32,
+    hair: u32,
+    kit: u32,
+) needs { ui.WindowHost } {
+    let px = build_synthetic_portrait_rgba(bg_top, bg_bot, skin, hair, kit)
+    let id = sh.upload_image(px.view_of(), 64u64, 64u64)
+    if !id.is_none() {
+        map.insert(url.clone(), id)
+    }
+}
+
+priv fn upload_all_demo_crests(
+    mut sh: ui.Window,
+    mut map: Map<str, ui.ImageId>,
+) needs { ui.WindowHost } {
+    upload_demo_crest(mut sh, mut map, "demo://crest/arsenal", 0xEF0107u32, 0xFFFFFFu32, 0xD4AF37u32, 2u32)
+    upload_demo_crest(mut sh, mut map, "demo://crest/chelsea", 0x034694u32, 0xDBA111u32, 0xF2F5FAu32, 2u32)
+    upload_demo_crest(mut sh, mut map, "demo://crest/barcelona", 0x004D98u32, 0xA50044u32, 0xEDBB00u32, 0u32)
+    upload_demo_crest(mut sh, mut map, "demo://crest/real_madrid", 0xF4F6FBu32, 0x5B3E96u32, 0xFEBE10u32, 1u32)
+    upload_demo_crest(mut sh, mut map, "demo://crest/liverpool", 0xC8102Eu32, 0x00B2A9u32, 0xF6EB61u32, 2u32)
+    upload_demo_crest(mut sh, mut map, "demo://crest/man_city", 0x6CABDDu32, 0x1C2C5Bu32, 0xFFC659u32, 3u32)
+    upload_demo_crest(mut sh, mut map, "demo://crest/bayern", 0x0066B2u32, 0xFFFFFFu32, 0xDC052Du32, 3u32)
+    upload_demo_crest(mut sh, mut map, "demo://crest/atletico", 0xCB3524u32, 0xFFFFFFu32, 0x272E61u32, 0u32)
+}
+
+priv fn setup_render_tour_images(
+    mut sh: ui.Window,
+    mut state: AppState,
+) needs { ui.WindowHost } {
+    upload_all_demo_crests(mut sh, mut state.loaded_images)
+    upload_demo_portrait(mut sh, mut state.loaded_images, "demo://player/saka", 0x451218u32, 0x1D0B0Eu32, 0x7D4F35u32, 0x181312u32, 0xEF0107u32)
+    upload_demo_portrait(mut sh, mut state.loaded_images, "demo://player/salah", 0x4A101Au32, 0x1E080Cu32, 0xBA8664u32, 0x1B1410u32, 0xC8102Eu32)
+    upload_demo_portrait(mut sh, mut state.loaded_images, "demo://player/yamal", 0x12264Du32, 0x3A0D22u32, 0xAE7C5Bu32, 0x1A1514u32, 0x004D98u32)
+
+    state.settings.team_catalogue = [
+        sportsdesk.domain.TeamRef { id: "t_ars", name: "Arsenal", logo_url: "demo://crest/arsenal" }
+        sportsdesk.domain.TeamRef { id: "t_che", name: "Chelsea", logo_url: "demo://crest/chelsea" }
+        sportsdesk.domain.TeamRef { id: "t_bar", name: "Barcelona", logo_url: "demo://crest/barcelona" }
+        sportsdesk.domain.TeamRef { id: "t_rma", name: "Real Madrid", logo_url: "demo://crest/real_madrid" }
+        sportsdesk.domain.TeamRef { id: "t_liv", name: "Liverpool", logo_url: "demo://crest/liverpool" }
+        sportsdesk.domain.TeamRef { id: "t_mci", name: "Manchester City", logo_url: "demo://crest/man_city" }
+        sportsdesk.domain.TeamRef { id: "t_bay", name: "Bayern München", logo_url: "demo://crest/bayern" }
+        sportsdesk.domain.TeamRef { id: "t_atm", name: "Atlético Madrid", logo_url: "demo://crest/atletico" }
+    ]
+
+    state.settings.favorite_players_full = [
+        sportsdesk.domain.FavoritePlayer {
+            id: "p_saka"
+            name: "Букайо Сака"
+            team_id: "t_ars"
+            team_name: "Arsenal"
+            photo_url: "demo://player/saka"
+        }
+        sportsdesk.domain.FavoritePlayer {
+            id: "p_salah"
+            name: "Мохаммед Салах"
+            team_id: "t_liv"
+            team_name: "Liverpool"
+            photo_url: "demo://player/salah"
+        }
+        sportsdesk.domain.FavoritePlayer {
+            id: "p_yamal"
+            name: "Ламин Ямаль"
+            team_id: "t_bar"
+            team_name: "Barcelona"
+            photo_url: "demo://player/yamal"
+        }
+    ]
+
+    for i in 0u64..state.matches.len() {
+        wire_demo_match_logos(mut state.matches[i])
+    }
+    for i in 0u64..state.all_matches.len() {
+        wire_demo_match_logos(mut state.all_matches[i])
+    }
+    for i in 0u64..state.live_matches.len() {
+        wire_demo_match_logos(mut state.live_matches[i])
+    }
+    for i in 0u64..state.standings.len() {
+        let cu = demo_crest_url_for_team(state.standings[i].team_id)
+        if !cu.is_empty() {
+            state.standings[i].logo_url = cu
+        }
+    }
+    for i in 0u64..state.bracket.len() {
+        let hu = demo_crest_url_for_team(state.bracket[i].home.id)
+        if !hu.is_empty() { state.bracket[i].home.logo_url = hu }
+        let au = demo_crest_url_for_team(state.bracket[i].away.id)
+        if !au.is_empty() { state.bracket[i].away.logo_url = au }
+    }
+    for i in 0u64..state.players.len() {
+        let pu = demo_player_url_for_id(state.players[i].player_id)
+        if !pu.is_empty() {
+            state.players[i].photo_url = pu
+        }
+    }
+    if state.match_detail is .Some(_) {
+        let md_opt = std.mem.replace(mut state.match_detail, .None)
+        if md_opt is .Some(bundle) {
+            wire_demo_match_logos(mut bundle.fixture)
+            if bundle.lineups is .Some(_) {
+                let lu_opt = std.mem.replace(mut bundle.lineups, .None)
+                if lu_opt is .Some(lu) {
+                    wire_demo_lineup_photos(mut lu.home_starters)
+                    wire_demo_lineup_photos(mut lu.away_starters)
+                    wire_demo_lineup_photos(mut lu.home_subs)
+                    wire_demo_lineup_photos(mut lu.away_subs)
+                    bundle.lineups = .Some(move lu)
+                }
+            }
+            state.match_detail = .Some(move bundle)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Pending I/O Action Dispatcher (UI Thread -> Channels / Win32 Services)
 // ---------------------------------------------------------------------------
 
 priv fn dispatch_pending_actions(
     mut s: AppState,
     cmd_ch: std.sync.Channel<sportsdesk.core.IoCmd>,
+    img_cmd_ch: std.sync.Channel<sportsdesk.core.ImageCmd>,
+    mut requested_imgs: Set<str>,
     mut main_sh: ui.Window,
     mut video_seq: u64,
     mut active_video_url: str,
@@ -742,6 +1223,9 @@ priv fn dispatch_pending_actions(
             .ClearCache => {
                 let _ = cmd_ch.try_send(sportsdesk.core.IoCmd.ClearCache)
                 let _ = cmd_ch.try_send(sportsdesk.core.IoCmd.ReadDiagnostics)
+                let _ = img_cmd_ch.try_send(sportsdesk.core.ImageCmd.ClearDiskCache)
+                requested_imgs.clear()
+                enqueue_missing_images(s, mut requested_imgs, img_cmd_ch)
             }
             .CheckUpdates { endpoint } => {
                 let _ = cmd_ch.try_send(sportsdesk.core.IoCmd.CheckUpdates { endpoint })
@@ -1085,6 +1569,8 @@ priv fn run_render_tour(out_dir: str) -> u8 needs { ui.WindowHost, std.sys.Fs, s
     let scene = ui.Scene.open<Msg>(1024, 1440.0, 960.0)
     scene.prefer(.Instant)
     let state = AppState.initial_demo()
+    defer release_image_map(mut sh, mut state.loaded_images)
+    setup_render_tour_images(mut sh, mut state)
     state.video_has_ffmpeg = true
     state.video_playing = true
     state.video_state = .Playing
@@ -1210,7 +1696,9 @@ priv fn run_render_tour(out_dir: str) -> u8 needs { ui.WindowHost, std.sys.Fs, s
     )
     if mini_sh.is_open() {
         defer mini_sh.close()
+        defer release_image_map(mut mini_sh, mut state.mini_images)
         let _ = mini_sh.font(ui.FACE_USER, "Segoe UI", 2u8)
+        upload_all_demo_crests(mut mini_sh, mut state.mini_images)
         let mini_scene = ui.Scene.open<Msg>(256, 330.0, 460.0)
         mini_scene.prefer(.Instant)
         state.settings.theme_scheme = "dark"
@@ -1246,6 +1734,7 @@ priv fn run_desktop(max_frames: u64) -> u8 needs {
     sportsdesk.win32.DesktopHost,
     sportsdesk.win32.AudioOut,
     sportsdesk.win32.VideoHost,
+    sportsdesk.win32.ImageDecoder,
 } {
     let state = AppState.initial_live()
     state.now_ms = sportsdesk.core.wall_now_ms()
@@ -1271,6 +1760,7 @@ priv fn run_desktop(max_frames: u64) -> u8 needs {
         return 2u8
     }
     defer main_sh.close()
+    defer release_image_map(mut main_sh, mut state.loaded_images)
     let _ = main_sh.font(ui.FACE_USER, "Segoe UI", 2u8)
     let (init_vk, init_mods) = parse_global_hotkey(state.settings.global_hotkey)
     let _ = main_sh.register_hotkey(HOTKEY_MINI_ID, init_vk, init_mods)
@@ -1302,6 +1792,14 @@ priv fn run_desktop(max_frames: u64) -> u8 needs {
     defer std.sync.Channel.release(move cmd_ch)
     let evt_ch: std.sync.Channel<sportsdesk.core.IoEvt> = std.sync.Channel.unbounded<sportsdesk.core.IoEvt>()
     defer std.sync.Channel.release(move evt_ch)
+    let img_cmd_ch: std.sync.Channel<sportsdesk.core.ImageCmd> = std.sync.Channel.unbounded<sportsdesk.core.ImageCmd>()
+    defer std.sync.Channel.release(move img_cmd_ch)
+    let img_evt_ch: std.sync.Channel<sportsdesk.core.ImageEvt> = std.sync.Channel.unbounded<sportsdesk.core.ImageEvt>()
+    defer std.sync.Channel.release(move img_evt_ch)
+
+    let requested_imgs: Set<str> = Set.new()
+    let cached_rgba: Map<str, (u32, u32, Vec<u8>)> = Map.new()
+    let img_data_dir = data_dir.clone()
 
     scope {
         let worker = fork {
@@ -1313,9 +1811,19 @@ priv fn run_desktop(max_frames: u64) -> u8 needs {
             worker.join()
         }
 
+        let img_worker = fork {
+            sportsdesk.core.run_image_worker(img_cmd_ch, img_evt_ch, img_data_dir)
+        }
+        defer {
+            let _ = img_cmd_ch.try_send(sportsdesk.core.ImageCmd.Shutdown)
+            img_cmd_ch.close()
+            img_worker.join()
+        }
+
         let _ = cmd_ch.try_send(sportsdesk.core.IoCmd.Bootstrap)
         let _ = cmd_ch.try_send(sportsdesk.core.IoCmd.ReadDiagnostics)
         let _ = cmd_ch.try_send(sportsdesk.core.IoCmd.RefreshLiveFeed)
+        enqueue_missing_images(state, mut requested_imgs, img_cmd_ch)
 
         // Initial render frame
         let first_kind = main_scene.step_host_with(state, mut main_sh, draw_main_window)
@@ -1373,11 +1881,36 @@ priv fn run_desktop(max_frames: u64) -> u8 needs {
                     .Err(_) => break
                 }
             }
+            if evt_budget > 0u64 {
+                enqueue_missing_images(state, mut requested_imgs, img_cmd_ch)
+            }
+
+            // Drain background image worker events (non-blocking, up to 8 GPU uploads per frame)
+            let img_budget: u64 = 0u64
+            while img_budget < 8u64 {
+                match img_evt_ch.try_recv() {
+                    .Ok(iev) => {
+                        ingest_image_event(
+                            mut state,
+                            move iev,
+                            mut main_sh,
+                            mut main_scene,
+                            mut mini_sh,
+                            mut mini_scene,
+                            mut cached_rgba,
+                        )
+                        img_budget += 1u64
+                    }
+                    .Err(_) => break
+                }
+            }
 
             // Dispatch queued UI actions
             dispatch_pending_actions(
                 mut state,
                 cmd_ch,
+                img_cmd_ch,
+                mut requested_imgs,
                 mut main_sh,
                 mut video_seq,
                 mut active_video_url,
@@ -1437,6 +1970,7 @@ priv fn run_desktop(max_frames: u64) -> u8 needs {
                 if msh.is_open() {
                     let _ = msh.font(ui.FACE_USER, "Segoe UI", 2u8)
                     let _ = msh.set_window_level(ui.WindowLevel.Floating)
+                    upload_cached_images_to_mini(mut msh, cached_rgba, mut state.mini_images)
                     mini_sh = .Some(move msh)
                     mini_scene.invalidate()
                 } else {
@@ -1445,6 +1979,7 @@ priv fn run_desktop(max_frames: u64) -> u8 needs {
             } else if !state.mini_open && mini_sh.is_some() {
                 let old_mini = std.mem.replace<Option<ui.Window>>(mut mini_sh, .None)
                 if old_mini is .Some(msh) {
+                    release_image_map(mut msh, mut state.mini_images)
                     msh.close()
                 }
             }
@@ -1465,6 +2000,7 @@ priv fn run_desktop(max_frames: u64) -> u8 needs {
                         mini_sh = .Some(move msh)
                     } else {
                         state.mini_open = false
+                        release_image_map(mut msh, mut state.mini_images)
                         msh.close()
                     }
                 }
@@ -1484,6 +2020,7 @@ priv fn run_desktop(max_frames: u64) -> u8 needs {
     }
 
     if mini_sh is .Some(msh) {
+        release_image_map(mut msh, mut state.mini_images)
         msh.close()
     }
     0u8
@@ -1505,6 +2042,7 @@ pub fn main() -> u8 {
         sportsdesk.win32.DesktopHost.Win32,
         sportsdesk.win32.AudioOut.WaveOut,
         sportsdesk.win32.VideoHost.Ffmpeg,
+        sportsdesk.win32.ImageDecoder.Wic,
     } {
         let args = std.os.args()
         if args.len() >= 2u64 && args[0u64] == "--render-tour" {

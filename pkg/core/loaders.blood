@@ -341,6 +341,12 @@ priv fn upsert_home_match(
         if next.competition_id.is_empty() && !combined[idx].competition_id.is_empty() {
             next.competition_id = combined[idx].competition_id.clone()
         }
+        if next.home.logo_url.is_empty() && !combined[idx].home.logo_url.is_empty() {
+            next.home.logo_url = combined[idx].home.logo_url.clone()
+        }
+        if next.away.logo_url.is_empty() && !combined[idx].away.logo_url.is_empty() {
+            next.away.logo_url = combined[idx].away.logo_url.clone()
+        }
         let cur_ph = match_phase_of(combined[idx])
         let next_ph = match_phase_of(next)
         if cur_ph is .Finished
@@ -354,6 +360,12 @@ priv fn upsert_home_match(
             }
             if combined[idx].competition_name.is_empty() && !next.competition_name.is_empty() {
                 combined[idx].competition_name = next.competition_name
+            }
+            if combined[idx].home.logo_url.is_empty() && !next.home.logo_url.is_empty() {
+                combined[idx].home.logo_url = next.home.logo_url
+            }
+            if combined[idx].away.logo_url.is_empty() && !next.away.logo_url.is_empty() {
+                combined[idx].away.logo_url = next.away.logo_url
             }
             return
         }
@@ -903,7 +915,12 @@ pub fn load_players_analytics(
                 for p in scorers {
                     let k = player_stat_key(p)
                     if k.is_empty() { continue }
-                    if key_to_idx.lookup(k).is_some() { continue }
+                    if key_to_idx.lookup(k) is .Some(existing_idx) {
+                        if players[existing_idx].photo_url.trim().is_empty() && !p.photo_url.trim().is_empty() {
+                            players[existing_idx].photo_url = p.photo_url.trim()
+                        }
+                        continue
+                    }
                     let idx = players.len()
                     key_to_idx.insert(k, idx)
                     let nk = sportsdesk.domain.fold_text(p.name)
@@ -944,6 +961,9 @@ pub fn load_players_analytics(
                         agg[i].assists += mp.assists
                         agg[i].yellow_cards += mp.yellow_cards
                         agg[i].red_cards += mp.red_cards
+                        if agg[i].photo_url.trim().is_empty() && !mp.photo_url.trim().is_empty() {
+                            agg[i].photo_url = mp.photo_url.trim()
+                        }
                         if mp.rating_avg > 0.0 && std.f64.is_finite(mp.rating_avg) {
                             rating_sum[i] += mp.rating_avg
                             rating_cnt[i] += 1
@@ -1006,6 +1026,9 @@ pub fn load_players_analytics(
             }
             if players[idx].rating_avg == 0.0 && p.rating_avg > 0.0 {
                 players[idx].rating_avg = p.rating_avg
+            }
+            if players[idx].photo_url.trim().is_empty() && !p.photo_url.trim().is_empty() {
+                players[idx].photo_url = p.photo_url.trim()
             }
         } else {
             let idx = players.len()

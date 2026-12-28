@@ -333,7 +333,7 @@ priv fn draw_settings_favorites(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                 }
                 v.row_ix(i, ui.Box { w: ui.Sizing.fill(), style: row_st, justify: .SpaceBetween, align: .Center, gap: 8.0 }) { mut v =>
                     v.row("l", ui.Box { w: ui.Sizing.hug(), align: .Center, gap: 8.0 }) { mut v =>
-                        club_crest_badge(mut v, "cr", nm, 26.0, p.accent, p)
+                        club_crest_image(mut v, "cr", nm, s.team_image(tid, ""), 24.0, p.accent, p)
                         v.text("nm", nm, sub_st)
                     }
                     v.button_box("rm", "Убрать", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.ToggleFavoriteTeam { team_id: tid, team_name: nm })
@@ -341,21 +341,48 @@ priv fn draw_settings_favorites(s: AppState, p: Palette, mut v: ui.View<Msg>) {
             }
         }
 
+        let qchip_idle = v.style(ui.Style {
+            bg: .Some(p.surface2)
+            hover_bg: .Some(ui.Color.over_srgb(p.surface2, p.text, 0.06))
+            pressed_bg: .Some(ui.Color.over_srgb(p.surface2, p.text, 0.12))
+            border: .Some(p.glass_border)
+            border_w: 1.0
+            radius: 12.0
+            squircle: true
+            pad: ui.Insets.xy(10.0, 6.0)
+        })
+        let qchip_act = v.style(ui.Style {
+            bg: .Some(p.accent_soft)
+            hover_bg: .Some(ui.Color.over_srgb(p.accent_soft, p.accent, 0.10))
+            border: .Some(p.accent)
+            border_w: 1.0
+            radius: 12.0
+            squircle: true
+            pad: ui.Insets.xy(10.0, 6.0)
+        })
+        let qtxt_idle = v.style(ui.Style {
+            color: .Some(p.text_secondary)
+            font: ui.Font.sized(12.5, ui.FACE_MEDIUM)
+        })
+        let qtxt_act = v.style(ui.Style {
+            color: .Some(p.accent)
+            font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD)
+        })
         v.text("fc_quick_lbl", "Быстрый выбор клубов", muted_st)
         v.grid("fc_quick_grid", ui.Box { w: ui.Sizing.fill(), gap: 6.0 }, [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }]) { mut v =>
             for i in 0u64..quick_clubs.len() {
-                let qid = quick_clubs[i].0.clone()
-                let qnm = quick_clubs[i].1.clone()
-                let on = settings_is_fav_club(s, qid, qnm)
-                let st = if on { st_pill_active(mut v, p) } else { st_pill(mut v, p) }
-                v.button_box(
-                    "qc_$i",
-                    if on { "✓ $qnm" } else { "+ $qnm" },
-                    ui.Sizing.fill(),
-                    ui.Sizing.hug(),
-                    st,
-                    Msg.ToggleFavoriteTeam { team_id: qid, team_name: qnm },
-                )
+                let on = settings_is_fav_club(s, quick_clubs[i].0, quick_clubs[i].1)
+                v.row("qc_$i", ui.Box {
+                    w: ui.Sizing.fill()
+                    h: ui.Sizing.hug()
+                    align: .Center
+                    gap: 8.0
+                    style: if on { qchip_act } else { qchip_idle }
+                }) { mut v =>
+                    v.on_click(Msg.ToggleFavoriteTeam { team_id: quick_clubs[i].0.clone(), team_name: quick_clubs[i].1.clone() })
+                    club_crest_image(mut v, "qcr", quick_clubs[i].1, s.team_image(quick_clubs[i].0, ""), 24.0, p.accent, p)
+                    v.text_box("ql", if on { "✓ ${quick_clubs[i].1}" } else { "+ ${quick_clubs[i].1}" }, ui.Sizing.fill(), ui.Sizing.hug(), if on { qtxt_act } else { qtxt_idle })
+                }
             }
         }
     }
@@ -376,11 +403,16 @@ priv fn draw_settings_favorites(s: AppState, p: Palette, mut v: ui.View<Msg>) {
         if s.settings.favorite_f1_drivers.is_empty() {
             v.text("fd_none", "Избранные пилоты не выбраны.", muted_st)
         } else {
+            let fp_pal = palette(s.current_scheme(), .F1)
             for i in 0u64..s.settings.favorite_f1_drivers.len() {
                 let did = s.settings.favorite_f1_drivers[i].clone()
                 let ru_name = sportsdesk.domain.f1_driver_name_ru(did)
-                v.row_ix(i, ui.Box { w: ui.Sizing.fill(), style: row_st, justify: .SpaceBetween, align: .Center }) { mut v =>
-                    v.text("dn", "$ru_name ($did)", sub_st)
+                let hurl = s.f1_driver_headshot_url(did, "", ru_name)
+                v.row_ix(i, ui.Box { w: ui.Sizing.fill(), style: row_st, justify: .SpaceBetween, align: .Center, gap: 8.0 }) { mut v =>
+                    v.row("l", ui.Box { w: ui.Sizing.hug(), align: .Center, gap: 8.0 }) { mut v =>
+                        player_photo_avatar(mut v, "dav", ru_name, s.image_for_url(hurl), 24.0, fp_pal.accent, fp_pal)
+                        v.text("dn", "$ru_name ($did)", sub_st)
+                    }
                     v.button_box("rm", "Убрать", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.ToggleFavoriteDriver(did))
                 }
             }

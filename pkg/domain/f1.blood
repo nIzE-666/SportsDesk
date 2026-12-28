@@ -92,6 +92,7 @@ pub struct F1OpenF1Driver {
     pub full_name: str
     pub team_name: str = ""
     pub team_colour: str = ""
+    pub headshot_url: str = ""
 }
 
 /// Cumulative championship points sample for one driver after one Grand Prix round.
@@ -768,12 +769,15 @@ priv fn parse_openf1_driver_item(row: std.json.Cursor) -> Option<F1OpenF1Driver>
     }
     let col_raw = j_str_field(row, "team_colour")
     let team_colour = if !col_raw.is_empty() { col_raw } else { j_str_field(row, "team_color") }
+    let hs_raw = j_image_field(row, "headshot_url")
+    let headshot_url = if !hs_raw.is_empty() { hs_raw } else { extract_image_url(row) }
     .Some(F1OpenF1Driver {
         driver_number: drv_num
         acronym
         full_name
         team_name: j_str_field(row, "team_name")
         team_colour
+        headshot_url
     })
 }
 
@@ -794,7 +798,10 @@ pub fn parse_openf1_drivers(json: str) -> Vec<F1OpenF1Driver> {
             }
         }
         if found_idx is .Some(idx) {
-            out[idx] = drv
+            let prev = std.mem.replace(mut out[idx], move drv)
+            if out[idx].headshot_url.is_empty() && !prev.headshot_url.is_empty() {
+                out[idx].headshot_url = std.mem.replace(mut prev.headshot_url, "")
+            }
         } else {
             out.push(move drv)
         }

@@ -59,6 +59,7 @@ pub struct LineupPlayer {
     pub is_starter: bool = true
     pub pitch_x: f64 = 0.0
     pub pitch_y: f64 = 0.0
+    pub photo_url: str = ""
 }
 
 /// Confirmed or projected match lineups for both teams.
@@ -181,6 +182,7 @@ pub struct PlayerSeasonStat {
     pub yellow_cards: u64 = 0
     pub red_cards: u64 = 0
     pub rating_avg: f64 = 0.0
+    pub photo_url: str = ""
 }
 
 /// Single-match player performance sample for 5/10-match form charts.
@@ -194,6 +196,7 @@ pub struct PlayerFormPoint {
     pub goals: u64
     pub assists: u64
     pub rating: f64
+    pub photo_url: str = ""
 }
 
 /// Explanation badge contributing to a match's interest rating.
@@ -270,8 +273,18 @@ priv struct TeamAcc {
 }
 
 priv fn find_or_add_acc(mut accs: Vec<TeamAcc>, team: TeamRef) -> u64 {
+    let found: Option<u64> = .None
     for i in 0..accs.len() {
-        if accs[i].team_id == team.id { return i }
+        if accs[i].team_id == team.id {
+            found = .Some(i)
+            break
+        }
+    }
+    if found is .Some(i) {
+        if accs[i].logo_url.is_empty() && !team.logo_url.is_empty() {
+            accs[i].logo_url = team.logo_url.clone()
+        }
+        return i
     }
     let idx = accs.len()
     accs.push(TeamAcc {
@@ -525,6 +538,12 @@ pub fn build_knockout_bracket(matches: [Match]) -> Vec<BracketTie> {
             }
         }
         if found is .Some(idx) {
+            if groups[idx].home.logo_url.is_empty() && !first.logo_url.is_empty() {
+                groups[idx].home.logo_url = std.mem.replace(mut first.logo_url, "")
+            }
+            if groups[idx].away.logo_url.is_empty() && !second.logo_url.is_empty() {
+                groups[idx].away.logo_url = std.mem.replace(mut second.logo_url, "")
+            }
             groups[idx].matches.push(m.clone())
         } else {
             groups.push(TieGroup {
@@ -939,6 +958,8 @@ pub fn aggregate_player_season(
     let assists: u64 = 0
     let rating_sum: f64 = 0.0
     let rated_n: u64 = 0
+    let photo_idx: Option<u64> = .None
+    let idx: u64 = 0
     for p in points {
         apps += 1
         mins += p.minutes
@@ -948,8 +969,17 @@ pub fn aggregate_player_season(
             rating_sum += p.rating
             rated_n += 1
         }
+        if photo_idx.is_none() && !p.photo_url.is_empty() {
+            photo_idx = .Some(idx)
+        }
+        idx += 1
     }
     let avg = if rated_n > 0 { rating_sum / rated_n.to_f64() } else { 0.0 }
+    let photo_url = if photo_idx is .Some(pi) {
+        normalize_image_url(points[pi].photo_url)
+    } else {
+        ""
+    }
     PlayerSeasonStat {
         player_id: player_id.clone()
         name: name.clone()
@@ -962,6 +992,7 @@ pub fn aggregate_player_season(
         yellow_cards: 0
         red_cards: 0
         rating_avg: avg
+        photo_url
     }
 }
 
@@ -1057,8 +1088,10 @@ priv fn parse_team_ref(c: std.json.Cursor) -> Option<TeamRef> {
     let name = j_str_field(c, "name")
     let clean_name = if !name.is_empty() { name } else { j_str_field(c, "title") }
     if id.is_empty() && clean_name.is_empty() { return .None }
-    let logo = j_str_field(c, "image_url")
-    let logo_url = if !logo.is_empty() { logo } else { j_str_field(c, "logo") }
+    let logo_url = extract_image_url(c)
+    if logo_url.is_empty() { logo_url = j_image_field(c, "team_logo") }
+    if logo_url.is_empty() { logo_url = j_image_field(c, "badge_url") }
+    if logo_url.is_empty() { logo_url = j_image_field(c, "crest_url") }
     .Some(TeamRef {
         id: if !id.is_empty() { id.clone() } else { clean_name.clone() }
         name: if !clean_name.is_empty() { clean_name } else { id }
@@ -1162,6 +1195,14 @@ priv fn parse_pitch_match_obj(c: std.json.Cursor, default_comp_id: str, default_
     let .Some(ac) = j_field(c, "away_team") else { return .None }
     let .Some(home) = parse_team_ref(hc) else { return .None }
     let .Some(away) = parse_team_ref(ac) else { return .None }
+    if home.logo_url.is_empty() {
+        let hl = j_image_field(c, "home_team_logo")
+        home.logo_url = if !hl.is_empty() { hl } else { j_image_field(c, "home_logo") }
+    }
+    if away.logo_url.is_empty() {
+        let al = j_image_field(c, "away_team_logo")
+        away.logo_url = if !al.is_empty() { al } else { j_image_field(c, "away_logo") }
+    }
 
     let comp_id = default_comp_id.clone()
     let comp_name = default_comp_name.clone()
@@ -1265,9 +1306,11 @@ priv fn parse_lineup_player_item(item: std.json.Cursor, is_starter: bool) -> Opt
     if !j_is_object(item) { return .None }
     let pid = j_str_any2(item, "player_id", "id")
     let name = j_str_any2(item, "name", "player_name")
+    let photo_url = extract_image_url(item)
     if j_field(item, "player") is .Some(pc) && j_is_object(pc) {
         if pid.is_empty() { pid = j_str_field(pc, "id") }
         if name.is_empty() { name = j_str_field(pc, "name") }
+        if photo_url.is_empty() { photo_url = extract_image_url(pc) }
     }
     if pid.is_empty() && name.is_empty() { return .None }
     let final_pid = if !pid.is_empty() { pid } else { name.clone() }
@@ -1281,6 +1324,7 @@ priv fn parse_lineup_player_item(item: std.json.Cursor, is_starter: bool) -> Opt
         is_starter
         pitch_x: j_f64_field(item, "pitch_x") ?? j_f64_field(item, "x") ?? 0.0
         pitch_y: j_f64_field(item, "pitch_y") ?? j_f64_field(item, "y") ?? 0.0
+        photo_url
     })
 }
 
@@ -1688,10 +1732,13 @@ priv fn parse_pitch_match_player_item(
     if !j_is_object(item) { return .None }
     let pid = j_str_any2(item, "player_id", "id")
     let name = j_str_any2(item, "name", "player_name")
+    let photo_url = ""
     if j_field(item, "player") is .Some(pc) && j_is_object(pc) {
         if pid.is_empty() { pid = j_str_field(pc, "id") }
         if name.is_empty() { name = j_str_field(pc, "name") }
+        photo_url = extract_image_url(pc)
     }
+    if photo_url.is_empty() { photo_url = extract_image_url(item) }
     if pid.is_empty() && name.is_empty() { return .None }
     let final_pid = if !pid.is_empty() { pid } else { name.clone() }
     let final_name = if !name.is_empty() { name } else { final_pid.clone() }
@@ -1743,6 +1790,7 @@ priv fn parse_pitch_match_player_item(
         yellow_cards
         red_cards
         rating_avg
+        photo_url
     })
 }
 
@@ -1892,26 +1940,34 @@ priv fn date_prefix_from_utc(time_utc: str) -> str {
     ""
 }
 
+priv fn parse_livescore_team_obj(entry: std.json.Cursor) -> Option<TeamRef> {
+    if !j_is_object(entry) { return .None }
+    let name = j_str_field(entry, "Nm")
+    if name.is_empty() { return .None }
+    let img = j_str_field(entry, "Img").trim()
+    let logo_url = if img.starts_with("https://") || img.starts_with("http://") {
+        img
+    } else if img.starts_with("//") {
+        normalize_image_url(img)
+    } else if !img.is_empty() && !img.contains("..") {
+        "https://lsm-static-prod.livescore.com/medium/$img"
+    } else {
+        extract_image_url(entry)
+    }
+    .Some(TeamRef {
+        id: normalize_club_key(name)
+        name
+        logo_url
+    })
+}
+
 priv fn parse_livescore_team(c: std.json.Cursor) -> Option<TeamRef> {
     if !j_is_array(c) { return .None }
     let arr = c
     while j_next_elem(mut arr) is .Some(entry) {
-        if !j_is_object(entry) { continue }
-        let name = j_str_field(entry, "Nm")
-        if name.is_empty() { continue }
-        let img = j_str_field(entry, "Img")
-        let logo_url = if img.starts_with("https://") || img.starts_with("http://") {
-            img
-        } else if !img.is_empty() && !img.contains("..") {
-            "https://lsm-static-prod.livescore.com/medium/$img"
-        } else {
-            ""
+        if parse_livescore_team_obj(entry) is .Some(team) {
+            return .Some(team)
         }
-        return .Some(TeamRef {
-            id: normalize_club_key(name)
-            name
-            logo_url
-        })
     }
     .None
 }
@@ -1979,22 +2035,7 @@ priv fn parse_livescore_team_any(c: std.json.Cursor) -> Option<TeamRef> {
     if j_is_array(c) {
         return parse_livescore_team(c)
     }
-    if !j_is_object(c) { return .None }
-    let name = j_str_field(c, "Nm")
-    if name.is_empty() { return .None }
-    let img = j_str_field(c, "Img")
-    let logo_url = if img.starts_with("https://") || img.starts_with("http://") {
-        img
-    } else if !img.is_empty() && !img.contains("..") {
-        "https://lsm-static-prod.livescore.com/medium/$img"
-    } else {
-        ""
-    }
-    .Some(TeamRef {
-        id: normalize_club_key(name)
-        name
-        logo_url
-    })
+    parse_livescore_team_obj(c)
 }
 
 /// Parses a LiveScore single-event `scoreboard/soccer/$eid` JSON response (or `Stages`-wrapped payload)
@@ -2518,6 +2559,22 @@ priv fn append_livescore_lineup_entry(
     let is_sub = force_sub || pon.contains("sub") || pos_num == 10
     let final_pid = if !pid.is_empty() { pid } else { name.clone() }
     let final_name = if !name.is_empty() { name } else { final_pid.clone() }
+    let photo_url = extract_image_url(p)
+    if photo_url.is_empty() {
+        if j_field(p, "player") is .Some(pc) && j_is_object(pc) {
+            photo_url = extract_image_url(pc)
+        }
+    }
+    if photo_url.is_empty() {
+        let img = j_str_field(p, "Img").trim()
+        if img.starts_with("https://") || img.starts_with("http://") {
+            photo_url = img
+        } else if img.starts_with("//") {
+            photo_url = normalize_image_url(img)
+        } else if !img.is_empty() && !img.contains("..") {
+            photo_url = "https://lsm-static-prod.livescore.com/medium/$img"
+        }
+    }
     let pl = LineupPlayer {
         player_id: final_pid
         name: final_name
@@ -2527,6 +2584,7 @@ priv fn append_livescore_lineup_entry(
         is_starter: !is_sub
         pitch_x: j_f64_field(p, "pitch_x") ?? 0.0
         pitch_y: j_f64_field(p, "pitch_y") ?? 0.0
+        photo_url
     }
     if is_sub {
         subs.push(move pl)
@@ -2679,16 +2737,7 @@ pub fn parse_espn_scoreboard(json: str) -> Vec<Match> {
                 if !j_is_object(ent) { continue }
                 let side = j_str_field(ent, "homeAway")
                 let .Some(tc) = j_field(ent, "team") else { continue }
-                let dname = j_str_field(tc, "displayName")
-                let name = if !dname.is_empty() { dname } else { j_str_field(tc, "shortDisplayName") }
-                if name.is_empty() { continue }
-                let logo_url = j_str_field(tc, "logo")
-                let tid = j_str_field(tc, "id")
-                let tref = TeamRef {
-                    id: if !tid.is_empty() { tid } else { normalize_club_key(name) }
-                    name
-                    logo_url
-                }
+                let .Some(tref) = parse_espn_team_ref(tc) else { continue }
                 let sc = j_u64_field(ent, "score")
                 if side == "home" {
                     home_opt = .Some(tref)
@@ -2801,12 +2850,13 @@ priv fn parse_espn_team_ref(tc: std.json.Cursor) -> Option<TeamRef> {
         if !n2.is_empty() { n2 } else { j_str_field(tc, "shortDisplayName") }
     }
     if name.is_empty() { return .None }
-    let logo_url = j_str_field(tc, "logo")
+    let logo_url = extract_image_url(tc)
     if logo_url.is_empty() {
         if j_field(tc, "logos") is .Some(lc) && j_is_array(lc) {
             let larr = lc
             if j_next_elem(mut larr) is .Some(first_logo) && j_is_object(first_logo) {
-                logo_url = j_str_field(first_logo, "href")
+                logo_url = normalize_image_url(j_str_field(first_logo, "href"))
+                if logo_url.is_empty() { logo_url = extract_image_url(first_logo) }
             }
         }
     }
@@ -2910,11 +2960,14 @@ priv fn parse_espn_roster_entry(r: std.json.Cursor) -> EspnParsedRoster {
             if name.is_empty() { continue }
             let pid = j_str_field(ath, "id")
             let is_starter = j_bool_field(p, "starter")
+            let photo_url = extract_image_url(ath)
+            if photo_url.is_empty() { photo_url = extract_image_url(p) }
             let player = LineupPlayer {
                 player_id: if !pid.is_empty() { pid } else { name.clone() }
                 name
                 shirt_number: j_str_field(p, "jersey")
                 is_starter
+                photo_url
             }
             if is_starter {
                 starters.push(move player)
@@ -3393,13 +3446,27 @@ priv fn normalize_standings_zone(raw: str) -> str {
 
 priv fn parse_sportscore_standing_row(row: std.json.Cursor) -> Option<StandingRow> {
     if !j_is_object(row) { return .None }
-    let team = j_str_any2(row, "team", "team_name")
     let pos_opt = j_opt_u64_any2(row, "pos", "position")
     let .Some(pos) = pos_opt else { return .None }
+
+    let team = ""
+    let slug = j_str_any2(row, "team_slug", "team_id")
+    let logo_url = ""
+    if j_field(row, "team") is .Some(tc) {
+        if j_is_object(tc) {
+            team = j_str_any2(tc, "name", "title")
+            if slug.is_empty() { slug = j_str_any2(tc, "slug", "id") }
+            logo_url = extract_image_url(tc)
+            if logo_url.is_empty() { logo_url = j_image_field(tc, "team_logo") }
+        } else {
+            team = j_str(tc) ?? ""
+        }
+    }
+    if team.is_empty() { team = j_str_field(row, "team_name") }
     if team.is_empty() { return .None }
 
-    let logo_url = j_str_any2(row, "team_logo", "logo")
-    let slug = j_str_any2(row, "team_slug", "team_id")
+    if logo_url.is_empty() { logo_url = j_image_field(row, "team_logo") }
+    if logo_url.is_empty() { logo_url = extract_image_url(row) }
     let gf = j_u64_field(row, "gf") ?? j_u64_field(row, "goalsFor") ?? 0
     let ga = j_u64_field(row, "ga") ?? j_u64_field(row, "goalsAgainst") ?? 0
     let gd = j_i64_field(row, "gd")
@@ -3477,14 +3544,19 @@ priv fn parse_sportscore_scorer_row(row: std.json.Cursor) -> Option<PlayerSeason
     if !j_is_object(row) { return .None }
     let pid = j_str_any3(row, "player_id", "player_slug", "id")
     let name = j_str_any2(row, "player_name", "name")
+    let photo_url = ""
     if j_field(row, "player") is .Some(pc) {
         if j_is_object(pc) {
             if pid.is_empty() { pid = j_str_any2(pc, "id", "slug") }
             if name.is_empty() { name = j_str_field(pc, "name") }
+            photo_url = extract_image_url(pc)
         } else if name.is_empty() {
             name = j_str(pc) ?? ""
         }
     }
+    if photo_url.is_empty() { photo_url = j_image_field(row, "player_photo") }
+    if photo_url.is_empty() { photo_url = j_image_field(row, "player_image") }
+    if photo_url.is_empty() { photo_url = extract_image_url(row) }
     if pid.is_empty() && name.is_empty() { return .None }
     let final_pid = if !pid.is_empty() { pid } else { normalize_club_key(name) }
     let final_name = if !name.is_empty() { name } else { final_pid.clone() }
@@ -3532,6 +3604,7 @@ priv fn parse_sportscore_scorer_row(row: std.json.Cursor) -> Option<PlayerSeason
             ?? j_u64_field(row, "red")
             ?? 0
         rating_avg: j_f64_field(row, "rating_avg") ?? j_f64_field(row, "rating") ?? 0.0
+        photo_url
     })
 }
 
@@ -3580,6 +3653,15 @@ pub fn parse_sportscore_topscorers(json: str) -> Vec<PlayerSeasonStat> {
 // Live score merge (LiveScore / ESPN -> PitchAPI base fixtures)
 // ---------------------------------------------------------------------------
 
+priv fn backfill_team_logos(mut dst: Match, src: Match) {
+    if dst.home.logo_url.is_empty() && !src.home.logo_url.is_empty() {
+        dst.home.logo_url = src.home.logo_url.clone()
+    }
+    if dst.away.logo_url.is_empty() && !src.away.logo_url.is_empty() {
+        dst.away.logo_url = src.away.logo_url.clone()
+    }
+}
+
 /// Overlays live scores, running minute, and updated match status from `live` onto `base` fixtures
 /// matched by exact ID or `matches_same_fixture` (normalized club keys within ±3h kickoff window).
 pub fn merge_live_matches(base: [Match], live: [Match]) -> Vec<Match> {
@@ -3603,6 +3685,8 @@ pub fn merge_live_matches(base: [Match], live: [Match]) -> Vec<Match> {
                     l.kickoff_ms,
                 )
             if !same { continue }
+
+            backfill_team_logos(mut next, l)
 
             let live_phase = if l.phase is .Unknown {
                 classify_status(l.status, l.status_text)

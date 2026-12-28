@@ -1997,3 +1997,259 @@ test "check_app_update accepts query string manifest URLs and load_home_week_mat
         assert(history.season_matches("l_4WFCIZ", "2026/2027")?.len() == 1)
     }
 }
+
+// =========================================================================
+// 9. Image Wave 1: Disk-Cached Image Worker & Media URL Backfill Tests
+// =========================================================================
+
+test "fetch_and_decode_image disk-cache hit/miss, SSRF guard, corrupt purge, HTML skip, and worker dedup" {
+    assert(is_safe_image_url("https://media.api-sports.io/football/teams/42.png"))
+    assert(is_safe_image_url("http://img.test/crest.png"))
+    assert(!is_safe_image_url("http://127.0.0.1/x.png"))
+    assert(!is_safe_image_url("http://localhost/x.png"))
+    assert(!is_safe_image_url("http://10.0.0.1/x.png"))
+    assert(!is_safe_image_url("http://192.168.1.5/x.png"))
+    assert(!is_safe_image_url("http://169.254.169.254/latest/meta-data"))
+    assert(!is_safe_image_url("http://172.16.0.1/x.png"))
+    assert(!is_safe_image_url("http://[::1]/x.png"))
+    assert(!is_safe_image_url("http://::1/x.png"))
+    assert(!is_safe_image_url("http://0.0.0.0/x.png"))
+    assert(!is_safe_image_url("ftp://img.test/x.png"))
+    assert(!is_safe_image_url("https://img.test/a b.png"))
+    assert(!is_safe_image_url("https://img.test/a\\b.png"))
+    assert(!is_safe_image_url("https://a"))
+
+    provide {
+        std.sys.MemFs,
+        TestSha256,
+        sportsdesk.win32.NetClient.Stub,
+        sportsdesk.win32.ImageDecoder.Stub,
+    } {
+        let data_dir = "/sd-img-cache-test"
+        let png_bytes = base64_decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+        )?
+
+        // 1. Loopback SSRF URL is rejected without any network call.
+        let calls0 = sportsdesk.win32.NetStubControl.stub_calls().len()
+        let ssrf = fetch_and_decode_image(
+            data_dir,
+            ImageFetchReq {
+                url: "http://127.0.0.1/x.png"
+                target_size: 96
+                fit_mode: sportsdesk.win32.IMAGE_FIT_CONTAIN
+            },
+        )
+        assert(ssrf.is_none())
+        assert(sportsdesk.win32.NetStubControl.stub_calls().len() == calls0)
+
+        // 2. Cache miss fetches once, decodes RGBA, and persists to <data_dir>/img-cache/<sha>.bin.
+        let ok_url = "https://img.test/clubs/arsenal.png"
+        sportsdesk.win32.NetStubControl.stub_response(ok_url, 200, png_bytes.clone())
+        let .Some(img1) = fetch_and_decode_image(
+            data_dir,
+            ImageFetchReq {
+                url: ok_url.clone()
+                target_size: 96
+                fit_mode: sportsdesk.win32.IMAGE_FIT_CONTAIN
+            },
+        ) else {
+            assert(false)
+            return
+        }
+        assert(img1.width > 0u32 && img1.height > 0u32)
+        assert(img1.rgba.len() == img1.width.to_u64() * img1.height.to_u64() * 4u64)
+        assert(sportsdesk.win32.NetStubControl.stub_calls().len() == calls0 + 1)
+
+        // 3. Second call hits disk cache with ZERO network requests.
+        let .Some(img2) = fetch_and_decode_image(
+            data_dir,
+            ImageFetchReq {
+                url: ok_url.clone()
+                target_size: 96
+                fit_mode: sportsdesk.win32.IMAGE_FIT_CONTAIN
+            },
+        ) else {
+            assert(false)
+            return
+        }
+        assert(img2.width == img1.width && img2.height == img1.height && img2.rgba == img1.rgba)
+        assert(sportsdesk.win32.NetStubControl.stub_calls().len() == calls0 + 1)
+
+        // 4. Corrupt cached file fails decode -> removed and re-fetched once.
+        let ok_url_bytes = std.bytes.of_str(ok_url)
+        let ok_sha = sportsdesk.win32.CryptoHost.sha256_hex(ok_url_bytes.view_of())?
+        let ok_cache_path = std.path.join(std.path.join(data_dir, "img-cache"), "$ok_sha.bin")
+        let corrupt_bytes = std.bytes.of_str("BAD-corrupt-cache")
+        std.sys.Fs.write_atomic(ok_cache_path, corrupt_bytes.view_of())?
+        let .Some(img3) = fetch_and_decode_image(
+            data_dir,
+            ImageFetchReq {
+                url: ok_url.clone()
+                target_size: 96
+                fit_mode: sportsdesk.win32.IMAGE_FIT_CONTAIN
+            },
+        ) else {
+            assert(false)
+            return
+        }
+        assert(img3.width == img1.width && img3.height == img1.height)
+        assert(sportsdesk.win32.NetStubControl.stub_calls().len() == calls0 + 2)
+
+        // 5. Decode-failing HTML error page (HTTP 200) returns .None and is NEVER cached on disk.
+        let html_url = "https://img.test/clubs/error-page.png"
+        sportsdesk.win32.NetStubControl.stub_text(html_url, 200, "BAD<html><body>404 Not Found</body></html>")
+        let html_res = fetch_and_decode_image(
+            data_dir,
+            ImageFetchReq {
+                url: html_url.clone()
+                target_size: 96
+                fit_mode: sportsdesk.win32.IMAGE_FIT_COVER_TOP
+            },
+        )
+        assert(html_res.is_none())
+        let html_url_bytes = std.bytes.of_str(html_url)
+        let html_sha = sportsdesk.win32.CryptoHost.sha256_hex(html_url_bytes.view_of())?
+        let html_cache_path = std.path.join(std.path.join(data_dir, "img-cache"), "$html_sha.bin")
+        assert(!(std.sys.Fs.exists(html_cache_path) ?? false))
+
+        // 6. Background image worker deduplicates within session, clears disk cache, and shuts down.
+        let worker_dir = "/sd-img-worker-test"
+        let w_url = "https://img.test/players/raphinha.png"
+        sportsdesk.win32.NetStubControl.stub_response(w_url, 200, png_bytes)
+        let w_calls0 = sportsdesk.win32.NetStubControl.stub_calls().len()
+
+        let cmd_ch: std.sync.Channel<ImageCmd> = std.sync.Channel.unbounded<ImageCmd>()
+        defer std.sync.Channel.release(move cmd_ch)
+        let evt_ch: std.sync.Channel<ImageEvt> = std.sync.Channel.unbounded<ImageEvt>()
+        defer std.sync.Channel.release(move evt_ch)
+
+        let _ = cmd_ch.send(.Fetch(ImageFetchReq {
+            url: w_url.clone()
+            target_size: 96
+            fit_mode: sportsdesk.win32.IMAGE_FIT_COVER_TOP
+        }))
+        let _ = cmd_ch.send(.Fetch(ImageFetchReq {
+            url: w_url.clone()
+            target_size: 96
+            fit_mode: sportsdesk.win32.IMAGE_FIT_COVER_TOP
+        }))
+        let _ = cmd_ch.send(.Fetch(ImageFetchReq {
+            url: "http://127.0.0.1/blocked.png"
+            target_size: 96
+            fit_mode: sportsdesk.win32.IMAGE_FIT_CONTAIN
+        }))
+        let _ = cmd_ch.send(.ClearDiskCache)
+        let _ = cmd_ch.send(.Fetch(ImageFetchReq {
+            url: w_url.clone()
+            target_size: 96
+            fit_mode: sportsdesk.win32.IMAGE_FIT_COVER_TOP
+        }))
+        let _ = cmd_ch.send(.Shutdown)
+
+        run_image_worker(cmd_ch, evt_ch, worker_dir)
+
+        let evts: Vec<ImageEvt> = []
+        let _ = evt_ch.drain(mut evts)
+        assert(evts.len() == 3)
+        assert(evts[0] is .Loaded { .. })
+        assert(evts[1] is .Failed { .. })
+        assert(evts[2] is .Loaded { .. })
+        // Deduplicated second Fetch made 0 calls; ClearDiskCache wiped disk cache so third Fetch re-fetched.
+        assert(sportsdesk.win32.NetStubControl.stub_calls().len() == w_calls0 + 2)
+    }
+}
+
+test "load_profile backfills missing photo_url and logo_url from profile-mirror even when migrated_v23_mirror is true" {
+    provide { std.sys.MemFs } {
+        let dir = "/sd-profile-media-backfill"
+        std.sys.Fs.make_dir_all(dir)?
+
+        let w = std.json.Writer.new()
+        w.begin_object()
+        w.field_str("app", "SportsDesk")
+        w.field_u64("version", 1)
+        w.field_str("exportedAt", "2026-12-01T10:00:00Z")
+        w.key("settings")
+        w.begin_object()
+        w.field_str(
+            "sportsdesk.football.catalogue",
+            "{\"t_bar\":{\"id\":\"t_bar\",\"name\":\"Barcelona\",\"imageUrl\":\"https://img.test/clubs/barca.png\"},\"t_rma\":{\"id\":\"t_rma\",\"name\":\"Real Madrid\",\"logoUrl\":\"https://img.test/clubs/rma.png\"}}",
+        )
+        w.field_str(
+            "sportsdesk.football.favorites.players",
+            "[{\"id\":\"p_raph\",\"name\":\"Raphinha\",\"teamId\":\"t_bar\",\"teamName\":\"Barcelona\",\"imageUrl\":\"https://img.test/players/raphinha.png\"},{\"id\":\"p_pedri\",\"name\":\"Pedri\",\"teamId\":\"t_bar\",\"teamName\":\"Barcelona\",\"photoUrl\":\"https://img.test/players/pedri.png\"},{\"id\":\"p_del\",\"name\":\"Deleted Player\",\"teamId\":\"t_rma\",\"teamName\":\"Real Madrid\",\"avatar\":\"https://img.test/players/deleted.png\"}]",
+        )
+        w.end_object()
+        w.end_object()
+        let mirror_bytes = w.finish_bytes()
+        std.sys.Fs.write_atomic(std.path.join(dir, "profile-mirror.json"), mirror_bytes.view_of())?
+
+        // Existing 3.0 profile.json from an earlier smoke run where migrated_v23_mirror is ALREADY true,
+        // but photo_url and logo_url are empty and p_del was intentionally deleted by the user.
+        let existing = PersistedBundle {}
+        existing.migrated_v23_mirror = true
+        existing.settings.team_catalogue = [
+            sportsdesk.domain.TeamRef { id: "t_bar", name: "Barcelona", logo_url: "" }
+        ]
+        existing.settings.favorite_players_full = [
+            sportsdesk.domain.FavoritePlayer {
+                id: "p_raph"
+                name: "Raphinha"
+                team_id: "t_bar"
+                team_name: "Barcelona"
+                photo_url: ""
+            }
+            sportsdesk.domain.FavoritePlayer {
+                id: "local_pedri_id"
+                name: "Pedri"
+                team_id: "t_bar"
+                team_name: "Barcelona"
+                photo_url: ""
+            }
+        ]
+        existing.favorite_players = ["Raphinha", "Pedri"]
+        save_profile(dir, existing)?
+
+        let loaded = load_profile(dir)
+        assert(loaded.migrated_v23_mirror)
+        assert(loaded.settings.favorite_players_full.len() == 2)
+        assert(loaded.settings.favorite_players_full[0].photo_url == "https://img.test/players/raphinha.png")
+        assert(loaded.settings.favorite_players_full[1].photo_url == "https://img.test/players/pedri.png")
+        assert(loaded.settings.team_catalogue.len() == 1)
+        assert(loaded.settings.team_catalogue[0].logo_url == "https://img.test/clubs/barca.png")
+
+        // Verify backfill was atomically persisted to profile.json.
+        let persisted_raw = std.sys.Fs.read_text(std.path.join(dir, "profile.json"))?
+        let .Some(persisted) = (try std.json.decode<PersistedBundle>(persisted_raw)).ok() else {
+            assert(false)
+            return
+        }
+        assert(persisted.settings.favorite_players_full.len() == 2)
+        assert(persisted.settings.favorite_players_full[0].photo_url == "https://img.test/players/raphinha.png")
+        assert(persisted.settings.favorite_players_full[1].photo_url == "https://img.test/players/pedri.png")
+        assert(persisted.settings.team_catalogue[0].logo_url == "https://img.test/clubs/barca.png")
+
+        // Verify bundle_to_profile_envelope preserves {id, name, teamId, teamName, imageUrl} and round-trips.
+        let env = bundle_to_profile_envelope(loaded, 1_760_000_000_000)
+        let players_idx: Option<u64> = .None
+        for i in 0u64..env.settings.len() {
+            if env.settings[i].key == "sportsdesk.football.favorites.players" {
+                players_idx = .Some(i)
+                break
+            }
+        }
+        let .Some(pi) = players_idx else {
+            assert(false)
+            return
+        }
+        assert(env.settings[pi].value.contains("\"teamId\":\"t_bar\""))
+        assert(env.settings[pi].value.contains("\"teamName\":\"Barcelona\""))
+        assert(env.settings[pi].value.contains("\"imageUrl\":\"https://img.test/players/raphinha.png\""))
+
+        let roundtrip = apply_profile_envelope(env, PersistedBundle {})
+        assert(roundtrip.settings.favorite_players_full.len() == 2)
+        assert(roundtrip.settings.favorite_players_full[0].photo_url == "https://img.test/players/raphinha.png")
+        assert(roundtrip.settings.favorite_players_full[1].photo_url == "https://img.test/players/pedri.png")
+    }
+}

@@ -75,6 +75,15 @@ pub shareable extern service Win32Sys {
     ) -> u64 = "sd_win32_video_poll"
     fn video_set_volume(volume: f64, muted: u32) = "sd_win32_video_set_volume"
     fn video_stop() = "sd_win32_video_stop"
+
+    fn decode_image_rgba(
+        data: [u8],
+        target_size: u32,
+        fit_mode: u32,
+        mut out_w: OutU32,
+        mut out_h: OutU32,
+        mut out_tok: OutU64,
+    ) -> i32 = "sd_win32_decode_image_rgba"
 }
 
 // =========================================================================
@@ -1089,5 +1098,109 @@ pub layer VideoHost.Stub: VideoHost, VideoStubControl {
 
     fn is_muted() -> bool {
         std.sync.Shared.with_mutex(state) { mut st => st.muted }
+    }
+}
+
+// =========================================================================
+// 7. ImageDecoder (Native Windows WIC RGBA8 + Deterministic Stub)
+// =========================================================================
+
+pub const IMAGE_FIT_CONTAIN: u32 = 0
+pub const IMAGE_FIT_COVER_TOP: u32 = 1
+
+@derive(Eq, Show)
+pub struct DecodedImage {
+    pub width: u32
+    pub height: u32
+    pub rgba: Vec<u8>
+}
+
+pub shareable service ImageDecoder {
+    fn decode_rgba(data: [u8], target_size: u32, fit_mode: u32) -> Option<DecodedImage>
+}
+
+priv fn clamp_image_target_size(target_size: u32) -> u32 {
+    if target_size == 0 {
+        96
+    } else if target_size < 16 {
+        16
+    } else if target_size > 256 {
+        256
+    } else {
+        target_size
+    }
+}
+
+pub layer ImageDecoder.Wic: ImageDecoder needs { Win32Sys } {
+    fn decode_rgba(data: [u8], target_size: u32, fit_mode: u32) -> Option<DecodedImage> {
+        if data.len() == 0 || data.len() > 8388608 {
+            return .None
+        }
+        let out_w = OutU32 { val: 0 }
+        let out_h = OutU32 { val: 0 }
+        let out_tok = OutU64 { val: 0 }
+        let rc: i32 = Win32Sys.decode_image_rgba(
+            data,
+            target_size,
+            fit_mode,
+            mut out_w,
+            mut out_h,
+            mut out_tok,
+        )
+        if rc != 0 || out_tok.val == 0 {
+            if out_tok.val != 0 {
+                Win32Sys.buf_free(out_tok.val)
+            }
+            return .None
+        }
+        let rgba: Vec<u8> = take_token_bytes(out_tok.val)
+        let w: u32 = out_w.val
+        let h: u32 = out_h.val
+        let expected: u64 = w.to_u64() * h.to_u64() * 4
+        if w == 0 || h == 0 || rgba.len() != expected {
+            return .None
+        }
+        .Some(DecodedImage {
+            width: w
+            height: h
+            rgba: move rgba
+        })
+    }
+}
+
+pub layer ImageDecoder.Stub: ImageDecoder {
+    fn decode_rgba(data: [u8], target_size: u32, fit_mode: u32) -> Option<DecodedImage> {
+        if data.len() == 0 || data.len() > 8388608 {
+            return .None
+        }
+        if data.len() >= 3 && data[0] == 'B' && data[1] == 'A' && data[2] == 'D' {
+            return .None
+        }
+        let dim: u32 = clamp_image_target_size(target_size)
+        let dim_u64: u64 = dim.to_u64()
+        let total: u64 = dim_u64 * dim_u64 * 4
+        let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(total)
+        let seed: u64 = data[0].to_u64() + (data.len() % 251) + (fit_mode.to_u64() % 17)
+        for y in 0..dim_u64 {
+            for x in 0..dim_u64 {
+                let r: u8 = ((seed + x * 3 + y * 5) % 256).to_u8()
+                let g: u8 = ((seed + x * 7 + y * 2 + 41) % 256).to_u8()
+                let b: u8 = ((seed + x * 11 + y * 13 + 83) % 256).to_u8()
+                let a: u8 = if fit_mode == IMAGE_FIT_COVER_TOP || (x > 0 && x + 1 < dim_u64 && y > 0 && y + 1 < dim_u64) {
+                    255
+                } else {
+                    0
+                }
+                buf.push_byte(r)
+                buf.push_byte(g)
+                buf.push_byte(b)
+                buf.push_byte(a)
+            }
+        }
+        .Some(DecodedImage {
+            width: dim
+            height: dim
+            rgba: buf.into_vec()
+        })
     }
 }

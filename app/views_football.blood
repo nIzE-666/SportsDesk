@@ -484,7 +484,7 @@ priv fn fb_draw_matches_tab(
 
                     v.row("teams", ui.Box { w: ui.Sizing.fill(), align: .Center, gap: 10.0 }) { mut v =>
                         v.row("h_side", ui.Box { w: ui.Sizing.fill(), align: .Center, gap: 8.0 }) { mut v =>
-                            club_crest_badge(mut v, "hc", h_name, 26.0, p.accent, p)
+                            club_crest_image(mut v, "hc", h_name, s.team_image(comp_ms[mi].home.id, comp_ms[mi].home.logo_url), 24.0, p.accent, p)
                             if h_fav {
                                 v.text_box("hn", "★ $h_name", ui.Sizing.fill(), ui.Sizing.hug(), sub_st)
                             } else {
@@ -498,7 +498,7 @@ priv fn fb_draw_matches_tab(
                             } else {
                                 v.text_box("an", a_name, ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
                             }
-                            club_crest_badge(mut v, "ac", a_name, 26.0, p.accent, p)
+                            club_crest_image(mut v, "ac", a_name, s.team_image(comp_ms[mi].away.id, comp_ms[mi].away.logo_url), 24.0, p.accent, p)
                         }
                     }
                 }
@@ -687,7 +687,7 @@ priv fn fb_draw_standings_tab(
                     v.rect("z", ui.Box { w: ui.Sizing.fixed(3.0), h: ui.Sizing.fixed(22.0), style: z_st })
                     v.text_box("pos", "$pos", ui.Sizing.fixed(26.0), ui.Sizing.hug(), if is_euro_top8 { pos_accent_st } else { num_r_st })
                     v.row("club_cell", ui.Box { w: ui.Sizing.fill(), align: .Center, gap: 8.0 }) { mut v =>
-                        club_crest_badge(mut v, "cr", raw_name, 22.0, p.accent, p)
+                        club_crest_image(mut v, "cr", raw_name, s.team_image(rows[i].team_id, rows[i].logo_url), 22.0, p.accent, p)
                         v.text_box("club", name_txt, ui.Sizing.fill(), ui.Sizing.hug(), sub_st)
                     }
                     v.text_box("pl", pl_txt, ui.Sizing.fixed(30.0), ui.Sizing.hug(), num_r_st)
@@ -836,7 +836,7 @@ priv fn fb_draw_bracket_tab(
                             // Home aggregate line
                             v.row("row_h", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
                                 v.row("hl", ui.Box { w: ui.Sizing.hug(), gap: 8.0, align: .Center }) { mut v =>
-                                    club_crest_badge(mut v, "hc", h_name, 24.0, p.accent, p)
+                                    club_crest_image(mut v, "hc", h_name, s.team_image(r_ties[ti].home.id, r_ties[ti].home.logo_url), 24.0, p.accent, p)
                                     v.text_box("hn", h_name, ui.Sizing.hug(), ui.Sizing.hug(), if home_won { win_name_st } else { sub_st })
                                     if home_won { pill_badge(mut v, "adv_h", "Проходит", p, .Win) }
                                 }
@@ -846,7 +846,7 @@ priv fn fb_draw_bracket_tab(
                             // Away aggregate line
                             v.row("row_a", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
                                 v.row("al", ui.Box { w: ui.Sizing.hug(), gap: 8.0, align: .Center }) { mut v =>
-                                    club_crest_badge(mut v, "ac", a_name, 24.0, p.accent, p)
+                                    club_crest_image(mut v, "ac", a_name, s.team_image(r_ties[ti].away.id, r_ties[ti].away.logo_url), 24.0, p.accent, p)
                                     v.text_box("an", a_name, ui.Sizing.hug(), ui.Sizing.hug(), if away_won { win_name_st } else { sub_st })
                                     if away_won { pill_badge(mut v, "adv_a", "Проходит", p, .Win) }
                                 }
@@ -894,10 +894,35 @@ priv fn fb_draw_clubs_tab(
     let card_st = st_card(mut v, p)
     let card_click = st_card_clickable(mut v, p)
     let hero_st = st_hero_card(mut v, p)
-    let pill_idle = st_pill(mut v, p)
-    let pill_sel = st_pill_active(mut v, p)
     let btn_pri = st_btn_primary(mut v, p)
     let btn_gho = st_btn_ghost(mut v, p)
+    let chip_idle_st = v.style(ui.Style {
+        bg: .Some(p.surface2)
+        hover_bg: .Some(ui.Color.over_srgb(p.surface2, p.text, 0.06))
+        pressed_bg: .Some(ui.Color.over_srgb(p.surface2, p.text, 0.12))
+        border: .Some(p.glass_border)
+        border_w: 1.0
+        radius: 12.0
+        squircle: true
+        pad: ui.Insets.xy(10.0, 6.0)
+    })
+    let chip_sel_st = v.style(ui.Style {
+        bg: .Some(p.accent_soft)
+        hover_bg: .Some(ui.Color.over_srgb(p.accent_soft, p.accent, 0.10))
+        border: .Some(p.accent)
+        border_w: 1.0
+        radius: 12.0
+        squircle: true
+        pad: ui.Insets.xy(10.0, 6.0)
+    })
+    let chip_txt_idle = v.style(ui.Style {
+        color: .Some(p.text_secondary)
+        font: ui.Font.sized(12.5, ui.FACE_MEDIUM)
+    })
+    let chip_txt_sel = v.style(ui.Style {
+        color: .Some(p.accent)
+        font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD)
+    })
 
     let clubs = fb_collect_clubs(s, comp_ms)
     if clubs.is_empty() {
@@ -916,24 +941,27 @@ priv fn fb_draw_clubs_tab(
         }
     }
 
-    // Club selector pills (up to 12 clubs in 2 rows)
-    v.col("club_picker", ui.Box { gap: 8.0 }) { mut v =>
-        let lim = if clubs.len() > 12u64 { 12u64 } else { clubs.len() }
-        let row1_end = if lim > 6u64 { 6u64 } else { lim }
-        v.row("cp_r1", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-            for i in 0u64..row1_end {
-                let is_sel = clubs[i].id == sel_club.id
-                let st = if is_sel { pill_sel } else { pill_idle }
-                v.button_box("cl_$i", clubs[i].name, ui.Sizing.hug(), ui.Sizing.hug(), st, Msg.SelectClub(.Some(clubs[i].id.clone())))
-            }
-        }
-        if lim > 6u64 {
-            v.row("cp_r2", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                for i in 6u64..lim {
-                    let is_sel = clubs[i].id == sel_club.id
-                    let st = if is_sel { pill_sel } else { pill_idle }
-                    v.button_box("cl_$i", clubs[i].name, ui.Sizing.hug(), ui.Sizing.hug(), st, Msg.SelectClub(.Some(clubs[i].id.clone())))
-                }
+    // Club selector chips with 24.0 crests (up to 12 clubs in a clean 4-column grid)
+    let lim = if clubs.len() > 12u64 { 12u64 } else { clubs.len() }
+    let four_cols: [ui.GridTrack; 4] = [
+        ui.GridTrack.Fr { n: 1.0 }
+        ui.GridTrack.Fr { n: 1.0 }
+        ui.GridTrack.Fr { n: 1.0 }
+        ui.GridTrack.Fr { n: 1.0 }
+    ]
+    v.grid("club_picker", ui.Box { w: ui.Sizing.fill(), gap: 8.0 }, four_cols) { mut v =>
+        for i in 0u64..lim {
+            let is_sel = clubs[i].id == sel_club.id
+            v.row("cl_$i", ui.Box {
+                w: ui.Sizing.fill()
+                h: ui.Sizing.hug()
+                align: .Center
+                gap: 8.0
+                style: if is_sel { chip_sel_st } else { chip_idle_st }
+            }) { mut v =>
+                v.on_click(Msg.SelectClub(.Some(clubs[i].id.clone())))
+                club_crest_image(mut v, "ccr", clubs[i].name, s.team_image(clubs[i].id, clubs[i].logo_url), 24.0, p.accent, p)
+                v.text_box("cnm", clubs[i].name, ui.Sizing.fill(), ui.Sizing.hug(), if is_sel { chip_txt_sel } else { chip_txt_idle })
             }
         }
     }
@@ -970,7 +998,7 @@ priv fn fb_draw_clubs_tab(
     v.col("club_hero", ui.Box { style: hero_st, gap: 12.0 }) { mut v =>
         v.row("ch_top", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
             v.row("chl_row", ui.Box { w: ui.Sizing.hug(), align: .Center, gap: 14.0 }) { mut v =>
-                club_crest_badge(mut v, "club_big_cr", sel_club.name, 48.0, p.accent, p)
+                club_crest_image(mut v, "club_big_cr", sel_club.name, s.team_image(sel_club.id, sel_club.logo_url), 44.0, p.accent, p)
                 v.col("chl", ui.Box { w: ui.Sizing.hug(), gap: 4.0 }) { mut v =>
                     v.text("cn", sel_club.name, title_st)
                     if club_has_hidden {
@@ -1033,8 +1061,9 @@ priv fn fb_draw_clubs_tab(
                     v.row_ix(i, ui.Box { style: card_click, justify: .SpaceBetween, align: .Center, gap: 8.0 }) { mut v =>
                         v.on_click(Msg.OpenMatch(recent[i].id.clone()))
                         v.row("l", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-                            club_crest_badge(mut v, "hc", hn, 20.0, p.accent, p)
+                            club_crest_image(mut v, "hc", hn, s.team_image(recent[i].home.id, recent[i].home.logo_url), 24.0, p.accent, p)
                             v.text_box("t", "$hn — $an", ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
+                            club_crest_image(mut v, "ac", an, s.team_image(recent[i].away.id, recent[i].away.logo_url), 24.0, p.accent, p)
                         }
                         v.text_box("s", sc, ui.Sizing.hug(), ui.Sizing.hug(), mono_st)
                     }
@@ -1053,8 +1082,9 @@ priv fn fb_draw_clubs_tab(
                     v.row_ix(i, ui.Box { style: card_click, justify: .SpaceBetween, align: .Center, gap: 8.0 }) { mut v =>
                         v.on_click(Msg.OpenMatch(upcoming[i].id.clone()))
                         v.row("l", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-                            club_crest_badge(mut v, "hc", hn, 20.0, p.accent, p)
+                            club_crest_image(mut v, "hc", hn, s.team_image(upcoming[i].home.id, upcoming[i].home.logo_url), 24.0, p.accent, p)
                             v.text_box("t", "$hn — $an", ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
+                            club_crest_image(mut v, "ac", an, s.team_image(upcoming[i].away.id, upcoming[i].away.logo_url), 24.0, p.accent, p)
                         }
                         v.text_box("d", dt, ui.Sizing.hug(), ui.Sizing.hug(), mono_st)
                     }
@@ -1144,14 +1174,17 @@ priv fn fb_draw_players_tab(s: AppState, p: Palette, mut v: ui.View<Msg>) {
             v.row_ix(i, ui.Box { style: row_st, align: .Center, gap: 8.0 }) { mut v =>
                 v.row("info", ui.Box { w: ui.Sizing.fill(), align: .Center, gap: 10.0 }) { mut v =>
                     v.on_click(Msg.SelectPlayer(s.players[i].player_id.clone()))
-                    club_crest_badge(mut v, "cr", tname, 22.0, p.accent, p)
-                    v.col("nm_col", ui.Box { gap: 2.0 }) { mut v =>
+                    player_photo_avatar(mut v, "pl_ph_$i", s.players[i].name, s.image_for_url(s.players[i].photo_url), 34.0, p.accent, p)
+                    v.col("nm_col", ui.Box { gap: 3.0 }) { mut v =>
                         if is_sel {
                             v.text("nm", "● ${s.players[i].name}", sub_st)
                         } else {
                             v.text("nm", s.players[i].name, sub_st)
                         }
-                        v.text("tm", tname, muted_st)
+                        v.row("tm_row", ui.Box { w: ui.Sizing.hug(), align: .Center, gap: 5.0 }) { mut v =>
+                            club_crest_image(mut v, "cr_$i", tname, s.team_image(s.players[i].team_id, ""), 18.0, p.accent, p)
+                            v.text_box("tm", tname, ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
+                        }
                     }
                 }
                 v.text_box("ap", "${s.players[i].appearances}", ui.Sizing.fixed(36.0), ui.Sizing.hug(), num_r)
@@ -1190,17 +1223,24 @@ priv fn fb_draw_players_tab(s: AppState, p: Palette, mut v: ui.View<Msg>) {
     let agg10 = sportsdesk.domain.aggregate_player_season(form10, sel_pl.player_id, sel_pl.name, sel_pl.team_id, sel_pl.team_name)
 
     v.col("player_trend_card", ui.Box { style: card_st, gap: 12.0 }) { mut v =>
-        v.row("pt_hdr", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
-            v.col("ptl", ui.Box { w: ui.Sizing.hug(), gap: 3.0 }) { mut v =>
-                v.text("pn", "Форма игрока: ${sel_pl.name} (${sel_pl.team_name})", heading_st)
-                if form10.is_empty() {
-                    v.text("ps", "Нет данных по последним матчам", muted_st)
-                } else {
-                    v.text(
-                        "ps",
-                        "Последние 5 матчей: ср. рейт. ${fmt_f64_fixed(agg5.rating_avg, 2u64)} (${agg5.goals}Г ${agg5.assists}П) · Окно 10 матчей: ${fmt_f64_fixed(agg10.rating_avg, 2u64)}",
-                        muted_st,
-                    )
+        v.row("pt_hdr", ui.Box { justify: .SpaceBetween, align: .Center, gap: 12.0 }) { mut v =>
+            v.row("ptl_wrap", ui.Box { w: ui.Sizing.hug(), align: .Center, gap: 14.0 }) { mut v =>
+                player_photo_avatar(mut v, "sel_pl_ph", sel_pl.name, s.image_for_url(sel_pl.photo_url), 56.0, p.accent, p)
+                v.col("ptl", ui.Box { w: ui.Sizing.hug(), gap: 4.0 }) { mut v =>
+                    v.row("ptl_nm_row", ui.Box { w: ui.Sizing.hug(), align: .Center, gap: 8.0 }) { mut v =>
+                        v.text_box("pn", sel_pl.name, ui.Sizing.hug(), ui.Sizing.hug(), heading_st)
+                        club_crest_image(mut v, "sel_pl_cr", sel_pl.team_name, s.team_image(sel_pl.team_id, ""), 20.0, p.accent, p)
+                        v.text_box("ptm", sel_pl.team_name, ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
+                    }
+                    if form10.is_empty() {
+                        v.text("ps", "Нет данных по последним матчам", muted_st)
+                    } else {
+                        v.text(
+                            "ps",
+                            "Последние 5 матчей: ср. рейт. ${fmt_f64_fixed(agg5.rating_avg, 2u64)} (${agg5.goals}Г ${agg5.assists}П) · Окно 10 матчей: ${fmt_f64_fixed(agg10.rating_avg, 2u64)}",
+                            muted_st,
+                        )
+                    }
                 }
             }
             if !form10.is_empty() {
@@ -1247,9 +1287,13 @@ priv fn fb_draw_players_tab(s: AppState, p: Palette, mut v: ui.View<Msg>) {
         }
 
         if cmp_opt is .Some(cp_pl) {
-            v.col("cmp_card", ui.Box { style: row_st, gap: 8.0 }) { mut v =>
-                v.row("ch", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
-                    v.text_box("ct", "Сравнение: ${sel_pl.name} vs ${cp_pl.name}", ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
+            v.col("cmp_card", ui.Box { style: row_st, gap: 10.0 }) { mut v =>
+                v.row("ch", ui.Box { justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
+                    v.row("cmp_av", ui.Box { w: ui.Sizing.hug(), align: .Center, gap: 12.0 }) { mut v =>
+                        player_photo_avatar(mut v, "cmp_ph_1", sel_pl.name, s.image_for_url(sel_pl.photo_url), 56.0, p.accent, p)
+                        v.text_box("ct", "Сравнение: ${sel_pl.name} vs ${cp_pl.name}", ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
+                        player_photo_avatar(mut v, "cmp_ph_2", cp_pl.name, s.image_for_url(cp_pl.photo_url), 56.0, p.chart2, p)
+                    }
                     v.button_box("cc", "Сбросить", ui.Sizing.hug(), ui.Sizing.hug(), pill_idle, Msg.SetComparePlayer(.None))
                 }
                 v.row("cs_row", ui.Box { gap: 16.0, align: .Center }) { mut v =>
@@ -1577,8 +1621,13 @@ priv fn fb_draw_detail_overview(
                 for i in 0u64..hlim {
                     let hsc = sportsdesk.domain.mask_score(h2h.matches[i].score_home, h2h.matches[i].score_away, false)
                     let hdt = fb_local_short_date(h2h.matches[i].kickoff_ms, h2h.matches[i].date, tz)
-                    v.row_ix(i, ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
-                        v.text_box("t", "$hdt · ${h2h.matches[i].home.name} — ${h2h.matches[i].away.name}", ui.Sizing.hug(), ui.Sizing.hug(), body_st)
+                    v.row_ix(i, ui.Box { justify: .SpaceBetween, align: .Center, gap: 8.0 }) { mut v =>
+                        v.row("ht_r", ui.Box { w: ui.Sizing.fill(), align: .Center, gap: 6.0 }) { mut v =>
+                            v.text_box("d", hdt, ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
+                            club_crest_image(mut v, "hc", h2h.matches[i].home.name, s.team_image(h2h.matches[i].home.id, h2h.matches[i].home.logo_url), 22.0, p.team_home, p)
+                            v.text_box("t", "${h2h.matches[i].home.name} — ${h2h.matches[i].away.name}", ui.Sizing.hug(), ui.Sizing.hug(), body_st)
+                            club_crest_image(mut v, "ac", h2h.matches[i].away.name, s.team_image(h2h.matches[i].away.id, h2h.matches[i].away.logo_url), 22.0, p.team_away, p)
+                        }
                         v.text_box("s", hsc, ui.Sizing.hug(), ui.Sizing.hug(), mono_st)
                     }
                 }
@@ -1677,8 +1726,50 @@ priv fn fb_draw_detail_lineups(
         draw_lineups_pitch(mut v, "match_lineups_pitch", 780.0, 420.0, p, lu)
     }
 
-    // Coaches & Substitutes Bench
+    // Starting XI with Player Photos + Club Crests
     let two_cols: [ui.GridTrack; 2] = [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }]
+    let h_form = if lu.home_formation.is_empty() { "" } else { " (${lu.home_formation})" }
+    let a_form = if lu.away_formation.is_empty() { "" } else { " (${lu.away_formation})" }
+    v.grid("starters_grid", ui.Box { w: ui.Sizing.fill(), gap: 14.0 }, two_cols) { mut v =>
+        v.col("home_starters_col", ui.Box { style: card_st, gap: 6.0 }) { mut v =>
+            v.row("hsh", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                club_crest_image(mut v, "hcr", h_name, s.team_image(bundle.fixture.home.id, bundle.fixture.home.logo_url), 24.0, p.team_home, p)
+                v.text("ht", "Стартовый состав · $h_name$h_form", sub_st)
+            }
+            if lu.home_starters.is_empty() {
+                v.text("hse", "Стартовый состав не указан", muted_st)
+            } else {
+                for i in 0u64..lu.home_starters.len() {
+                    let cap = if lu.home_starters[i].is_captain { " (К)" } else { "" }
+                    v.row_ix(i, ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                        player_photo_avatar(mut v, "pimg_$i", lu.home_starters[i].name, s.image_for_url(lu.home_starters[i].photo_url), 28.0, p.team_home, p)
+                        v.text_box("n", "#${lu.home_starters[i].shirt_number}", ui.Sizing.fixed(32.0), ui.Sizing.hug(), mono_st)
+                        v.text_box("nm", "${lu.home_starters[i].name}$cap", ui.Sizing.hug(), ui.Sizing.hug(), body_st)
+                    }
+                }
+            }
+        }
+        v.col("away_starters_col", ui.Box { style: card_st, gap: 6.0 }) { mut v =>
+            v.row("ash", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                club_crest_image(mut v, "acr", a_name, s.team_image(bundle.fixture.away.id, bundle.fixture.away.logo_url), 24.0, p.team_away, p)
+                v.text("at", "Стартовый состав · $a_name$a_form", sub_st)
+            }
+            if lu.away_starters.is_empty() {
+                v.text("ase", "Стартовый состав не указан", muted_st)
+            } else {
+                for i in 0u64..lu.away_starters.len() {
+                    let cap = if lu.away_starters[i].is_captain { " (К)" } else { "" }
+                    v.row_ix(i, ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                        player_photo_avatar(mut v, "pimg_$i", lu.away_starters[i].name, s.image_for_url(lu.away_starters[i].photo_url), 28.0, p.team_away, p)
+                        v.text_box("n", "#${lu.away_starters[i].shirt_number}", ui.Sizing.fixed(32.0), ui.Sizing.hug(), mono_st)
+                        v.text_box("nm", "${lu.away_starters[i].name}$cap", ui.Sizing.hug(), ui.Sizing.hug(), body_st)
+                    }
+                }
+            }
+        }
+    }
+
+    // Coaches & Substitutes Bench
     v.grid("bench_grid", ui.Box { w: ui.Sizing.fill(), gap: 14.0 }, two_cols) { mut v =>
         v.col("home_bench", ui.Box { style: card_st, gap: 6.0 }) { mut v =>
             v.text("ht", "Тренер и запасные · $h_name", sub_st)
@@ -1690,6 +1781,7 @@ priv fn fb_draw_detail_lineups(
             } else {
                 for i in 0u64..lu.home_subs.len() {
                     v.row_ix(i, ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                        player_photo_avatar(mut v, "pimg_$i", lu.home_subs[i].name, s.image_for_url(lu.home_subs[i].photo_url), 28.0, p.team_home, p)
                         v.text_box("n", "#${lu.home_subs[i].shirt_number}", ui.Sizing.fixed(32.0), ui.Sizing.hug(), mono_st)
                         v.text_box("nm", lu.home_subs[i].name, ui.Sizing.hug(), ui.Sizing.hug(), body_st)
                     }
@@ -1706,6 +1798,7 @@ priv fn fb_draw_detail_lineups(
             } else {
                 for i in 0u64..lu.away_subs.len() {
                     v.row_ix(i, ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                        player_photo_avatar(mut v, "pimg_$i", lu.away_subs[i].name, s.image_for_url(lu.away_subs[i].photo_url), 28.0, p.team_away, p)
                         v.text_box("n", "#${lu.away_subs[i].shirt_number}", ui.Sizing.fixed(32.0), ui.Sizing.hug(), mono_st)
                         v.text_box("nm", lu.away_subs[i].name, ui.Sizing.hug(), ui.Sizing.hug(), body_st)
                     }
@@ -2048,7 +2141,7 @@ pub fn draw_match_detail_view(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                 v.row("home_side", ui.Box { w: ui.Sizing.fill(), align: .Center, gap: 12.0 }) { mut v =>
                     v.row("h_click", ui.Box { w: ui.Sizing.hug(), align: .Center, gap: 12.0 }) { mut v =>
                         v.on_click(Msg.SelectClub(.Some(fixture.home.id.clone())))
-                        club_crest_badge(mut v, "md_hc", h_name, 44.0, cp.team_home, cp)
+                        club_crest_image(mut v, "md_hc", h_name, s.team_image(fixture.home.id, fixture.home.logo_url), 52.0, cp.team_home, cp)
                         v.text_box("hn", h_name, ui.Sizing.hug(), ui.Sizing.hug(), team_title_st)
                     }
                     v.button_box(
@@ -2085,7 +2178,7 @@ pub fn draw_match_detail_view(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                     v.row("a_click", ui.Box { w: ui.Sizing.hug(), align: .Center, gap: 12.0 }) { mut v =>
                         v.on_click(Msg.SelectClub(.Some(fixture.away.id.clone())))
                         v.text_box("an", a_name, ui.Sizing.hug(), ui.Sizing.hug(), team_title_st)
-                        club_crest_badge(mut v, "md_ac", a_name, 44.0, cp.team_away, cp)
+                        club_crest_image(mut v, "md_ac", a_name, s.team_image(fixture.away.id, fixture.away.logo_url), 52.0, cp.team_away, cp)
                     }
                 }
             }

@@ -419,3 +419,61 @@ priv fn j_bool_field(c: std.json.Cursor, key: str) -> bool {
         false
     }
 }
+
+priv fn normalize_image_url(raw: str) -> str {
+    let s = raw.trim()
+    if s.is_empty() { return "" }
+    if s.starts_with("//") {
+        return "https:$s"
+    }
+    s
+}
+
+priv fn j_str_only_field(c: std.json.Cursor, key: str) -> str {
+    let .Some(v) = j_field(c, key) else { return "" }
+    let .Some(k) = (try v.kind()).ok() else { return "" }
+    match k {
+        .Str => (try v.as_str()).ok() ?? ""
+        _ => ""
+    }
+}
+
+priv fn j_image_field(cur: std.json.Cursor, key: str) -> str {
+    let .Some(v) = j_field(cur, key) else { return "" }
+    let .Some(k) = (try v.kind()).ok() else { return "" }
+    match k {
+        .Str => normalize_image_url((try v.as_str()).ok() ?? "")
+        .Object => {
+            let u = normalize_image_url(j_str_only_field(v, "url"))
+            if !u.is_empty() { u } else { normalize_image_url(j_str_only_field(v, "href")) }
+        }
+        _ => ""
+    }
+}
+
+priv fn extract_image_url(cur: std.json.Cursor) -> str {
+    if !j_is_object(cur) { return "" }
+    let u = j_image_field(cur, "image_url")
+    if !u.is_empty() { return u }
+    u = j_image_field(cur, "imageUrl")
+    if !u.is_empty() { return u }
+    u = j_image_field(cur, "photo_url")
+    if !u.is_empty() { return u }
+    u = j_image_field(cur, "photoUrl")
+    if !u.is_empty() { return u }
+    u = j_image_field(cur, "logo_url")
+    if !u.is_empty() { return u }
+    u = j_image_field(cur, "logoUrl")
+    if !u.is_empty() { return u }
+    u = j_image_field(cur, "logo")
+    if !u.is_empty() { return u }
+    u = j_image_field(cur, "crest")
+    if !u.is_empty() { return u }
+    u = j_image_field(cur, "photo")
+    if !u.is_empty() { return u }
+    u = j_image_field(cur, "avatar")
+    if !u.is_empty() { return u }
+    u = j_image_field(cur, "headshot_url")
+    if !u.is_empty() { return u }
+    j_image_field(cur, "headshot")
+}
