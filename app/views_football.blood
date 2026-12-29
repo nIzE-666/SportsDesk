@@ -822,7 +822,7 @@ priv fn fb_draw_standings_tab(
                         v.text_box("pos", "$pos", ui.Sizing.fill(), ui.Sizing.hug(), if is_euro_top8 || rank_tint || p.identity is .Bundesliga { pos_accent_st } else { normal_rank })
                     }
                     v.row("club_cell", ui.Box { w: ui.Sizing.fill(), align: .Center, gap: 8.0 }) { mut v =>
-                        club_crest_image(mut v, "cr", raw_name, s.team_image(rows[i].team_id, rows[i].logo_url), 22.0, p.accent, p)
+                        club_crest_image(mut v, "cr", raw_name, s.team_image_named(rows[i].team_id, raw_name, rows[i].logo_url), 22.0, p.accent, p)
                         v.text_box("club", name_txt, ui.Sizing.fill(), ui.Sizing.hug(), sub_st)
                     }
                     v.text_box("pl", pl_txt, ui.Sizing.fixed(30.0), ui.Sizing.hug(), num_r_st)
@@ -1110,7 +1110,7 @@ priv fn fb_draw_clubs_tab(
                 style: if is_sel { chip_sel_st } else { chip_idle_st }
             }) { mut v =>
                 v.on_click(Msg.SelectClub(.Some(clubs[i].id.clone())))
-                club_crest_image(mut v, "ccr", clubs[i].name, s.team_image(clubs[i].id, clubs[i].logo_url), 24.0, p.accent, p)
+                club_crest_image(mut v, "ccr", clubs[i].name, s.team_image_named(clubs[i].id, clubs[i].name, clubs[i].logo_url), 24.0, p.accent, p)
                 v.text_box("cnm", clubs[i].name, ui.Sizing.fill(), ui.Sizing.hug(), if is_sel { chip_txt_sel } else { chip_txt_idle })
             }
         }
@@ -1150,7 +1150,7 @@ priv fn fb_draw_clubs_tab(
     v.col("club_hero", ui.Box { style: hero_st, gap: 12.0 }) { mut v =>
         v.row("ch_top", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
             v.row("chl_row", ui.Box { w: ui.Sizing.hug(), align: .Center, gap: 14.0 }) { mut v =>
-                club_crest_image(mut v, "club_big_cr", sel_club.name, s.team_image(sel_club.id, sel_club.logo_url), 44.0, p.accent, p)
+                club_crest_image(mut v, "club_big_cr", sel_club.name, s.team_image_named(sel_club.id, sel_club.name, sel_club.logo_url), 44.0, p.accent, p)
                 v.col("chl", ui.Box { w: ui.Sizing.hug(), gap: 4.0 }) { mut v =>
                     v.text("cn", sel_club.name, title_st)
                     if club_has_hidden {
@@ -1367,7 +1367,7 @@ priv fn fb_draw_players_tab(
             v.row_ix(i, ui.Box { style: if is_sel { selected_st } else { row_st }, align: .Center, gap: 8.0 }) { mut v =>
                 v.row("info", ui.Box { w: ui.Sizing.fill(), align: .Center, gap: 10.0 }) { mut v =>
                     v.on_click(Msg.SelectPlayer(s.players[i].player_id.clone()))
-                    player_photo_avatar(mut v, "pl_ph_$i", s.players[i].name, s.image_for_url(s.players[i].photo_url), 34.0, p.accent, p)
+                    player_photo_avatar(mut v, "pl_ph_$i", s.players[i].name, s.player_image(s.players[i].player_id, s.players[i].name, s.players[i].photo_url), 34.0, p.accent, p)
                     v.col("nm_col", ui.Box { gap: 3.0 }) { mut v =>
                         if is_sel {
                             v.text("nm", "● ${s.players[i].name}", sub_st)
@@ -1375,7 +1375,7 @@ priv fn fb_draw_players_tab(
                             v.text("nm", s.players[i].name, sub_st)
                         }
                         v.row("tm_row", ui.Box { w: ui.Sizing.hug(), align: .Center, gap: 5.0 }) { mut v =>
-                            club_crest_image(mut v, "cr_$i", tname, s.team_image(s.players[i].team_id, ""), 18.0, p.accent, p)
+                            club_crest_image(mut v, "cr_$i", tname, s.team_image_named(s.players[i].team_id, tname, ""), 18.0, p.accent, p)
                             v.text_box("tm", tname, ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
                         }
                     }
@@ -1418,11 +1418,11 @@ priv fn fb_draw_players_tab(
     v.col("player_trend_card", ui.Box { style: card_st, gap: 12.0 }) { mut v =>
         v.row("pt_hdr", ui.Box { justify: .SpaceBetween, align: .Center, gap: 12.0 }) { mut v =>
             v.row("ptl_wrap", ui.Box { w: ui.Sizing.hug(), align: .Center, gap: 14.0 }) { mut v =>
-                player_photo_avatar(mut v, "sel_pl_ph", sel_pl.name, s.image_for_url(sel_pl.photo_url), 56.0, p.accent, p)
+                player_photo_avatar(mut v, "sel_pl_ph", sel_pl.name, s.player_image(sel_pl.player_id, sel_pl.name, sel_pl.photo_url), 56.0, p.accent, p)
                 v.col("ptl", ui.Box { w: ui.Sizing.hug(), gap: 4.0 }) { mut v =>
                     v.row("ptl_nm_row", ui.Box { w: ui.Sizing.hug(), align: .Center, gap: 8.0 }) { mut v =>
                         v.text_box("pn", sel_pl.name, ui.Sizing.hug(), ui.Sizing.hug(), heading_st)
-                        club_crest_image(mut v, "sel_pl_cr", sel_pl.team_name, s.team_image(sel_pl.team_id, ""), 20.0, p.accent, p)
+                        club_crest_image(mut v, "sel_pl_cr", sel_pl.team_name, s.team_image_named(sel_pl.team_id, sel_pl.team_name, ""), 20.0, p.accent, p)
                         v.text_box("ptm", sel_pl.team_name, ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
                     }
                     if form10.is_empty() {
@@ -1489,9 +1489,9 @@ priv fn fb_draw_players_tab(
             v.col("cmp_card", ui.Box { style: comparison_st, gap: 10.0 }) { mut v =>
                 v.row("ch", ui.Box { justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
                     v.row("cmp_av", ui.Box { w: ui.Sizing.hug(), align: .Center, gap: 12.0 }) { mut v =>
-                        player_photo_avatar(mut v, "cmp_ph_1", sel_pl.name, s.image_for_url(sel_pl.photo_url), 56.0, p.accent, p)
+                        player_photo_avatar(mut v, "cmp_ph_1", sel_pl.name, s.player_image(sel_pl.player_id, sel_pl.name, sel_pl.photo_url), 56.0, p.accent, p)
                         v.text_box("ct", "Сравнение: ${sel_pl.name} vs ${cp_pl.name}", ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
-                        player_photo_avatar(mut v, "cmp_ph_2", cp_pl.name, s.image_for_url(cp_pl.photo_url), 56.0, p.chart2, p)
+                        player_photo_avatar(mut v, "cmp_ph_2", cp_pl.name, s.player_image(cp_pl.player_id, cp_pl.name, cp_pl.photo_url), 56.0, p.chart2, p)
                     }
                     v.button_box("cc", "Сбросить", ui.Sizing.hug(), ui.Sizing.hug(), pill_idle, Msg.SetComparePlayer(.None))
                 }
@@ -1982,7 +1982,7 @@ priv fn fb_draw_detail_lineups(
                 for i in 0u64..lu.home_starters.len() {
                     let cap = if lu.home_starters[i].is_captain { " (К)" } else { "" }
                     v.row_ix(i, ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                        player_photo_avatar(mut v, "pimg_$i", lu.home_starters[i].name, s.image_for_url(lu.home_starters[i].photo_url), 28.0, p.team_home, p)
+                        player_photo_avatar(mut v, "pimg_$i", lu.home_starters[i].name, s.player_image(lu.home_starters[i].player_id, lu.home_starters[i].name, lu.home_starters[i].photo_url), 28.0, p.team_home, p)
                         v.text_box("n", "#${lu.home_starters[i].shirt_number}", ui.Sizing.fixed(32.0), ui.Sizing.hug(), mono_st)
                         v.text_box("nm", "${lu.home_starters[i].name}$cap", ui.Sizing.hug(), ui.Sizing.hug(), body_st)
                     }
@@ -2000,7 +2000,7 @@ priv fn fb_draw_detail_lineups(
                 for i in 0u64..lu.away_starters.len() {
                     let cap = if lu.away_starters[i].is_captain { " (К)" } else { "" }
                     v.row_ix(i, ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                        player_photo_avatar(mut v, "pimg_$i", lu.away_starters[i].name, s.image_for_url(lu.away_starters[i].photo_url), 28.0, p.team_away, p)
+                        player_photo_avatar(mut v, "pimg_$i", lu.away_starters[i].name, s.player_image(lu.away_starters[i].player_id, lu.away_starters[i].name, lu.away_starters[i].photo_url), 28.0, p.team_away, p)
                         v.text_box("n", "#${lu.away_starters[i].shirt_number}", ui.Sizing.fixed(32.0), ui.Sizing.hug(), mono_st)
                         v.text_box("nm", "${lu.away_starters[i].name}$cap", ui.Sizing.hug(), ui.Sizing.hug(), body_st)
                     }
@@ -2021,7 +2021,7 @@ priv fn fb_draw_detail_lineups(
             } else {
                 for i in 0u64..lu.home_subs.len() {
                     v.row_ix(i, ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                        player_photo_avatar(mut v, "pimg_$i", lu.home_subs[i].name, s.image_for_url(lu.home_subs[i].photo_url), 28.0, p.team_home, p)
+                        player_photo_avatar(mut v, "pimg_$i", lu.home_subs[i].name, s.player_image(lu.home_subs[i].player_id, lu.home_subs[i].name, lu.home_subs[i].photo_url), 28.0, p.team_home, p)
                         v.text_box("n", "#${lu.home_subs[i].shirt_number}", ui.Sizing.fixed(32.0), ui.Sizing.hug(), mono_st)
                         v.text_box("nm", lu.home_subs[i].name, ui.Sizing.hug(), ui.Sizing.hug(), body_st)
                     }
@@ -2038,7 +2038,7 @@ priv fn fb_draw_detail_lineups(
             } else {
                 for i in 0u64..lu.away_subs.len() {
                     v.row_ix(i, ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                        player_photo_avatar(mut v, "pimg_$i", lu.away_subs[i].name, s.image_for_url(lu.away_subs[i].photo_url), 28.0, p.team_away, p)
+                        player_photo_avatar(mut v, "pimg_$i", lu.away_subs[i].name, s.player_image(lu.away_subs[i].player_id, lu.away_subs[i].name, lu.away_subs[i].photo_url), 28.0, p.team_away, p)
                         v.text_box("n", "#${lu.away_subs[i].shirt_number}", ui.Sizing.fixed(32.0), ui.Sizing.hug(), mono_st)
                         v.text_box("nm", lu.away_subs[i].name, ui.Sizing.hug(), ui.Sizing.hug(), body_st)
                     }

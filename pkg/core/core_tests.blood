@@ -4015,3 +4015,48 @@ test "wave_a2 detail cross-fusion preserves confirmed lineups, players drops top
         assert(f1_cu.f1_results == 1)
     }
 }
+
+test "ImageCmd.Forget unblocks worker re-fetch after GPU LRU eviction without clearing disk cache" {
+    provide {
+        std.sys.MemFs,
+        TestSha256,
+        sportsdesk.win32.NetClient.Stub,
+        sportsdesk.win32.ImageDecoder.Stub,
+    } {
+        let dir = "/sd-img-forget-test"
+        let url = "https://cdn.pitchapi.dev/images/teams/brighton.webp"
+        let png = base64_decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+        )?
+        sportsdesk.win32.NetStubControl.stub_response(url, 200, png)
+        let calls0 = sportsdesk.win32.NetStubControl.stub_calls().len()
+
+        let cmd_ch: std.sync.Channel<ImageCmd> = std.sync.Channel.unbounded<ImageCmd>()
+        defer std.sync.Channel.release(move cmd_ch)
+        let evt_ch: std.sync.Channel<ImageEvt> = std.sync.Channel.unbounded<ImageEvt>()
+        defer std.sync.Channel.release(move evt_ch)
+
+        let _ = cmd_ch.send(.Fetch(ImageFetchReq {
+            url: url.clone()
+            target_size: 96
+            fit_mode: sportsdesk.win32.IMAGE_FIT_CONTAIN
+        }))
+        let _ = cmd_ch.send(.Forget(url.clone()))
+        let _ = cmd_ch.send(.Fetch(ImageFetchReq {
+            url: url.clone()
+            target_size: 96
+            fit_mode: sportsdesk.win32.IMAGE_FIT_CONTAIN
+        }))
+        let _ = cmd_ch.send(.Shutdown)
+
+        run_image_worker(cmd_ch, evt_ch, dir)
+
+        let evts: Vec<ImageEvt> = []
+        let _ = evt_ch.drain(mut evts)
+        assert(evts.len() == 2)
+        assert(evts[0] is .Loaded { .. })
+        assert(evts[1] is .Loaded { .. })
+        // Second fetch after Forget served directly from disk cache with zero extra network requests!
+        assert(sportsdesk.win32.NetStubControl.stub_calls().len() == calls0 + 1)
+    }
+}

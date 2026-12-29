@@ -1666,3 +1666,53 @@ test "all football mastheads, compact Home and guarded MiniWindow render in both
         }
     }
 }
+
+test "cross-provider slug crest resolution, named fallback, player photo fallback, and active-view image priority" {
+    let s = AppState.initial_live()
+    let brighton_url = "https://cdn.pitchapi.dev/images/teams/brighton.webp"
+    let barca_url = "https://cdn.pitchapi.dev/images/teams/barca.webp"
+    let raph_url = "https://img.thesports.com/football/player/raphinha.png"
+    s.settings.team_catalogue = [
+        sportsdesk.domain.TeamRef { id: "t_3eV7Ev", name: "Brighton & Hove Albion", logo_url: brighton_url.clone() }
+        sportsdesk.domain.TeamRef { id: "t_32jSEF", name: "Barcelona", logo_url: barca_url.clone() }
+    ]
+    // SportScore slugs resolve to PitchAPI club crests
+    assert(s.resolve_team_logo("brighton-hove-albion", "") == brighton_url)
+    assert(s.resolve_team_logo("fc-barcelona", "") == barca_url)
+
+    // team_image_named falls back to already-loaded PitchAPI GPU crest while SportScore URL isn't uploaded yet
+    let loaded_bri = ui.ImageId { raw: 77u32 }
+    s.loaded_images.insert(brighton_url.clone(), loaded_bri)
+    assert(s.team_image_named("brighton-hove-albion", "Brighton Hove Albion", "https://img.thesports.com/football/team/other.png") == .Some(loaded_bri))
+
+    // player_image resolves from s.players / favorite_players_full when lineup lacks direct photo_url
+    let loaded_raph = ui.ImageId { raw: 88u32 }
+    s.loaded_images.insert(raph_url.clone(), loaded_raph)
+    s.players = [
+        sportsdesk.domain.PlayerSeasonStat {
+            player_id: "p_2DQMAL"
+            name: "Raphinha"
+            team_id: "fc-barcelona"
+            team_name: "FC Barcelona"
+            appearances: 17u64
+            minutes: 1400u64
+            goals: 24u64
+            assists: 5u64
+            yellow_cards: 1u64
+            red_cards: 0u64
+            rating_avg: 8.2
+            photo_url: raph_url.clone()
+        }
+    ]
+    assert(s.player_image("p_2DQMAL", "Raphinha", "") == .Some(loaded_raph))
+    assert(s.player_image("", "Raphinha", "") == .Some(loaded_raph))
+
+    // Active Players tab prioritizes player portraits & club crests ahead of background catalogue
+    s.section = .Football
+    s.football_tab = .Players
+    let loaded_barca = ui.ImageId { raw: 99u32 }
+    let _ = loaded_barca
+    let reqs = s.collect_needed_image_requests()
+    assert(!reqs.is_empty())
+    assert(reqs[0u64].url == barca_url)
+}

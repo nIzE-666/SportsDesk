@@ -28,6 +28,7 @@ pub struct ImageFetchReq {
 @derive(Eq, Show)
 pub enum ImageCmd {
     Fetch(ImageFetchReq)
+    Forget(str)
     ClearDiskCache
     Shutdown
 }
@@ -464,6 +465,20 @@ pub fn run_image_worker_with_stop(
             .Ok(cmd) => {
                 match cmd {
                     .Shutdown => break
+                    .Forget(url) => {
+                        let target_suffix = "|${url.trim()}"
+                        if target_suffix.len() > 1u64 {
+                            let to_drop: Vec<str> = []
+                            for k in seen.items_view() {
+                                if k.ends_with(target_suffix) {
+                                    to_drop.push(k.clone())
+                                }
+                            }
+                            for k in to_drop {
+                                let _ = seen.remove(k)
+                            }
+                        }
+                    }
                     .ClearDiskCache => {
                         seen.clear()
                         clear_image_disk_cache(data_dir)

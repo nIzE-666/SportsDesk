@@ -5187,6 +5187,7 @@ priv fn parse_sportscore_scorer_row(row: std.json.Cursor) -> Option<PlayerSeason
             name = j_str(pc) ?? ""
         }
     }
+    if photo_url.is_empty() { photo_url = j_image_field(row, "player_logo") }
     if photo_url.is_empty() { photo_url = j_image_field(row, "player_photo") }
     if photo_url.is_empty() { photo_url = j_image_field(row, "player_image") }
     if photo_url.is_empty() { photo_url = extract_image_url(row) }

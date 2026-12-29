@@ -1143,6 +1143,44 @@ priv fn collect_pitch_event_photos(
     }
 }
 
+priv fn lineup_has_missing_photos(lu: sportsdesk.domain.MatchLineups) -> bool {
+    for p in lu.home_starters { if p.photo_url.trim().is_empty() { return true } }
+    for p in lu.away_starters { if p.photo_url.trim().is_empty() { return true } }
+    for p in lu.home_subs { if p.photo_url.trim().is_empty() { return true } }
+    for p in lu.away_subs { if p.photo_url.trim().is_empty() { return true } }
+    false
+}
+
+priv fn backfill_photos_from_cached_team_history(
+    mut cache: CacheDb,
+    mut history: HistoryDb,
+    team_id: str,
+    exclude_match_id: str,
+    now_ms: i64,
+    mut photo_by_id: Map<str, str>,
+    mut photo_by_name: Map<str, str>,
+) needs { std.sys.Fs, std.sys.Clock } {
+    let tid = team_id.trim()
+    if tid.is_empty() { return }
+    let .Some(hist_ms) = (try history.team_matches(tid, true)).ok() else { return }
+    let checked: u64 = 0u64
+    for hm in hist_ms {
+        if checked >= 4u64 { break }
+        let mid = hm.id.trim()
+        if mid.is_empty() || mid == exclude_match_id || mid.starts_with("espn:") || mid.starts_with("livescore:") {
+            continue
+        }
+        let cached_opt = (try cache.get_cache("pitch", "matches/$mid/players", now_ms)).ok() ?? .None
+        if cached_opt is .Some(entry) && !entry.payload.is_empty() {
+            checked += 1u64
+            let mplayers = sportsdesk.domain.parse_pitch_match_players(entry.payload)
+            for mp in mplayers {
+                record_player_photo(mut photo_by_id, mut photo_by_name, mp.player_id, mp.name, mp.photo_url)
+            }
+        }
+    }
+}
+
 priv fn backfill_lineup_list_photos(
     mut players: Vec<sportsdesk.domain.LineupPlayer>,
     photo_by_id: Map<str, str>,
@@ -1843,6 +1881,41 @@ pub fn load_match_detail_opts(
                         }
                     }
 
+                    if bundle.lineups is .Some(cur_lu) && lineup_has_missing_photos(cur_lu) {
+                        backfill_photos_from_cached_team_history(
+                            mut cache,
+                            mut history,
+                            bundle.fixture.home.id,
+                            match_id,
+                            now_ms,
+                            mut photo_by_id,
+                            mut photo_by_name,
+                        )
+                        backfill_photos_from_cached_team_history(
+                            mut cache,
+                            mut history,
+                            bundle.fixture.away.id,
+                            match_id,
+                            now_ms,
+                            mut photo_by_id,
+                            mut photo_by_name,
+                        )
+                        if sportsdesk.domain.find_competition(bundle.fixture.competition_id) is .Some(comp)
+                            && !comp.sportscore_slug.is_empty()
+                        {
+                            let sc_opt = (try cache.get_cache(
+                                "sportscore",
+                                "topscorers/?sport=football&slug=${comp.sportscore_slug}",
+                                now_ms,
+                            )).ok() ?? .None
+                            if sc_opt is .Some(sc_entry) && !sc_entry.payload.is_empty() {
+                                for sp in sportsdesk.domain.parse_sportscore_topscorers(sc_entry.payload) {
+                                    record_player_photo(mut photo_by_id, mut photo_by_name, sp.player_id, sp.name, sp.photo_url)
+                                }
+                            }
+                        }
+                    }
+
                     if photo_by_id.len() > 0 || photo_by_name.len() > 0 {
                         let taken_lu = std.mem.replace(mut bundle.lineups, .None)
                         bundle.lineups = match move taken_lu {
@@ -2155,7 +2228,17 @@ pub fn load_players_analytics(
             let res = try bridge.fetch(mut cache, .Pitch, "matches/$trimmed/players", false, now_ms)
             if res is .Ok(reply) {
                 let mplayers = sportsdesk.domain.parse_pitch_match_players(reply.payload)
-                for mp in mplayers {
+                for raw_mp in mplayers {
+                    let mp = raw_mp.clone()
+                    if mp.team_name.trim().is_empty() && !mp.team_id.trim().is_empty() {
+                        if match_opt is .Some(mm) {
+                            if mm.home.id == mp.team_id {
+                                mp.team_name = mm.home.name.clone()
+                            } else if mm.away.id == mp.team_id {
+                                mp.team_name = mm.away.name.clone()
+                            }
+                        }
+                    }
                     if is_unused_bench_player_row(mp) { continue }
                     let k = player_stat_key(mp)
                     if k.is_empty() { continue }

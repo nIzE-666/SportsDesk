@@ -2238,3 +2238,13 @@ test "Personal & Policy P0 #2, P1 #17, P1 #24, P2 #14 #15 #17 regressions" {
     assert is_quiet_time(qpol, "7:30")
     assert !is_quiet_time(qpol, "8:00")
 }
+
+test "parse_sportscore_topscorers extracts player_logo portrait URLs" {
+    let json = r#"{"sport":"football","competition":"Spanish La Liga","scorers":[{"rank":1,"player":"Raphinha","player_logo":"https://img.thesports.com/football/player/b2df0f17956450bb9a51e160b9617ac6.png","player_slug":"raphinha","team":"FC Barcelona","team_logo":"https://img.thesports.com/football/team/c88eb303b56b45b088944ed95dc3d443.png","team_slug":"fc-barcelona","goals":24,"assists":5,"matches":17}]}"#
+    let rows = parse_sportscore_topscorers(json)
+    assert rows.len() == 1
+    assert rows[0].name == "Raphinha"
+    assert rows[0].photo_url == "https://img.thesports.com/football/player/b2df0f17956450bb9a51e160b9617ac6.png"
+    assert rows[0].team_id == "fc-barcelona"
+    assert rows[0].team_name == "FC Barcelona"
+}

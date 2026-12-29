@@ -672,8 +672,8 @@ priv fn poll_sportsdesk_window(
 // GPU Image Texture Cache, Generation Tracking, Retry Backoff & Bounded LRU
 // ---------------------------------------------------------------------------
 
-priv const MAX_GPU_TEXTURES: u64 = 192u64
-priv const MAX_CACHED_RGBA: u64 = 192u64
+priv const MAX_GPU_TEXTURES: u64 = 512u64
+priv const MAX_CACHED_RGBA: u64 = 384u64
 priv const IMAGE_RETRY_COOLDOWN_NS: u64 = 30_000_000_000u64
 priv const IMAGE_MAX_RETRIES: u32 = 3u32
 
@@ -705,7 +705,8 @@ priv fn lru_evict_if_needed(
     mut images: Map<str, ui.ImageId>,
     mut lru: Vec<str>,
     cap: u64,
-) needs { ui.WindowHost } {
+) -> Vec<str> needs { ui.WindowHost } {
+    let evicted: Vec<str> = []
     while images.len() >= cap && !lru.is_empty() {
         let oldest = lru[0u64].clone()
         let rest: Vec<str> = []
@@ -716,7 +717,9 @@ priv fn lru_evict_if_needed(
         if images.remove(oldest) is .Some(old_id) && !old_id.is_none() {
             sh.release_image(old_id)
         }
+        evicted.push(oldest)
     }
+    evicted
 }
 
 priv fn release_image_map(
@@ -744,7 +747,7 @@ priv fn upload_one_cached_to_mini(
     if w == 0u32 || h == 0u32 || rgba.len() != w.to_u64() * h.to_u64() * 4u64 {
         return
     }
-    lru_evict_if_needed(mut msh, mut mini_images, mut mini_lru, MAX_GPU_TEXTURES)
+    let _ = lru_evict_if_needed(mut msh, mut mini_images, mut mini_lru, MAX_GPU_TEXTURES)
     let id = msh.upload_image(rgba, w.to_u64(), h.to_u64())
     if !id.is_none() {
         mini_images.insert(url.clone(), id)
@@ -857,6 +860,7 @@ priv fn ingest_image_event(
     mut mini_sh: Option<ui.Window>,
     mut mini_scene: ui.Scene<Msg>,
     mut cache: ImageCacheRuntime,
+    img_cmd_ch: std.sync.Channel<sportsdesk.core.ImageCmd>,
 ) needs { ui.WindowHost } {
     match move evt {
         .Loaded { url, width, height, rgba, fit_mode } => {
@@ -881,7 +885,10 @@ priv fn ingest_image_event(
                 if state.loaded_images.lookup(u) is .Some(prev_id) && !prev_id.is_none() {
                     main_sh.release_image(prev_id)
                 } else {
-                    lru_evict_if_needed(mut main_sh, mut state.loaded_images, mut cache.main_lru, MAX_GPU_TEXTURES)
+                    let evicted = lru_evict_if_needed(mut main_sh, mut state.loaded_images, mut cache.main_lru, MAX_GPU_TEXTURES)
+                    for old_u in move evicted {
+                        let _ = img_cmd_ch.try_send(sportsdesk.core.ImageCmd.Forget(move old_u))
+                    }
                 }
                 let main_id = main_sh.upload_image(rgba.view_of(), width.to_u64(), height.to_u64())
                 if !main_id.is_none() {
@@ -899,7 +906,7 @@ priv fn ingest_image_event(
                     if state.mini_images.lookup(u) is .Some(prev_mid) && !prev_mid.is_none() {
                         msh.release_image(prev_mid)
                     } else {
-                        lru_evict_if_needed(mut msh, mut state.mini_images, mut cache.mini_lru, MAX_GPU_TEXTURES)
+                        let _ = lru_evict_if_needed(mut msh, mut state.mini_images, mut cache.mini_lru, MAX_GPU_TEXTURES)
                     }
                     let mini_id = msh.upload_image(rgba.view_of(), width.to_u64(), height.to_u64())
                     if !mini_id.is_none() {
@@ -2535,6 +2542,8 @@ priv fn run_desktop(max_frames: u64) -> u8 needs {
     let main_focused = true
     let last_vis_mode: u8 = sportsdesk.core.VISIBILITY_FOREGROUND
     let last_ambient_sync_ns: u64 = 0u64
+    let last_img_sweep_ns: u64 = 0u64
+    let last_img_view_sig: str = ""
 
     let cmd_ch: std.sync.Channel<sportsdesk.core.IoCmd> = std.sync.Channel.unbounded<sportsdesk.core.IoCmd>()
     defer std.sync.Channel.release(move cmd_ch)
@@ -2671,9 +2680,9 @@ priv fn run_desktop(max_frames: u64) -> u8 needs {
                 }
             }
 
-            // Drain background image worker events (non-blocking, up to 8 GPU uploads per frame)
+            // Drain background image worker events (non-blocking, up to 16 GPU uploads per frame)
             let img_budget: u64 = 0u64
-            while img_budget < 8u64 {
+            while img_budget < 16u64 {
                 match img_evt_ch.try_recv() {
                     .Ok(iev) => {
                         ingest_image_event(
@@ -2685,10 +2694,26 @@ priv fn run_desktop(max_frames: u64) -> u8 needs {
                             mut mini_sh,
                             mut mini_scene,
                             mut img_cache,
+                            img_cmd_ch,
                         )
                         img_budget += 1u64
                     }
                     .Err(_) => break
+                }
+            }
+
+            // Re-sweep missing images on navigation/tab change or periodically as batches finish
+            let cur_match_id = state.selected_match_id ?? ""
+            let cur_view_sig = "${state.section}|${state.football_tab}|${state.selected_comp_id}|${cur_match_id}|${state.f1_tab}|${state.my_tab}"
+            let view_changed = cur_view_sig != last_img_view_sig
+            let sweep_due = last_img_sweep_ns == 0u64
+                || (now_ns >= last_img_sweep_ns && (now_ns - last_img_sweep_ns) >= 400_000_000u64)
+            if view_changed || (img_budget > 0u64 && img_cache.in_flight.len() < 16u64) || (sweep_due && img_cache.in_flight.len() < 16u64) {
+                last_img_view_sig = cur_view_sig
+                last_img_sweep_ns = now_ns
+                enqueue_missing_images(state, mut img_cache, now_ns, img_cmd_ch)
+                if mini_sh.is_some() {
+                    enqueue_missing_mini_images(state, mut img_cache, now_ns, img_cmd_ch)
                 }
             }
 
