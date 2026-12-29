@@ -115,40 +115,33 @@ priv fn draw_mini_f1_card(
     mut v: ui.View<Msg>,
 ) {
     let fp = palette(scheme, .F1)
-    let card_st = v.style(ui.Style {
-        bg: .Some(ui.Color.over_srgb(fp.surface1, fp.accent, 0.10))
-        hover_bg: .Some(ui.Color.over_srgb(fp.surface1, fp.accent, 0.16))
-        pressed_bg: .Some(ui.Color.over_srgb(fp.surface1, fp.accent, 0.22))
-        border: .Some(ui.Color.with_alpha(fp.accent, 0.48))
+    let card = v.style(ui.Style {
+        bg: .Some(fp.surface_tint)
+        hover_bg: .Some(fp.accent_soft)
+        border: .Some(fp.border_tint)
         border_w: 1.0
-        radius: 12.0
+        radius: 10.0
         squircle: true
-        pad: ui.Insets.xy(10.0, 8.0)
+        pad: ui.Insets.xy(9.0, 6.0)
     })
-    let tag_st = v.style(ui.Style {
-        color: .Some(fp.accent)
-        font: ui.Font.sized(10.5, ui.FACE_BOLD)
-    })
-    let title_st = v.style(ui.Style {
-        color: .Some(fp.text)
-        font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD)
-    })
-    let meta_st = v.style(ui.Style {
-        color: .Some(fp.text_secondary)
-        font: ui.Font.sized(11.0, ui.FACE_TABULAR_MONO)
-    })
-
+    let marker = v.style(ui.Style { bg: .Some(fp.racing_red), radius: 1.0 })
+    let tag = v.style(ui.Style { color: .Some(fp.accent), font: ui.Font.sized(11.5, ui.FACE_BOLD) })
+    let title = v.style(ui.Style { color: .Some(fp.text), font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD) })
+    let meta = v.style(ui.Style { color: .Some(fp.text_secondary), font: ui.Font.sized(11.5, ui.FACE_MEDIUM) })
+    let time = timing_ink(mut v, fp.text, 11.5)
     let when_txt = sportsdesk.domain.format_local_day_time(next_f1.start_ms, tz)
     let wd_txt = sportsdesk.domain.format_local_weekday_short(next_f1.start_ms, tz)
-
-    v.col("mini_f1_next", ui.Box { w: ui.Sizing.fill(), style: card_st, gap: 4.0 }) { mut v =>
+    v.row("mini_f1_next", ui.Box { w: ui.Sizing.fill(), style: card, gap: 8.0, align: .Center, min_h: 76.0 }) { mut v =>
         v.on_click(Msg.GoSection(.F1))
-        v.row("f1_top", ui.Box { w: ui.Sizing.fill(), justify: .SpaceBetween, align: .Center }) { mut v =>
-            v.text_box("tag", "ФОРМУЛА 1 · ЭТАП ${next_f1.round}", ui.Sizing.hug(), ui.Sizing.hug(), tag_st)
-            v.text_box("tm", "$wd_txt, $when_txt", ui.Sizing.hug(), ui.Sizing.hug(), meta_st)
+        v.rect("kerb", ui.Box { w: ui.Sizing.fixed(3.0), h: ui.Sizing.fixed(56.0), style: marker })
+        v.col("session", ui.Box { w: ui.Sizing.fill(), gap: 4.0 }) { mut v =>
+            v.text("tag", "ФОРМУЛА 1  ·  ЭТАП ${next_f1.round}", tag)
+            v.text("gp", short_label(next_f1.gp_title, 32u64), title)
+            v.row("next", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                v.text_box("sess", short_label(next_f1.session_label, 18u64), ui.Sizing.fill(), ui.Sizing.hug(), meta)
+                v.text_box("tm", "$wd_txt, $when_txt", ui.Sizing.hug(), ui.Sizing.hug(), time)
+            }
         }
-        v.text_box("gp", next_f1.gp_title, ui.Sizing.fill(), ui.Sizing.hug(), title_st)
-        v.text_box("sess", next_f1.session_label, ui.Sizing.fill(), ui.Sizing.hug(), meta_st)
     }
 }
 
@@ -168,51 +161,26 @@ priv fn draw_mini_match_card(
     let is_live = phase is .Live
     let home_fav = mini_is_favorite_team(s, m.home)
     let away_fav = mini_is_favorite_team(s, m.away)
-
+    let cp = palette(p.scheme, accent_for_competition(m.competition_id))
     let card_st = v.style(ui.Style {
         bg: .Some(p.surface1)
-        hover_bg: .Some(ui.Color.over_srgb(p.surface1, p.text, 0.06))
-        pressed_bg: .Some(ui.Color.over_srgb(p.surface1, p.text, 0.12))
-        border: .Some(if is_live { ui.Color.with_alpha(p.live, 0.42) } else { p.glass_border })
+        hover_bg: .Some(p.surface2)
+        pressed_bg: .Some(p.surface3)
+        border: .Some(p.border)
         border_w: 1.0
-        radius: 12.0
+        radius: 10.0
         squircle: true
-        pad: ui.Insets.xy(10.0, 8.0)
+        pad: ui.Insets.xy(9.0, 5.0)
     })
-    let comp_st = v.style(ui.Style {
-        color: .Some(p.text_tertiary)
-        font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD)
-    })
-    let team_st = v.style(ui.Style {
-        color: .Some(p.text)
-        font: ui.Font.sized(12.5, ui.FACE_MEDIUM)
-    })
-    let team_fav_st = v.style(ui.Style {
-        color: .Some(p.accent)
-        font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD)
-    })
-    let score_col = if hidden {
-        p.warning
-    } else if is_live {
-        p.live
-    } else {
-        p.text
-    }
-    let score_st = v.style(ui.Style {
-        color: .Some(score_col)
-        font: ui.Font.sized(16.0, ui.FACE_TABULAR_MONO)
-    })
-    let time_st = v.style(ui.Style {
-        color: .Some(p.text_secondary)
-        font: ui.Font.sized(11.0, ui.FACE_TABULAR_MONO)
-    })
-
-    let score_txt = if phase is .Scheduled && !hidden {
-        "— : —"
-    } else {
-        sportsdesk.domain.mask_score(m.score_home, m.score_away, hidden)
-    }
-
+    let marker = v.style(ui.Style { bg: .Some(cp.accent), radius: 1.0 })
+    let comp_st = v.style(ui.Style { color: .Some(cp.accent), font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD) })
+    let team_st = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(12.5, ui.FACE_MEDIUM) })
+    let team_fav_st = v.style(ui.Style { color: .Some(cp.accent), font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
+    let score_st = timing_ink(mut v, if hidden { p.warning } else { p.text }, 19.0)
+    let time_st = timing_ink(mut v, if is_live { p.live } else { p.text_secondary }, 11.5)
+    let mask_st = v.style(ui.Style { color: .Some(p.warning), font: ui.Font.sized(11.5, ui.FACE_MEDIUM) })
+    let home_score = if phase is .Scheduled { "" } else if hidden { "?" } else if m.score_home is .Some(n) { "$n" } else { "—" }
+    let away_score = if phase is .Scheduled { "" } else if hidden { "?" } else if m.score_away is .Some(n) { "$n" } else { "—" }
     let minute_txt = if is_live {
         if !m.minute.is_empty() { m.minute.clone() } else { "LIVE" }
     } else if phase is .Scheduled {
@@ -224,45 +192,42 @@ priv fn draw_mini_match_card(
     let home_lbl = if home_fav { "★ ${m.home.name}" } else { m.home.name.clone() }
     let away_lbl = if away_fav { "★ ${m.away.name}" } else { m.away.name.clone() }
 
-    v.col_ix(idx, ui.Box { w: ui.Sizing.fill(), style: card_st, gap: 6.0 }) { mut v =>
+    v.row_ix(idx, ui.Box { w: ui.Sizing.fill(), min_h: 78.0, style: card_st, gap: 8.0, align: .Center }) { mut v =>
         v.on_click(Msg.OpenMatch(m.id.clone()))
-
-        v.row("meta", ui.Box { w: ui.Sizing.fill(), justify: .SpaceBetween, align: .Center }) { mut v =>
-            v.text_box("comp", mini_comp_short(m), ui.Sizing.hug(), ui.Sizing.hug(), comp_st)
-            if is_live {
-                pill_badge(mut v, "min", minute_txt, p, .Live)
-            } else {
-                v.text_box("tm", minute_txt, ui.Sizing.hug(), ui.Sizing.hug(), time_st)
-            }
-        }
-
-        v.row("body", ui.Box { w: ui.Sizing.fill(), justify: .SpaceBetween, align: .Center, gap: 8.0 }) { mut v =>
-            v.col("teams", ui.Box { w: ui.Sizing.fill(), gap: 4.0 }) { mut v =>
-                v.row("h_row", ui.Box { w: ui.Sizing.fill(), align: .Center, gap: 6.0 }) { mut v =>
-                    club_crest_image(mut v, "hc", m.home.name, s.mini_team_image(m.home.id, m.home.logo_url), 18.0, p.team_home, p)
-                    v.text_box("h", home_lbl, ui.Sizing.fill(), ui.Sizing.hug(), if home_fav { team_fav_st } else { team_st })
+        v.rect("competition", ui.Box { w: ui.Sizing.fixed(3.0), h: ui.Sizing.fixed(60.0), style: marker })
+        v.col("scores", ui.Box { w: ui.Sizing.fill(), gap: 2.0 }) { mut v =>
+            v.row("meta", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                v.text_box("comp", short_label(mini_comp_short(m), 14u64), ui.Sizing.fill(), ui.Sizing.hug(), comp_st)
+                if hidden {
+                    v.button_box("reveal", "Показать", ui.Sizing.hug(), ui.Sizing.hug(), mask_st, Msg.ToggleFootballSpoiler(m.id.clone()))
                 }
-                v.row("a_row", ui.Box { w: ui.Sizing.fill(), align: .Center, gap: 6.0 }) { mut v =>
-                    club_crest_image(mut v, "ac", m.away.name, s.mini_team_image(m.away.id, m.away.logo_url), 18.0, p.team_away, p)
-                    v.text_box("a", away_lbl, ui.Sizing.fill(), ui.Sizing.hug(), if away_fav { team_fav_st } else { team_st })
-                }
+                v.text_box("time", minute_txt, ui.Sizing.hug(), ui.Sizing.hug(), time_st)
             }
-            v.text_box("score", score_txt, ui.Sizing.hug(), ui.Sizing.hug(), score_st)
+            v.row("home", ui.Box { w: ui.Sizing.fill(), align: .Center, gap: 6.0 }) { mut v =>
+                club_crest_image(mut v, "hc", m.home.name, s.mini_team_image(m.home.id, m.home.logo_url), 19.0, cp.accent, cp)
+                v.text_box("h", short_label(home_lbl, 26u64), ui.Sizing.fill(), ui.Sizing.hug(), if home_fav { team_fav_st } else { team_st })
+                v.text_box("hs", home_score, ui.Sizing.fixed(32.0), ui.Sizing.hug(), score_st)
+            }
+            v.row("away", ui.Box { w: ui.Sizing.fill(), align: .Center, gap: 6.0 }) { mut v =>
+                club_crest_image(mut v, "ac", m.away.name, s.mini_team_image(m.away.id, m.away.logo_url), 19.0, cp.accent, cp)
+                v.text_box("a", short_label(away_lbl, 26u64), ui.Sizing.fill(), ui.Sizing.hug(), if away_fav { team_fav_st } else { team_st })
+                v.text_box("as", away_score, ui.Sizing.fixed(32.0), ui.Sizing.hug(), score_st)
+            }
         }
     }
 }
 
 /// Root draw entry for the compact `330x460` floating SportsDesk Mini live scoreboard window.
 pub fn draw_mini_window(s: AppState, mut v: ui.View<Msg>) {
-    let p = s.current_palette()
+    let p = palette(s.current_scheme(), .Neutral)
     let bg_st = v.style(ui.Style { bg: .Some(p.bg) })
     let hdr_st = v.style(ui.Style {
-        bg: .Some(p.glass_surface)
-        pad: ui.Insets.xy(12.0, 8.0)
+        bg: .Some(p.surface1)
+        pad: ui.Insets.xy(10.0, 6.0)
     })
     let ftr_st = v.style(ui.Style {
         bg: .Some(p.surface1)
-        pad: ui.Insets.xy(12.0, 6.0)
+        pad: ui.Insets.xy(10.0, 6.0)
     })
     let div_st = st_divider(mut v, p)
     let title_st = v.style(ui.Style {
@@ -271,7 +236,7 @@ pub fn draw_mini_window(s: AppState, mut v: ui.View<Msg>) {
     })
     let sec_lbl_st = v.style(ui.Style {
         color: .Some(p.text_tertiary)
-        font: ui.Font.sized(10.5, ui.FACE_BOLD)
+        font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD)
     })
     let muted_st = st_muted(mut v, p)
     let pill_st = v.style(ui.Style {
@@ -282,18 +247,16 @@ pub fn draw_mini_window(s: AppState, mut v: ui.View<Msg>) {
         border_w: 1.0
         color: .Some(p.text_secondary)
         font: ui.Font.sized(12.0, ui.FACE_MEDIUM)
-        radius: 999.0
-        corners: ui.CornerShape.Capsule
+        radius: 7.0
         pad: ui.Insets.xy(8.0, 4.0)
     })
     let pill_act_st = v.style(ui.Style {
         bg: .Some(p.accent)
-        hover_bg: .Some(ui.Color.over_srgb(p.accent, p.on_accent, 0.08))
-        pressed_bg: .Some(p.accent)
+        hover_bg: .Some(ui.Color.over_srgb(p.accent, p.on_accent, 0.04))
+        pressed_bg: .Some(ui.Color.over_srgb(p.accent, p.on_accent, 0.08))
         color: .Some(p.on_accent)
         font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD)
-        radius: 999.0
-        corners: ui.CornerShape.Capsule
+        radius: 7.0
         pad: ui.Insets.xy(8.0, 4.0)
     })
     let conn_dot_st = v.style(ui.Style {
@@ -362,11 +325,6 @@ pub fn draw_mini_window(s: AppState, mut v: ui.View<Msg>) {
         }
     }
 
-    let live_dot_st = v.style(ui.Style {
-        bg: .Some(if live_list.is_empty() { p.accent } else { p.live })
-        radius: 999.0
-        corners: ui.CornerShape.Circle
-    })
 
     let next_f1: Option<MiniNextF1Session> = if s.modules.f1 {
         mini_find_next_f1_session(s.f1_calendar.view_of(), s.now_ms)
@@ -396,10 +354,10 @@ pub fn draw_mini_window(s: AppState, mut v: ui.View<Msg>) {
             gap: 6.0
         }) { mut v =>
             v.row("mh_l", ui.Box { w: ui.Sizing.fill(), align: .Center, gap: 6.0 }) { mut v =>
-                v.rect("live_dot", ui.Box { w: ui.Sizing.fixed(8.0), h: ui.Sizing.fixed(8.0), style: live_dot_st })
                 v.text_box("title", "SportsDesk Mini", ui.Sizing.hug(), ui.Sizing.hug(), title_st)
                 if !live_list.is_empty() {
-                    pill_badge(mut v, "lcnt", "LIVE", p, .Live)
+                    let count = if live_list.len() > 99u64 { "99+" } else { "${live_list.len()}" }
+                    pill_badge(mut v, "lcnt", "LIVE $count", p, .Live)
                 }
             }
             v.row("mh_r", ui.Box { w: ui.Sizing.hug(), align: .Center, gap: 4.0 }) { mut v =>
@@ -416,7 +374,7 @@ pub fn draw_mini_window(s: AppState, mut v: ui.View<Msg>) {
             w: ui.Sizing.fill()
             h: ui.Sizing.fill()
             pad: ui.Insets.all(10.0)
-            gap: 8.0
+            gap: 6.0
         }) { mut v =>
             let has_any = !live_list.is_empty() || !upcoming_list.is_empty() || !finished_list.is_empty() || next_f1.is_some()
             if !has_any {
@@ -431,7 +389,6 @@ pub fn draw_mini_window(s: AppState, mut v: ui.View<Msg>) {
                 let row_idx: u64 = 0u64
 
                 if !live_list.is_empty() {
-                    v.text("sec_live", "СЕЙЧАС В ЭФИРЕ (${live_list.len()})", sec_lbl_st)
                     for i in 0u64..live_list.len() {
                         draw_mini_match_card(s, live_list[i], row_idx, p, mut v)
                         row_idx += 1u64
@@ -439,12 +396,11 @@ pub fn draw_mini_window(s: AppState, mut v: ui.View<Msg>) {
                 }
 
                 if next_f1 is .Some(nf1) {
-                    v.text("sec_f1", "БЛИЖАЙШАЯ СЕССИЯ Ф1", sec_lbl_st)
                     draw_mini_f1_card(nf1, s.settings.timezone, s.current_scheme(), mut v)
                 }
 
                 if !upcoming_list.is_empty() {
-                    v.text("sec_up", "БЛИЖАЙШИЕ (${upcoming_list.len()})", sec_lbl_st)
+                    v.text("sec_up", "Ближайшие матчи (${upcoming_list.len()})", sec_lbl_st)
                     let max_up = if upcoming_list.len() > 8u64 { 8u64 } else { upcoming_list.len() }
                     for i in 0u64..max_up {
                         draw_mini_match_card(s, upcoming_list[i], row_idx, p, mut v)
@@ -453,7 +409,7 @@ pub fn draw_mini_window(s: AppState, mut v: ui.View<Msg>) {
                 }
 
                 if live_list.is_empty() && upcoming_list.is_empty() && !finished_list.is_empty() {
-                    v.text("sec_fin", "НЕДАВНИЕ РЕЗУЛЬТАТЫ", sec_lbl_st)
+                    v.text("sec_fin", "Недавние результаты", sec_lbl_st)
                     let max_fin = if finished_list.len() > 6u64 { 6u64 } else { finished_list.len() }
                     for i in 0u64..max_fin {
                         draw_mini_match_card(s, finished_list[i], row_idx, p, mut v)

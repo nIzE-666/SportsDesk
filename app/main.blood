@@ -3,7 +3,7 @@
 /// strictly as local variables with `defer` cleanup while keeping `AppState` purely `Discard`.
 /// Runs clean live real-data startup, 960×540 30fps D3D12 video + live waveOut audio,
 /// continuous ambient audio, close-to-tray, customizable global hotkey, Cyrillic Ctrl+Л search,
-/// and a 26-shot automated Direct3D 12 offscreen `--render-tour`.
+/// and an automated Direct3D 12 offscreen `--render-tour`.
 namespace sportsdesk.app
 
 priv const VIDEO_W: u64 = 960u64
@@ -2033,7 +2033,7 @@ priv fn on_ui_msg(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui
 }
 
 // ---------------------------------------------------------------------------
-// Automated 26-Shot D3D12 Offscreen Screenshot Tour (`--render-tour <out_dir>`)
+// Automated D3D12 Offscreen Screenshot Tour (`--render-tour <out_dir>`)
 // ---------------------------------------------------------------------------
 
 priv fn render_one_shot(
@@ -2041,14 +2041,16 @@ priv fn render_one_shot(
     mut scene: ui.Scene<Msg>,
     s: AppState,
     draw_fn: (AppState, mut ui.View<Msg>) -> (),
-    out_path: str,
-) -> (bool, u64) needs { ui.WindowHost } {
+    out_dir: str,
+    name: str,
+    mut report: std.bytes.Bytes,
+) -> bool needs { ui.WindowHost } {
     scene.invalidate()
     let kind = scene.step_host_with(s, mut sh, draw_fn)
     if !(kind is ui.engine.FrameKind.Idle) {
         let _ = sh.present_offscreen(mut scene, kind, false)
     }
-    let saved = sh.screenshot(out_path)
+    let saved = sh.screenshot("$out_dir/${name}.png")
     let nonzero: u64 = 0u64
     let sz = sh.pixel_size()
     if !sz.is_empty() {
@@ -2069,7 +2071,49 @@ priv fn render_one_shot(
             }
         }
     }
-    (saved, nonzero)
+    report.push_str("$name: saved=$saved nonzero=$nonzero\n")
+    saved && nonzero > 100u64
+}
+
+// Four rounds of illustrative results for the tour's bundled demonstration grid.
+// Keep these fixtures out of live state and use the normal progression calculation.
+priv fn tour_compare_points(drivers: [sportsdesk.domain.F1DriverStanding]) -> Vec<sportsdesk.domain.F1ComparePoint> {
+    let points: [f64; 16] = [
+        25.0, 18.0, 18.0, 25.0,
+        18.0, 25.0, 21.0, 15.0,
+        15.0, 15.0, 25.0, 16.0,
+        12.0, 16.0, 18.0, 18.0,
+    ]
+    let rows: Vec<sportsdesk.domain.F1ComparePoint> = []
+    for i in 0u64..std.num.min(4u64, drivers.len()) {
+        for j in 0u64..4u64 {
+            let round = j + 1u64
+            rows.push(sportsdesk.domain.F1ComparePoint {
+                round
+                race_label: "Этап $round"
+                driver_id: drivers[i].driver_id.clone()
+                race_points: points[4u64 * i + j]
+                cumulative_points: 0.0
+            })
+        }
+    }
+    sportsdesk.domain.accumulate_f1_compare_points(rows.view_of())
+}
+
+// Offline tour-only Champions League League-Phase table spanning both 1–8 and 9–24 qualification ranges.
+priv fn tour_ucl_standings() -> Vec<sportsdesk.domain.StandingRow> {
+    [
+        sportsdesk.domain.StandingRow { position: 1u64, team_id: "t_liv", team_name: "Liverpool", logo_url: "demo://crest/liverpool", played: 8u64, won: 7u64, drawn: 0u64, lost: 1u64, goals_for: 17u64, goals_against: 5u64, goal_diff: 12, points: 21u64, form: ["W", "W", "W", "W", "L"], zone: "ucl" }
+        sportsdesk.domain.StandingRow { position: 2u64, team_id: "t_bar", team_name: "Barcelona", logo_url: "demo://crest/barcelona", played: 8u64, won: 6u64, drawn: 1u64, lost: 1u64, goals_for: 28u64, goals_against: 13u64, goal_diff: 15, points: 19u64, form: ["W", "W", "W", "W", "D"], zone: "ucl" }
+        sportsdesk.domain.StandingRow { position: 3u64, team_id: "t_ars", team_name: "Arsenal", logo_url: "demo://crest/arsenal", played: 8u64, won: 6u64, drawn: 1u64, lost: 1u64, goals_for: 16u64, goals_against: 3u64, goal_diff: 13, points: 19u64, form: ["L", "W", "W", "W", "W"], zone: "ucl" }
+        sportsdesk.domain.StandingRow { position: 4u64, team_id: "t_int", team_name: "Inter Milan", logo_url: "", played: 8u64, won: 6u64, drawn: 1u64, lost: 1u64, goals_for: 11u64, goals_against: 1u64, goal_diff: 10, points: 19u64, form: ["W", "W", "L", "W", "W"], zone: "ucl" }
+        sportsdesk.domain.StandingRow { position: 5u64, team_id: "t_atm", team_name: "Atlético Madrid", logo_url: "demo://crest/atletico", played: 8u64, won: 6u64, drawn: 0u64, lost: 2u64, goals_for: 20u64, goals_against: 12u64, goal_diff: 8, points: 18u64, form: ["W", "W", "W", "W", "W"], zone: "ucl" }
+        sportsdesk.domain.StandingRow { position: 6u64, team_id: "t_lev", team_name: "Bayer Leverkusen", logo_url: "", played: 8u64, won: 5u64, drawn: 1u64, lost: 2u64, goals_for: 15u64, goals_against: 7u64, goal_diff: 8, points: 16u64, form: ["L", "W", "W", "L", "W"], zone: "ucl" }
+        sportsdesk.domain.StandingRow { position: 7u64, team_id: "t_mci", team_name: "Manchester City", logo_url: "demo://crest/man_city", played: 8u64, won: 5u64, drawn: 1u64, lost: 2u64, goals_for: 18u64, goals_against: 11u64, goal_diff: 7, points: 16u64, form: ["D", "W", "W", "L", "W"], zone: "ucl" }
+        sportsdesk.domain.StandingRow { position: 8u64, team_id: "t_che", team_name: "Chelsea", logo_url: "demo://crest/chelsea", played: 8u64, won: 5u64, drawn: 1u64, lost: 2u64, goals_for: 14u64, goals_against: 8u64, goal_diff: 6, points: 16u64, form: ["W", "D", "W", "W", "L"], zone: "ucl" }
+        sportsdesk.domain.StandingRow { position: 9u64, team_id: "t_rma", team_name: "Real Madrid", logo_url: "demo://crest/real_madrid", played: 8u64, won: 5u64, drawn: 0u64, lost: 3u64, goals_for: 20u64, goals_against: 12u64, goal_diff: 8, points: 15u64, form: ["L", "L", "W", "W", "W"], zone: "playoff" }
+        sportsdesk.domain.StandingRow { position: 10u64, team_id: "t_bay", team_name: "Bayern München", logo_url: "demo://crest/bayern", played: 8u64, won: 5u64, drawn: 0u64, lost: 3u64, goals_for: 20u64, goals_against: 12u64, goal_diff: 8, points: 15u64, form: ["W", "W", "W", "L", "W"], zone: "playoff" }
+    ]
 }
 
 priv fn run_render_tour(out_dir: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } {
@@ -2118,107 +2162,78 @@ priv fn run_render_tour(out_dir: str) -> u8 needs { ui.WindowHost, std.sys.Fs, s
     state.section = .Home
     state.home_filter = .All
     state.selected_match_id = .None
-    let (ok1, nz1) = render_one_shot(mut sh, mut scene, state, draw_main_window, "$out_dir/01_home_dark.png")
-    ok_all = ok_all && ok1 && nz1 > 100u64
-    report.push_str("01_home_dark: saved=$ok1 nonzero=$nz1\n")
+    ok_all = render_one_shot(mut sh, mut scene, state, draw_main_window, out_dir, "01_home_dark", mut report) && ok_all
 
     // 02: Today -> Plan (Dark)
     state.section = .Today
     state.today_tab = .Plan
-    let (ok2, nz2) = render_one_shot(mut sh, mut scene, state, draw_main_window, "$out_dir/02_today_plan_dark.png")
-    ok_all = ok_all && ok2 && nz2 > 100u64
-    report.push_str("02_today_plan_dark: saved=$ok2 nonzero=$nz2\n")
+    ok_all = render_one_shot(mut sh, mut scene, state, draw_main_window, out_dir, "02_today_plan_dark", mut report) && ok_all
 
-    // 03: Premier League Blue Standings (Dark)
+    // 03: Premier League Standings (Dark)
     state.section = .Football
     state.football_tab = .Standings
     state.selected_comp_id = "l_4WFCIZ"
     state.standings = saved_epl_standings.clone()
-    let (ok3, nz3) = render_one_shot(mut sh, mut scene, state, draw_main_window, "$out_dir/03_epl_standings_dark.png")
-    ok_all = ok_all && ok3 && nz3 > 100u64
-    report.push_str("03_epl_standings_dark: saved=$ok3 nonzero=$nz3\n")
+    ok_all = render_one_shot(mut sh, mut scene, state, draw_main_window, out_dir, "03_epl_standings_dark", mut report) && ok_all
 
-    // 04: LaLiga Lime Matches (Dark)
+    // 04: La Liga Matches (Dark)
     state.section = .Football
     state.football_tab = .Matches
     state.selected_comp_id = "l_0ErfuF"
-    let (ok4, nz4) = render_one_shot(mut sh, mut scene, state, draw_main_window, "$out_dir/04_laliga_matches_dark.png")
-    ok_all = ok_all && ok4 && nz4 > 100u64
-    report.push_str("04_laliga_matches_dark: saved=$ok4 nonzero=$nz4\n")
+    ok_all = render_one_shot(mut sh, mut scene, state, draw_main_window, out_dir, "04_laliga_matches_dark", mut report) && ok_all
 
-    // 05: Champions League Starry Indigo Standings (Dark)
+    // 05: Champions League Standings (Dark — spans both 1–8 direct & 9–24 playoff bands)
     state.section = .Football
     state.football_tab = .Standings
     state.selected_comp_id = "l_0bfbkO"
-    let ucl_calc = sportsdesk.domain.compute_standings(state.comp_matches("l_0bfbkO").view_of(), "l_0bfbkO", "all")
-    if !ucl_calc.is_empty() {
-        state.standings = ucl_calc
-    }
-    let (ok5, nz5) = render_one_shot(mut sh, mut scene, state, draw_main_window, "$out_dir/05_ucl_standings_dark.png")
-    ok_all = ok_all && ok5 && nz5 > 100u64
-    report.push_str("05_ucl_standings_dark: saved=$ok5 nonzero=$nz5\n")
+    state.standings = tour_ucl_standings()
+    ok_all = render_one_shot(mut sh, mut scene, state, draw_main_window, out_dir, "05_ucl_standings_dark", mut report) && ok_all
 
     // 06: Match Detail Overview + Club Crests (Dark)
     state.selected_comp_id = "l_4WFCIZ"
     state.standings = saved_epl_standings
     state.selected_match_id = .Some("m_epl_ars_liv")
     state.match_detail_tab = .Overview
-    let (ok6, nz6) = render_one_shot(mut sh, mut scene, state, draw_main_window, "$out_dir/06_match_detail_dark.png")
-    ok_all = ok_all && ok6 && nz6 > 100u64
-    report.push_str("06_match_detail_dark: saved=$ok6 nonzero=$nz6\n")
+    ok_all = render_one_shot(mut sh, mut scene, state, draw_main_window, out_dir, "06_match_detail_dark", mut report) && ok_all
 
-    // 07: Formula 1 RED Overview (Dark)
+    // 07: Formula 1 Overview (Dark)
     state.selected_match_id = .None
     state.section = .F1
     state.f1_tab = .Overview
-    let (ok7, nz7) = render_one_shot(mut sh, mut scene, state, draw_main_window, "$out_dir/07_f1_overview_dark.png")
-    ok_all = ok_all && ok7 && nz7 > 100u64
-    report.push_str("07_f1_overview_dark: saved=$ok7 nonzero=$nz7\n")
+    ok_all = render_one_shot(mut sh, mut scene, state, draw_main_window, out_dir, "07_f1_overview_dark", mut report) && ok_all
 
-    // 08: Formula 1 RED Analysis (Dark)
+    // 08: Formula 1 Analysis (Dark)
     state.section = .F1
     state.f1_tab = .Analysis
     state.f1_analysis_tab = .Pace
-    let (ok8, nz8) = render_one_shot(mut sh, mut scene, state, draw_main_window, "$out_dir/08_f1_analysis_dark.png")
-    ok_all = ok_all && ok8 && nz8 > 100u64
-    report.push_str("08_f1_analysis_dark: saved=$ok8 nonzero=$nz8\n")
+    ok_all = render_one_shot(mut sh, mut scene, state, draw_main_window, out_dir, "08_f1_analysis_dark", mut report) && ok_all
 
-    // 09: Watch Live TV 960x540 (Dark)
+    // 09: Watch Live TV (Dark)
     state.section = .Watch
-    let (ok9, nz9) = render_one_shot(mut sh, mut scene, state, draw_main_window, "$out_dir/09_watch_tv_dark.png")
-    ok_all = ok_all && ok9 && nz9 > 100u64
-    report.push_str("09_watch_tv_dark: saved=$ok9 nonzero=$nz9\n")
+    ok_all = render_one_shot(mut sh, mut scene, state, draw_main_window, out_dir, "09_watch_tv_dark", mut report) && ok_all
 
     // 10: Interactive Tactical Board (Dark)
     state.section = .My
     state.my_tab = .Schemes
-    let (ok10, nz10) = render_one_shot(mut sh, mut scene, state, draw_main_window, "$out_dir/10_tactics_board_dark.png")
-    ok_all = ok_all && ok10 && nz10 > 100u64
-    report.push_str("10_tactics_board_dark: saved=$ok10 nonzero=$nz10\n")
+    ok_all = render_one_shot(mut sh, mut scene, state, draw_main_window, out_dir, "10_tactics_board_dark", mut report) && ok_all
 
     // 11: My -> Games (F1 Start Lights)
     state.my_tab = .Games
     state.games_tab = .StartLights
     state.start_lights.start(state.now_ms, 0.42)
     state.start_lights.tick(state.now_ms + 2500)
-    let (ok11, nz11) = render_one_shot(mut sh, mut scene, state, draw_main_window, "$out_dir/11_my_games_dark.png")
-    ok_all = ok_all && ok11 && nz11 > 100u64
-    report.push_str("11_my_games_dark: saved=$ok11 nonzero=$nz11\n")
+    ok_all = render_one_shot(mut sh, mut scene, state, draw_main_window, out_dir, "11_my_games_dark", mut report) && ok_all
 
     // 12: Settings Data / Auto-Backup / Offline Seasons (Dark)
     state.section = .Settings
     state.settings_cat = .Data
-    let (ok12, nz12) = render_one_shot(mut sh, mut scene, state, draw_main_window, "$out_dir/12_settings_dark.png")
-    ok_all = ok_all && ok12 && nz12 > 100u64
-    report.push_str("12_settings_dark: saved=$ok12 nonzero=$nz12\n")
+    ok_all = render_one_shot(mut sh, mut scene, state, draw_main_window, out_dir, "12_settings_dark", mut report) && ok_all
 
     // 13: Home (Light Theme)
     state.section = .Home
     state.settings.theme_scheme = "light"
     let _ = sh.set_theme(ui.tokens.Theme.Light)
-    let (ok13, nz13) = render_one_shot(mut sh, mut scene, state, draw_main_window, "$out_dir/13_home_light.png")
-    ok_all = ok_all && ok13 && nz13 > 100u64
-    report.push_str("13_home_light: saved=$ok13 nonzero=$nz13\n")
+    ok_all = render_one_shot(mut sh, mut scene, state, draw_main_window, out_dir, "13_home_light", mut report) && ok_all
 
     // 14: MiniWindow (330x460 Dark)
     let mini_sh = ui.Window.open(
@@ -2236,9 +2251,24 @@ priv fn run_render_tour(out_dir: str) -> u8 needs { ui.WindowHost, std.sys.Fs, s
         let mini_scene = ui.Scene.open<Msg>(256, 330.0, 460.0)
         mini_scene.prefer(.Instant)
         state.settings.theme_scheme = "dark"
-        let (ok14, nz14) = render_one_shot(mut mini_sh, mut mini_scene, state, draw_mini_window, "$out_dir/14_mini_window.png")
-        ok_all = ok_all && ok14 && nz14 > 100u64
-        report.push_str("14_mini_window: saved=$ok14 nonzero=$nz14\n")
+        ok_all = render_one_shot(mut mini_sh, mut mini_scene, state, draw_mini_window, out_dir, "14_mini_window", mut report) && ok_all
+
+        let _ = mini_sh.set_theme(ui.tokens.Theme.Light)
+        state.settings.theme_scheme = "light"
+        state.mini_only_favorites = true
+        let saved_spoilers = state.spoilers.clone()
+        state.spoilers.entries.push(sportsdesk.domain.SpoilerEntry {
+            key: sportsdesk.domain.football_spoiler_key("m_ll_bar_rma")
+            hidden_at_ms: state.now_ms
+        })
+        ok_all = render_one_shot(mut mini_sh, mut mini_scene, state, draw_mini_window, out_dir, "27_mini_hidden_light", mut report) && ok_all
+        state.spoilers = saved_spoilers
+        let saved_modules = state.modules
+        state.modules.football = false
+        state.modules.f1 = false
+        ok_all = render_one_shot(mut mini_sh, mut mini_scene, state, draw_mini_window, out_dir, "28_mini_empty_light", mut report) && ok_all
+        state.modules = saved_modules
+        state.mini_only_favorites = false
     } else {
         ok_all = false
         report.push_str("14_mini_window: ERR open failed\n")
@@ -2256,84 +2286,62 @@ priv fn run_render_tour(out_dir: str) -> u8 needs { ui.WindowHost, std.sys.Fs, s
     state.selected_comp_id = "l_4WFCIZ"
     state.selected_match_id = .Some("m_epl_ars_liv")
     state.match_detail_tab = .Lineups
-    let (ok15, nz15) = render_one_shot(mut sh, mut scene, state, draw_main_window, "$out_dir/15_match_lineups_dark.png")
-    ok_all = ok_all && ok15 && nz15 > 100u64
-    report.push_str("15_match_lineups_dark: saved=$ok15 nonzero=$nz15\n")
+    ok_all = render_one_shot(mut sh, mut scene, state, draw_main_window, out_dir, "15_match_lineups_dark", mut report) && ok_all
 
     // 16: Match Detail -> Stats (Dark)
     state.match_detail_tab = .Stats
-    let (ok16, nz16) = render_one_shot(mut sh, mut scene, state, draw_main_window, "$out_dir/16_match_stats_dark.png")
-    ok_all = ok_all && ok16 && nz16 > 100u64
-    report.push_str("16_match_stats_dark: saved=$ok16 nonzero=$nz16\n")
+    ok_all = render_one_shot(mut sh, mut scene, state, draw_main_window, out_dir, "16_match_stats_dark", mut report) && ok_all
 
     // 17: Match Detail -> Analysis (Dark)
     state.match_detail_tab = .Analysis
-    let (ok17, nz17) = render_one_shot(mut sh, mut scene, state, draw_main_window, "$out_dir/17_match_analysis_dark.png")
-    ok_all = ok_all && ok17 && nz17 > 100u64
-    report.push_str("17_match_analysis_dark: saved=$ok17 nonzero=$nz17\n")
+    ok_all = render_one_shot(mut sh, mut scene, state, draw_main_window, out_dir, "17_match_analysis_dark", mut report) && ok_all
 
     // 18: Football -> Players (Dark)
     state.selected_match_id = .None
     state.section = .Football
     state.selected_comp_id = "l_4WFCIZ"
     state.football_tab = .Players
-    let (ok18, nz18) = render_one_shot(mut sh, mut scene, state, draw_main_window, "$out_dir/18_football_players_dark.png")
-    ok_all = ok_all && ok18 && nz18 > 100u64
-    report.push_str("18_football_players_dark: saved=$ok18 nonzero=$nz18\n")
+    ok_all = render_one_shot(mut sh, mut scene, state, draw_main_window, out_dir, "18_football_players_dark", mut report) && ok_all
 
     // 19: UCL -> Bracket (Dark)
     state.section = .Football
     state.selected_comp_id = "l_0bfbkO"
     state.football_tab = .Bracket
-    let (ok19, nz19) = render_one_shot(mut sh, mut scene, state, draw_main_window, "$out_dir/19_ucl_bracket_dark.png")
-    ok_all = ok_all && ok19 && nz19 > 100u64
-    report.push_str("19_ucl_bracket_dark: saved=$ok19 nonzero=$nz19\n")
+    ok_all = render_one_shot(mut sh, mut scene, state, draw_main_window, out_dir, "19_ucl_bracket_dark", mut report) && ok_all
 
     // 20: F1 -> Calendar (Dark)
     state.section = .F1
     state.f1_tab = .Calendar
     state.f1_round_tab = .Race
-    let (ok20, nz20) = render_one_shot(mut sh, mut scene, state, draw_main_window, "$out_dir/20_f1_calendar_dark.png")
-    ok_all = ok_all && ok20 && nz20 > 100u64
-    report.push_str("20_f1_calendar_dark: saved=$ok20 nonzero=$nz20\n")
+    ok_all = render_one_shot(mut sh, mut scene, state, draw_main_window, out_dir, "20_f1_calendar_dark", mut report) && ok_all
 
     // 21: F1 -> Standings (Dark)
     state.section = .F1
     state.f1_tab = .Standings
-    let (ok21, nz21) = render_one_shot(mut sh, mut scene, state, draw_main_window, "$out_dir/21_f1_standings_dark.png")
-    ok_all = ok_all && ok21 && nz21 > 100u64
-    report.push_str("21_f1_standings_dark: saved=$ok21 nonzero=$nz21\n")
+    ok_all = render_one_shot(mut sh, mut scene, state, draw_main_window, out_dir, "21_f1_standings_dark", mut report) && ok_all
 
     // 22: My -> Favorites (Dark)
     state.section = .My
     state.my_tab = .Favorites
-    let (ok22, nz22) = render_one_shot(mut sh, mut scene, state, draw_main_window, "$out_dir/22_my_favorites_dark.png")
-    ok_all = ok_all && ok22 && nz22 > 100u64
-    report.push_str("22_my_favorites_dark: saved=$ok22 nonzero=$nz22\n")
+    ok_all = render_one_shot(mut sh, mut scene, state, draw_main_window, out_dir, "22_my_favorites_dark", mut report) && ok_all
 
     // 23: My -> Diary (Dark)
     state.section = .My
     state.my_tab = .Diary
-    let (ok23, nz23) = render_one_shot(mut sh, mut scene, state, draw_main_window, "$out_dir/23_my_diary_dark.png")
-    ok_all = ok_all && ok23 && nz23 > 100u64
-    report.push_str("23_my_diary_dark: saved=$ok23 nonzero=$nz23\n")
+    ok_all = render_one_shot(mut sh, mut scene, state, draw_main_window, out_dir, "23_my_diary_dark", mut report) && ok_all
 
     // 24: Global Search Modal Ctrl+K (Dark)
     state.section = .Home
     state.search_open = true
     state.search_query = "арсенал"
-    let (ok24, nz24) = render_one_shot(mut sh, mut scene, state, draw_main_window, "$out_dir/24_search_modal_dark.png")
-    ok_all = ok_all && ok24 && nz24 > 100u64
-    report.push_str("24_search_modal_dark: saved=$ok24 nonzero=$nz24\n")
+    ok_all = render_one_shot(mut sh, mut scene, state, draw_main_window, out_dir, "24_search_modal_dark", mut report) && ok_all
     state.search_open = false
     state.search_query = ""
 
     // 25: Event Center Drawer (Dark)
     state.section = .Home
     state.events_open = true
-    let (ok25, nz25) = render_one_shot(mut sh, mut scene, state, draw_main_window, "$out_dir/25_event_center_dark.png")
-    ok_all = ok_all && ok25 && nz25 > 100u64
-    report.push_str("25_event_center_dark: saved=$ok25 nonzero=$nz25\n")
+    ok_all = render_one_shot(mut sh, mut scene, state, draw_main_window, out_dir, "25_event_center_dark", mut report) && ok_all
     state.events_open = false
 
     // 26: F1 Analysis Pace (Light Theme, 1100x720 min-width stress test)
@@ -2354,15 +2362,97 @@ priv fn run_render_tour(out_dir: str) -> u8 needs { ui.WindowHost, std.sys.Fs, s
         state.section = .F1
         state.f1_tab = .Analysis
         state.f1_analysis_tab = .Pace
-        let (ok26, nz26) = render_one_shot(mut narrow_sh, mut narrow_scene, state, draw_main_window, "$out_dir/26_f1_light_1100.png")
-        ok_all = ok_all && ok26 && nz26 > 100u64
-        report.push_str("26_f1_light_1100: saved=$ok26 nonzero=$nz26\n")
+        ok_all = render_one_shot(mut narrow_sh, mut narrow_scene, state, draw_main_window, out_dir, "26_f1_light_1100", mut report) && ok_all
+
+        state.catchup = .None
+        state.f1_compare_points = tour_compare_points(state.f1_drivers.view_of())
+        state.selected_f1_drivers = [4u64, 1u64, 16u64, 81u64]
+        state.f1_analysis_tab = .Compare
+        ok_all = render_one_shot(mut narrow_sh, mut narrow_scene, state, draw_main_window, out_dir, "29_f1_compare_1100", mut report) && ok_all
+        state.selected_f1_drivers = [4u64, 1u64]
+
+        let density = state.settings.density.clone()
+        state.settings.density = "compact"
+        state.section = .Football
+        state.selected_comp_id = "l_4WFCIZ"
+        state.selected_match_id = .Some("m_epl_ars_liv")
+        state.match_detail_tab = .Overview
+        let normal = state.match_detail.clone()
+        if normal is .Some(md) {
+            let wide = md.clone()
+            wide.fixture.home.name = "Боруссия Мёнхенгладбах"
+            wide.fixture.away.name = "Брайтон энд Хоув Альбион"
+            state.match_detail = .Some(move wide)
+        }
+        ok_all = render_one_shot(mut narrow_sh, mut narrow_scene, state, draw_main_window, out_dir, "30_match_long_names_1100", mut report) && ok_all
+        state.match_detail = normal
+        state.selected_match_id = .None
+        state.section = .Home
+        ok_all = render_one_shot(mut narrow_sh, mut narrow_scene, state, draw_main_window, out_dir, "31_home_compact_1100", mut report) && ok_all
+        state.settings.density = density
         release_image_map(mut narrow_sh, mut state.loaded_images)
         state.loaded_images = saved_main_imgs
     } else {
         ok_all = false
         report.push_str("26_f1_light_1100: ERR open failed\n")
     }
+
+    // The core tour already covers EPL, La Liga and UCL in Dark.
+    let ids: Vec<str> = ["l_4WFCIZ", "l_0ErfuF", "l_0ALvwF", "l_1Isor4", "l_3FJFUl", "l_0eg6C9", "l_0bfbkO", "l_38d9HA", "l_2WZ2tt", "l_1XLtP0"]
+    let names: Vec<str> = ["epl", "laliga", "serie_a", "bundesliga", "ligue_1", "mls", "ucl", "uel", "uecl", "world_cup"]
+    let n = 32u64
+    state.section = .Football
+    state.catchup = .None
+    state.selected_match_id = .None
+    for scheme in ["dark", "light"] {
+        state.settings.theme_scheme = scheme.clone()
+        let _ = sh.set_theme(ui_theme(scheme_from_str(scheme)))
+        for i in 0u64..ids.len() {
+            let id = accent_for_competition(ids[i])
+            if scheme == "dark" && (id is .Epl || id is .LaLiga || id is .Ucl) { continue }
+            state.selected_comp_id = ids[i].clone()
+            state.football_tab = if scheme == "dark" && (id is .Uel || id is .Uecl || id is .WorldCup) {
+                .Bracket
+            } else if scheme == "light" && (id is .Epl || id is .Ucl || id is .Bundesliga) {
+                .Standings
+            } else { .Matches }
+            state.standings = if id is .Ucl {
+                tour_ucl_standings()
+            } else {
+                sportsdesk.domain.compute_standings(state.comp_matches(ids[i]).view_of(), ids[i], "all")
+            }
+            ok_all = render_one_shot(mut sh, mut scene, state, draw_main_window, out_dir, "${n}_${names[i]}_$scheme", mut report) && ok_all
+            n += 1u64
+        }
+    }
+
+    state.section = .F1
+    state.f1_tab = .Overview
+    ok_all = render_one_shot(mut sh, mut scene, state, draw_main_window, out_dir, "49_f1_overview_light", mut report) && ok_all
+    state.f1_tab = .Analysis
+    state.f1_analysis_tab = .Session
+    ok_all = render_one_shot(mut sh, mut scene, state, draw_main_window, out_dir, "50_f1_session_light", mut report) && ok_all
+    state.settings.theme_scheme = "dark"
+    let _ = sh.set_theme(ui.tokens.Theme.Dark)
+    state.section = .Home
+    state.home_filter = .F1
+    ok_all = render_one_shot(mut sh, mut scene, state, draw_main_window, out_dir, "51_home_f1_dark", mut report) && ok_all
+    state.section = .F1
+    ok_all = render_one_shot(mut sh, mut scene, state, draw_main_window, out_dir, "52_f1_session_dark", mut report) && ok_all
+
+    state.section = .Football
+    state.selected_comp_id = "l_0bfbkO"
+    state.match_detail_tab = .Overview
+    state.selected_match_id = .Some("m_ucl_qf1_l1")
+    ok_all = render_one_shot(mut sh, mut scene, state, draw_main_window, out_dir, "53_ucl_score_dark", mut report) && ok_all
+    state.selected_match_id = .None
+    state.selected_comp_id = "l_4WFCIZ"
+    state.standings = sportsdesk.domain.compute_standings(state.comp_matches(state.selected_comp_id).view_of(), state.selected_comp_id, "all")
+    state.football_tab = .Clubs
+    ok_all = render_one_shot(mut sh, mut scene, state, draw_main_window, out_dir, "54_epl_clubs_dark", mut report) && ok_all
+    state.selected_comp_id = "l_1XLtP0"
+    state.selected_match_id = .Some("m_wc_bra_fra")
+    ok_all = render_one_shot(mut sh, mut scene, state, draw_main_window, out_dir, "55_world_cup_score_dark", mut report) && ok_all
 
     let summary = report.to_str() ?? ""
     try {

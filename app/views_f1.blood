@@ -211,140 +211,90 @@ priv fn f1_find_next_weekend_idx(calendar: [sportsdesk.domain.F1RaceWeekend], no
     .Some(calendar.len() - 1u64)
 }
 
-priv fn f1_srgb_lin(ch: u32) -> f64 {
-    let c = ch.to_f64() / 255.0
-    if c <= 0.03928 { c / 12.92 } else { std.f64.pow((c + 0.055) / 1.055, 2.4) }
-}
-
-priv fn f1_rel_luminance(rgb: u32) -> f64 {
-    let r = f1_srgb_lin((rgb >> 16u32) & 0xffu32)
-    let g = f1_srgb_lin((rgb >> 8u32) & 0xffu32)
-    let b = f1_srgb_lin(rgb & 0xffu32)
-    0.2126 * r + 0.7152 * g + 0.0722 * b
-}
-
-priv fn f1_contrast_ratio(rgb_a: u32, rgb_b: u32) -> f64 {
-    let la = f1_rel_luminance(rgb_a)
-    let lb = f1_rel_luminance(rgb_b)
-    let hi = if la > lb { la } else { lb }
-    let lo = if la > lb { lb } else { la }
-    (hi + 0.05) / (lo + 0.05)
-}
-
-priv fn f1_rgb_close(a: u32, b: u32) -> bool {
-    let ar = ((a >> 16u32) & 0xffu32).to_i64()
-    let ag = ((a >> 8u32) & 0xffu32).to_i64()
-    let ab = (a & 0xffu32).to_i64()
-    let br = ((b >> 16u32) & 0xffu32).to_i64()
-    let bg = ((b >> 8u32) & 0xffu32).to_i64()
-    let bb = (b & 0xffu32).to_i64()
-    let dr = if ar >= br { ar - br } else { br - ar }
-    let dg = if ag >= bg { ag - bg } else { bg - ag }
-    let db = if ab >= bb { ab - bb } else { bb - ab }
-    dr + dg + db < 72
-}
-
-priv fn f1_chart_slot_hex(scheme: Scheme, slot: u64) -> u32 {
-    match scheme {
-        .Dark => match slot % 8u64 {
-            0u64 => 0x6aabffu32
-            1u64 => 0xff7a59u32
-            2u64 => 0xb8ef70u32
-            3u64 => 0xb1a6ffu32
-            4u64 => 0x54c7f0u32
-            5u64 => 0xe9c477u32
-            6u64 => 0xff615bu32
-            _ => 0x7ce2cdu32
-        }
-        .Light => match slot % 8u64 {
-            0u64 => 0x1e58a3u32
-            1u64 => 0xb33f1bu32
-            2u64 => 0x356e12u32
-            3u64 => 0x4a3fa8u32
-            4u64 => 0x136196u32
-            5u64 => 0x855600u32
-            6u64 => 0xc22b24u32
-            _ => 0x0b7361u32
-        }
+priv fn f1_next_session(gp: sportsdesk.domain.F1RaceWeekend, now_ms: i64) -> Option<u64> {
+    let next: Option<u64> = .None
+    for i in 0u64..gp.sessions.len() {
+        let time = gp.sessions[i].start_ms
+        if time <= 0 || time < now_ms { continue }
+        if next is .Some(j) && gp.sessions[j].start_ms <= time { continue }
+        next = .Some(i)
     }
+    next
 }
 
-priv fn f1_driver_rgb_by_number(
-    num: u64,
-    openf1: [sportsdesk.domain.F1OpenF1Driver],
-    drivers: [sportsdesk.domain.F1DriverStanding],
-    season: str,
-) -> Option<u32> {
-    for od in openf1 {
-        if od.driver_number == num {
-            if f1_parse_hex_rgb(od.team_colour) is .Some(rgb) {
-                return .Some(rgb)
+priv fn f1_weekend_hero(s: AppState, gp: sportsdesk.domain.F1RaceWeekend, p: Palette, mut v: ui.View<Msg>, home: bool) {
+    let compact = s.settings.density == "compact"
+    let height: f32 = if compact { 208.0 } else { 232.0 }
+    let art_w = std.f32.clamp(route_width(v.vp().w, s) * 0.34, 300.0, 440.0)
+    let hero = st_hero_card(mut v, p)
+    let rule = v.style(ui.Style { bg: .Some(p.racing_red), radius: 1.5 })
+    let eyebrow = v.style(ui.Style { color: .Some(p.accent), font: ui.Font.sized(12.0, ui.FACE_BOLD) })
+    let title = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(28.0, ui.FACE_BOLD) })
+    let sub = st_muted(mut v, p)
+    let session = st_subhead(mut v, p)
+    let primary = st_btn_primary(mut v, p)
+    let secondary = st_btn_ghost(mut v, p)
+    let gp_name = f1_gp_title_ru(gp)
+    let next = f1_next_session(gp, s.now_ms)
+    let (label, start, local) = if next is .Some(i) {
+        let ss = gp.sessions[i]
+        (ss.label_ru.clone(), ss.start_ms, f1_format_session_local(ss.start_ms, ss.date, ss.time_utc, s.settings.timezone))
+    } else {
+        ("Гонка", gp.race_start_ms, f1_format_session_local(gp.race_start_ms, gp.date, gp.time_utc, s.settings.timezone))
+    }
+    let past = start > 0 && start < s.now_ms
+    let round_label = if past { "ПРОШЕДШИЙ ЭТАП" } else { "ЭТАП" }
+    let location = if gp.locality.is_empty() { gp.country.clone() } else { gp.locality.clone() }
+    let circuit = if gp.circuit_name.is_empty() { location.clone() } else if location.is_empty() {
+        gp.circuit_name.clone()
+    } else { "${gp.circuit_name}  ·  $location" }
+    v.row("f1_hero", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.fixed(height), style: hero, align: .Center, gap: 20.0 }) { mut v =>
+        v.rect("kerb", ui.Box { w: ui.Sizing.fixed(4.0), h: ui.Sizing.fixed(height - 54.0), style: rule })
+        v.col("info", ui.Box { w: ui.Sizing.fill(), gap: if compact { 6.0 } else { 10.0 } }) { mut v =>
+            v.text("category", "ФОРМУЛА 1   /   $round_label ${gp.round}   ·   ${gp.season}", eyebrow)
+            v.text("title", gp_name, title)
+            if !circuit.is_empty() { v.text("location", circuit, sub) }
+            v.row("time", ui.Box { gap: 14.0, align: .Center }) { mut v =>
+                v.text_box("session", "$label  ·  $local", ui.Sizing.hug(), ui.Sizing.hug(), session)
+                if !past && start > 0 { pill_badge(mut v, "countdown", ht_countdown_ru(start, s.now_ms), p, .Accent) }
             }
-            break
-        }
-    }
-    for d in drivers {
-        let did = sportsdesk.domain.ascii_lower(d.driver_id.trim())
-        let is_norris_4 = num == 4u64 && (did == "norris" || did == "lando_norris")
-        if f1_fallback_driver_number_for_season(d.driver_id, season) == num || is_norris_4 {
-            if !d.constructor_id.is_empty() {
-                return .Some(sportsdesk.domain.f1_team_color_hex(d.constructor_id))
+            v.row("actions", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                v.button_box("open_wk", "Открыть уик-энд", ui.Sizing.hug(), ui.Sizing.hug(), primary, Msg.SelectF1Round(gp.round))
+                if home {
+                    v.button_box("watch", "Смотреть", ui.Sizing.hug(), ui.Sizing.hug(), secondary, Msg.WatchLiveMatch { title: gp_name.clone() })
+                }
             }
-            break
         }
-    }
-    let is_pre2026 = season == "2024" || season == "2025"
-    match num {
-        4u64 => .Some(sportsdesk.domain.f1_team_color_hex("mclaren"))
-        1u64 => .Some(sportsdesk.domain.f1_team_color_hex(if is_pre2026 { "red_bull" } else { "mclaren" }))
-        3u64 => .Some(sportsdesk.domain.f1_team_color_hex("red_bull"))
-        16u64 | 44u64 => .Some(sportsdesk.domain.f1_team_color_hex("ferrari"))
-        63u64 | 12u64 => .Some(sportsdesk.domain.f1_team_color_hex("mercedes"))
-        81u64 => .Some(sportsdesk.domain.f1_team_color_hex("mclaren"))
-        14u64 => .Some(sportsdesk.domain.f1_team_color_hex("aston_martin"))
-        55u64 => .Some(sportsdesk.domain.f1_team_color_hex("williams"))
-        _ => .None
+        draw_showcase_hero_canvas(mut v, "apex", .F1, true, art_w, height - 44.0, p)
     }
 }
 
-priv fn f1_pick_pace_curve_color(
-    raw_rgb: Option<u32>,
-    fp: Palette,
-    mut used_hexes: Vec<u32>,
-    fallback_idx: u64,
-) -> ui.Color {
-    let surface2_hex: u32 = match fp.scheme {
-        .Dark => 0x23252au32
-        .Light => 0xebeef4u32
+priv fn timing_row_height(s: AppState) -> f32 {
+    if s.settings.density == "compact" { 40.0 } else { 48.0 }
+}
+
+priv fn timing_ink(mut v: ui.View<Msg>, color: ui.Color, size: f32) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(color), font: ui.Font.aligned(size, ui.FACE_TABULAR_MONO, ui.TextAlign.Right) })
+}
+
+priv fn timing_row_style(mut v: ui.View<Msg>, p: Palette, lead: bool) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(if lead { p.surface_tint } else { p.surface1 })
+        hover_bg: .Some(p.surface2)
+        pad: ui.Insets.xy(10.0, 0.0)
+    })
+}
+
+priv fn timing_group(mut v: ui.View<Msg>, p: Palette) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(p.border), radius: 10.0, clip_children: true, pad: ui.Insets.all(1.0) })
+}
+
+priv fn driver_code(mut v: ui.View<Msg>, code: str, p: Palette) {
+    let box = v.style(ui.Style { bg: .Some(p.surface2), radius: 5.0, pad: ui.Insets.xy(5.0, 2.0) })
+    let text_st = timing_ink(mut v, p.text_secondary, 11.5)
+    v.row("code", ui.Box { w: ui.Sizing.hug(), style: box }) { mut v =>
+        v.text_box("value", code, ui.Sizing.hug(), ui.Sizing.hug(), text_st)
     }
-    if raw_rgb is .Some(rgb) {
-        let already_used = for u in used_hexes {
-            if f1_rgb_close(u, rgb) { break true }
-        } else {
-            false
-        }
-        let good_contrast = f1_contrast_ratio(rgb, surface2_hex) >= 3.0
-        if !already_used && good_contrast {
-            used_hexes.push(rgb)
-            return color_hex(rgb, 1.0)
-        }
-    }
-    for off in 0u64..8u64 {
-        let slot = (fallback_idx + off) % 8u64
-        let cand_hex = f1_chart_slot_hex(fp.scheme, slot)
-        let taken = for u in used_hexes {
-            if f1_rgb_close(u, cand_hex) { break true }
-        } else {
-            false
-        }
-        if !taken {
-            used_hexes.push(cand_hex)
-            return chart_color(fp, slot)
-        }
-    }
-    let fb_slot = fallback_idx % 8u64
-    used_hexes.push(f1_chart_slot_hex(fp.scheme, fb_slot))
-    chart_color(fp, fb_slot)
 }
 
 priv fn f1_find_weekend_by_round(calendar: [sportsdesk.domain.F1RaceWeekend], round: u64) -> Option<u64> {
@@ -408,11 +358,6 @@ priv fn f1_unique_stint_drivers(stints: [sportsdesk.domain.F1Stint]) -> Vec<u64>
         }
     }
     out
-}
-
-priv fn f1_content_width(v: ui.View<Msg>) -> f32 {
-    let vp_w = v.vp().w
-    std.f32.clamp(vp_w - 160.0, 520.0, 1260.0)
 }
 
 priv fn f1_headshot_for_driver_number(s: AppState, num: u64) -> (str, str) {
@@ -485,27 +430,9 @@ priv fn f1_first_hidden_round_in_season(s: AppState, season: str) -> u64 {
 // ---------------------------------------------------------------------------
 
 priv fn draw_f1_overview(s: AppState, fp: Palette, mut v: ui.View<Msg>) {
-    let hero_st = v.style(ui.Style {
-        bg: .Some(fp.hero_top)
-        gradient: .Some(ui.Gradient {
-            from: fp.hero_top
-            to: fp.hero_bottom
-            vertical: true
-            rim_alpha: 0.14
-        })
-        border: .Some(ui.Color.with_alpha(fp.accent, 0.36))
-        border_w: 1.2
-        radius: 16.0
-        squircle: true
-        pad: ui.Insets.all(20.0)
-        shadow_blur: 24.0
-        shadow_dy: 8.0
-        shadow_alpha: if fp.scheme is .Dark { 0.42 } else { 0.12 }
-    })
     let card_st = st_card(mut v, fp)
     let sub_st = st_subhead(mut v, fp)
     let head_st = st_heading(mut v, fp)
-    let title_st = st_title(mut v, fp)
     let body_st = st_body(mut v, fp)
     let muted_st = st_muted(mut v, fp)
     let mono_st = st_mono_stat(mut v, fp)
@@ -513,18 +440,11 @@ priv fn draw_f1_overview(s: AppState, fp: Palette, mut v: ui.View<Msg>) {
     let ghost_st = st_btn_ghost(mut v, fp)
     let prim_st = st_btn_primary(mut v, fp)
     let div_st = st_divider(mut v, fp)
-    let eyebrow_st = v.style(ui.Style {
-        color: .Some(fp.accent)
-        font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD)
-    })
-    let time_bold_st = v.style(ui.Style {
-        color: .Some(fp.text)
-        font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD)
-    })
-    let pos_num_st = v.style(ui.Style {
-        color: .Some(fp.text_secondary)
-        font: ui.Font.sized(16.0, ui.FACE_TABULAR_MONO)
-    })
+    let pos_num_st = timing_ink(mut v, fp.text, 16.0)
+    let winner = timing_row_style(mut v, fp, true)
+    let kerb = v.style(ui.Style { bg: .Some(fp.racing_red) })
+    let tint = v.style(ui.Style { bg: .Some(fp.surface_tint), radius: 5.0 })
+    let clear = v.style(ui.Style { bg: .Some(fp.surface1) })
     let mask_box_st = v.style(ui.Style {
         bg: .Some(fp.surface2)
         border: .Some(fp.glass_border)
@@ -537,49 +457,8 @@ priv fn draw_f1_overview(s: AppState, fp: Palette, mut v: ui.View<Msg>) {
     let tz = s.settings.timezone.clone()
     let next_idx_opt = f1_find_next_weekend_idx(s.f1_calendar.view_of(), s.now_ms)
 
-    // 1. Sleek Dark-Asphalt Hero Card with Crimson Accent Rim + F1 Motif Canvas
     if next_idx_opt is .Some(nidx) {
-        let gp_name = f1_gp_title_ru(s.f1_calendar[nidx])
-        let next_round = s.f1_calendar[nidx].round
-        let race_time_txt = f1_format_session_local(
-            s.f1_calendar[nidx].race_start_ms,
-            s.f1_calendar[nidx].date,
-            s.f1_calendar[nidx].time_utc,
-            tz,
-        )
-        let loc_line = if !s.f1_calendar[nidx].circuit_name.is_empty() {
-            if !s.f1_calendar[nidx].locality.is_empty() {
-                "${s.f1_calendar[nidx].circuit_name} · ${s.f1_calendar[nidx].locality}, ${s.f1_calendar[nidx].country}"
-            } else {
-                s.f1_calendar[nidx].circuit_name.clone()
-            }
-        } else {
-            s.f1_calendar[nidx].country.clone()
-        }
-
-        v.row("f1_hero", ui.Box { w: ui.Sizing.fill(), style: hero_st, justify: .SpaceBetween, align: .Center, gap: 20.0 }) { mut v =>
-            v.col("hero_left", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.hug(), gap: 8.0 }) { mut v =>
-                v.text("eyebrow", "Формула 1 · Сезон ${s.selected_f1_season} · Этап $next_round", eyebrow_st)
-                v.text("gp_title", gp_name, title_st)
-                v.text("gp_time", race_time_txt, time_bold_st)
-                if !loc_line.is_empty() {
-                    v.text("gp_loc", loc_line, muted_st)
-                }
-                v.row("hero_cta_row", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 12.0, align: .Center }) { mut v =>
-                    v.button_box(
-                        "open_wk",
-                        "Открыть уик-энд",
-                        ui.Sizing.hug(),
-                        ui.Sizing.hug(),
-                        prim_st,
-                        Msg.SelectF1Round(next_round),
-                    )
-                    v.text_box("nearest_lbl", "Ближайшая гонка", ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
-                }
-            }
-
-            draw_competition_motif_canvas(mut v, "f1_hero_motif", .F1, 400.0, 140.0, fp)
-        }
+        f1_weekend_hero(s, s.f1_calendar[nidx], fp, mut v, false)
     } else {
         empty_card(mut v, "f1_no_cal", "Календарь сезона пока не загружен", "Нажмите «Обновить данные», чтобы загрузить этапы Гран-при из Jolpica.", fp)
     }
@@ -620,15 +499,10 @@ priv fn draw_f1_overview(s: AppState, fp: Palette, mut v: ui.View<Msg>) {
         v.col("wk_sched_card", ui.Box { style: card_st, gap: 12.0 }) { mut v =>
             if next_idx_opt is .Some(nidx) {
                 let wk_round = s.f1_calendar[nidx].round
-                let wk_gp = f1_gp_title_ru(s.f1_calendar[nidx])
-                let wk_sub = "${s.f1_calendar[nidx].circuit_name} · ${s.f1_calendar[nidx].locality}, ${s.f1_calendar[nidx].country}"
+                let next = f1_next_session(s.f1_calendar[nidx], s.now_ms)
                 v.row("hdr", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
-                    v.text_box("t", "Расписание уик-энда", ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
+                    v.text_box("t", "Расписание уик-энда", ui.Sizing.hug(), ui.Sizing.hug(), head_st)
                     pill_badge(mut v, "rnd", "Этап $wk_round", fp, .Neutral)
-                }
-                v.col("gp_hdr", ui.Box { gap: 2.0 }) { mut v =>
-                    v.text("nm", wk_gp, head_st)
-                    v.text("loc", wk_sub, muted_st)
                 }
                 if s.f1_calendar[nidx].sessions.is_empty() {
                     v.text("no_s", "Сессии уик-энда уточняются.", muted_st)
@@ -646,9 +520,11 @@ priv fn draw_f1_overview(s: AppState, fp: Palette, mut v: ui.View<Msg>) {
                             if si > 0u64 {
                                 v.rect("sd_$si", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.fixed(1.0), style: div_st })
                             }
-                            v.row_ix(si, ui.Box { w: ui.Sizing.fill(), justify: .SpaceBetween, align: .Center, pad: ui.Insets.xy(0.0, 9.0) }) { mut v =>
-                                v.text_box("lbl", s.f1_calendar[nidx].sessions[si].label_ru, ui.Sizing.hug(), ui.Sizing.hug(), if is_race { sub_st } else { body_st })
-                                v.text_box("dt", local_tm, ui.Sizing.hug(), ui.Sizing.hug(), mono_st)
+                        let upcoming = if next is .Some(index) { si == index } else { false }
+                        v.row_ix(si, ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.fixed(42.0), gap: 10.0, align: .Center, style: if upcoming { tint } else { clear }, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+                            v.rect("mark", ui.Box { w: ui.Sizing.fixed(3.0), h: ui.Sizing.fixed(28.0), style: if upcoming { kerb } else { clear } })
+                            v.text_box("lbl", s.f1_calendar[nidx].sessions[si].label_ru, ui.Sizing.fill(), ui.Sizing.hug(), if is_race || upcoming { sub_st } else { body_st })
+                            v.text_box("dt", local_tm, ui.Sizing.hug(), ui.Sizing.hug(), mono_st)
                             }
                         }
                     }
@@ -700,26 +576,29 @@ priv fn draw_f1_overview(s: AppState, fp: Palette, mut v: ui.View<Msg>) {
                 v.text("pod_empty", "Протокол последней гонки ещё не опубликован.", muted_st)
             } else {
                 let plim = if s.f1_latest_results.len() > 3u64 { 3u64 } else { s.f1_latest_results.len() }
-                v.col("pod_rows", ui.Box { w: ui.Sizing.fill(), gap: 8.0 }) { mut v =>
+                v.col("pod_rows", ui.Box { w: ui.Sizing.fill(), gap: 2.0 }) { mut v =>
                     for i in 0u64..plim {
                         let tcol = f1_team_accent(s.f1_latest_results[i].constructor_id, fp, i)
-                        let dot_st = v.style(ui.Style { bg: .Some(tcol), radius: 999.0, corners: ui.CornerShape.Circle })
+                        let is_winner = s.f1_latest_results[i].position == 1u64
+                        let dot_st = v.style(ui.Style { bg: .Some(tcol), radius: 1.0 })
                         let hurl = s.f1_driver_headshot_url(s.f1_latest_results[i].driver_id, "", s.f1_latest_results[i].driver_name)
-                        let gap_txt = if s.f1_latest_results[i].position == 1u64 {
-                            "Победитель"
-                        } else if !s.f1_latest_results[i].time_text.is_empty() {
+                        let gap_txt = if !s.f1_latest_results[i].time_text.is_empty() {
                             s.f1_latest_results[i].time_text.clone()
-                        } else {
-                            s.f1_latest_results[i].status.clone()
-                        }
-                        v.row_ix(i, ui.Box { style: row_st, gap: 10.0, align: .Center, justify: .SpaceBetween }) { mut v =>
+                        } else if is_winner { "Победитель" } else { s.f1_latest_results[i].status.clone() }
+                        v.row_ix(i, ui.Box {
+                            style: if is_winner { winner } else { row_st }
+                            h: ui.Sizing.fixed(if is_winner { 60.0 } else { 52.0 })
+                            gap: 10.0
+                            align: .Center
+                            justify: .SpaceBetween
+                        }) { mut v =>
                             v.row("l", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 10.0, align: .Center }) { mut v =>
-                                v.text_box("pos", "${s.f1_latest_results[i].position}", ui.Sizing.fixed(18.0), ui.Sizing.hug(), pos_num_st)
-                                player_photo_avatar(mut v, "dm", s.f1_latest_results[i].driver_name, s.image_for_url(hurl), 34.0, tcol, fp)
+                                v.text_box("pos", "P${s.f1_latest_results[i].position}", ui.Sizing.fixed(26.0), ui.Sizing.hug(), pos_num_st)
+                                player_photo_avatar(mut v, "dm", s.f1_latest_results[i].driver_name, s.image_for_url(hurl), if is_winner { 44.0 } else { 34.0 }, tcol, fp)
                                 v.col("info", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 2.0 }) { mut v =>
                                     v.text_box("dn", s.f1_latest_results[i].driver_name, ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
                                     v.row("tm_r", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 5.0, align: .Center }) { mut v =>
-                                        v.rect("tdot", ui.Box { w: ui.Sizing.fixed(7.0), h: ui.Sizing.fixed(7.0), style: dot_st })
+                                        v.rect("tdot", ui.Box { w: ui.Sizing.fixed(12.0), h: ui.Sizing.fixed(3.0), style: dot_st })
                                         v.text_box("tn", s.f1_latest_results[i].constructor_name, ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
                                     }
                                 }
@@ -862,46 +741,37 @@ priv fn draw_f1_race_result_table(
 ) {
     let sub_st = st_subhead(mut v, fp)
     let muted_st = st_muted(mut v, fp)
-    let mono_st = st_mono_stat(mut v, fp)
+    let mono_st = timing_ink(mut v, fp.text, 13.0)
+    let table = timing_group(mut v, fp)
+    let pos_st = timing_ink(mut v, fp.text, 16.0)
+    let pts_st = timing_ink(mut v, fp.text, 14.0)
+    let hdr_st = timing_ink(mut v, fp.text_tertiary, 12.0)
     let tbl_hdr_st = st_table_header(mut v, fp)
-    let tbl_row_st = st_table_row(mut v, fp)
-    let gain_st = v.style(ui.Style { color: .Some(fp.win), font: ui.Font.sized(12.0, ui.FACE_TABULAR_MONO) })
-    let drop_st = v.style(ui.Style { color: .Some(fp.loss), font: ui.Font.sized(12.0, ui.FACE_TABULAR_MONO) })
+    let tbl_row_st = timing_row_style(mut v, fp, false)
+    let lead_st = timing_row_style(mut v, fp, true)
+    let gain_st = timing_ink(mut v, fp.win, 12.0)
+    let drop_st = timing_ink(mut v, fp.loss, 12.0)
     let fl_box_st = v.style(ui.Style {
-        bg: .Some(ui.Color.over_srgb(fp.surface2, color_hex(0xb16cffu32, 1.0), 0.25))
-        border: .Some(color_hex(0xb16cffu32, 0.65))
+        bg: .Some(fp.surface2)
+        border: .Some(fp.fastest)
         border_w: 1.0
-        radius: 999.0
-        corners: ui.CornerShape.Capsule
+        radius: 5.0
         pad: ui.Insets.xy(6.0, 2.0)
     })
-    let fl_txt_col = if fp.scheme is .Dark {
-        color_hex(0xd4b2ffu32, 1.0)
-    } else {
-        color_hex(0x6b21a8u32, 1.0)
-    }
-    let fl_txt_st = v.style(ui.Style {
-        color: .Some(fl_txt_col)
-        font: ui.Font.sized(10.5, ui.FACE_BOLD)
-    })
-
-    v.col(key, ui.Box { w: ui.Sizing.fill(), gap: 6.0 }) { mut v =>
+    let fl_txt_st = v.style(ui.Style { color: .Some(fp.fastest), font: ui.Font.sized(11.5, ui.FACE_BOLD) })
+    v.col(key, ui.Box { w: ui.Sizing.fill(), style: table, gap: 1.0 }) { mut v =>
         v.row("res_hdr", ui.Box { style: tbl_hdr_st, gap: 8.0, align: .Center }) { mut v =>
-            v.text_box("c_pos", "Поз", ui.Sizing.fixed(36.0), ui.Sizing.hug(), muted_st)
+            v.text_box("c_pos", "Поз", ui.Sizing.fixed(40.0), ui.Sizing.hug(), hdr_st)
             v.text_box("c_drv", "Пилот и команда", ui.Sizing.fill(), ui.Sizing.hug(), muted_st)
-            v.text_box("c_grid", "Старт / Δ", ui.Sizing.fixed(82.0), ui.Sizing.hug(), muted_st)
-            v.text_box("c_time", "Время / Статус", ui.Sizing.fixed(130.0), ui.Sizing.hug(), muted_st)
-            v.text_box("c_pts", "Очки", ui.Sizing.fixed(52.0), ui.Sizing.hug(), muted_st)
+            v.text_box("c_grid", "Старт / Δ", ui.Sizing.fixed(82.0), ui.Sizing.hug(), hdr_st)
+            v.text_box("c_time", "Время / Статус", ui.Sizing.fixed(138.0), ui.Sizing.hug(), hdr_st)
+            v.text_box("c_pts", "Очки", ui.Sizing.fixed(56.0), ui.Sizing.hug(), hdr_st)
         }
 
         for ri in 0u64..rows.len() {
             let tcol = f1_team_accent(rows[ri].constructor_id, fp, ri)
             let bar_st = v.style(ui.Style { bg: .Some(tcol), radius: 2.0 })
-            let pos_lbl = if !rows[ri].position_text.is_empty() {
-                rows[ri].position_text.clone()
-            } else {
-                "${rows[ri].position}"
-            }
+            let pos_lbl = if rows[ri].position > 0u64 { "P${rows[ri].position}" } else { rows[ri].position_text.clone() }
             let grid = rows[ri].grid
             let pos = rows[ri].position
             let delta: i64 = if grid > 0u64 && pos > 0u64 {
@@ -912,14 +782,17 @@ priv fn draw_f1_race_result_table(
             let delta_txt = if grid == 0u64 {
                 "Пит"
             } else if delta > 0 {
-                "P$grid (+$delta)"
+                "P$grid ↑+$delta"
             } else if delta < 0 {
-                "P$grid ($delta)"
+                "P$grid ↓$delta"
             } else {
-                "P$grid (0)"
+                "P$grid · 0"
             }
             let delta_st = if delta > 0 { gain_st } else if delta < 0 { drop_st } else { mono_st }
-            let time_lbl = if !rows[ri].time_text.is_empty() {
+            let retired = !rows[ri].status.is_empty() && !f1_is_finished_status(rows[ri].status)
+            let time_lbl = if retired {
+                short_label(rows[ri].status, 17u64)
+            } else if !rows[ri].time_text.is_empty() {
                 rows[ri].time_text.clone()
             } else {
                 rows[ri].status.clone()
@@ -932,11 +805,11 @@ priv fn draw_f1_race_result_table(
             }
             let hurl = s.f1_driver_headshot_url(rows[ri].driver_id, "", rows[ri].driver_name)
 
-            v.row_ix(ri, ui.Box { style: tbl_row_st, gap: 8.0, align: .Center }) { mut v =>
-                v.text_box("pos", pos_lbl, ui.Sizing.fixed(36.0), ui.Sizing.hug(), mono_st)
+            v.row_ix(ri, ui.Box { h: ui.Sizing.fixed(timing_row_height(s) - 1.0), style: if pos == 1u64 { lead_st } else { tbl_row_st }, gap: 8.0, align: .Center }) { mut v =>
+                v.text_box("pos", pos_lbl, ui.Sizing.fixed(40.0), ui.Sizing.hug(), pos_st)
                 v.row("drv", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.hug(), gap: 8.0, align: .Center }) { mut v =>
-                    v.rect("tb", ui.Box { w: ui.Sizing.fixed(4.0), h: ui.Sizing.fixed(26.0), style: bar_st })
-                    player_photo_avatar(mut v, "rav", rows[ri].driver_name, s.image_for_url(hurl), 28.0, tcol, fp)
+                    v.rect("tb", ui.Box { w: ui.Sizing.fixed(3.0), h: ui.Sizing.fixed(26.0), style: bar_st })
+                    player_photo_avatar(mut v, "rav", rows[ri].driver_name, s.image_for_url(hurl), 30.0, tcol, fp)
                     v.col("dn", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 1.0 }) { mut v =>
                         v.row("top", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 6.0, align: .Center }) { mut v =>
                             v.text_box("n", rows[ri].driver_name, ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
@@ -950,8 +823,8 @@ priv fn draw_f1_race_result_table(
                     }
                 }
                 v.text_box("gd", delta_txt, ui.Sizing.fixed(82.0), ui.Sizing.hug(), delta_st)
-                v.text_box("tm", time_lbl, ui.Sizing.fixed(130.0), ui.Sizing.hug(), mono_st)
-                v.text_box("pt", fmt_f64_fixed(rows[ri].points, 0u64), ui.Sizing.fixed(52.0), ui.Sizing.hug(), mono_st)
+                v.text_box("tm", time_lbl, ui.Sizing.fixed(138.0), ui.Sizing.hug(), if retired { drop_st } else { mono_st })
+                v.text_box("pt", fmt_f64_fixed(rows[ri].points, 0u64), ui.Sizing.fixed(56.0), ui.Sizing.hug(), pts_st)
             }
         }
     }
@@ -965,17 +838,18 @@ priv fn draw_f1_qualifying_table(
 ) {
     let sub_st = st_subhead(mut v, fp)
     let muted_st = st_muted(mut v, fp)
-    let mono_st = st_mono_stat(mut v, fp)
+    let mono_st = timing_ink(mut v, fp.text, 13.0)
+    let hdr_st = timing_ink(mut v, fp.text_tertiary, 12.0)
     let tbl_hdr_st = st_table_header(mut v, fp)
-    let tbl_row_st = st_table_row(mut v, fp)
-
-    v.col("quali_tbl", ui.Box { w: ui.Sizing.fill(), gap: 6.0 }) { mut v =>
+    let tbl_row_st = timing_row_style(mut v, fp, false)
+    let table = timing_group(mut v, fp)
+    v.col("quali_tbl", ui.Box { w: ui.Sizing.fill(), gap: 1.0, style: table }) { mut v =>
         v.row("q_hdr", ui.Box { style: tbl_hdr_st, gap: 8.0, align: .Center }) { mut v =>
             v.text_box("c_pos", "Поз", ui.Sizing.fixed(36.0), ui.Sizing.hug(), muted_st)
             v.text_box("c_drv", "Пилот и команда", ui.Sizing.fill(), ui.Sizing.hug(), muted_st)
-            v.text_box("c_q1", "Q1", ui.Sizing.fixed(86.0), ui.Sizing.hug(), muted_st)
-            v.text_box("c_q2", "Q2", ui.Sizing.fixed(86.0), ui.Sizing.hug(), muted_st)
-            v.text_box("c_q3", "Q3", ui.Sizing.fixed(86.0), ui.Sizing.hug(), muted_st)
+            v.text_box("c_q1", "Q1", ui.Sizing.fixed(86.0), ui.Sizing.hug(), hdr_st)
+            v.text_box("c_q2", "Q2", ui.Sizing.fixed(86.0), ui.Sizing.hug(), hdr_st)
+            v.text_box("c_q3", "Q3", ui.Sizing.fixed(86.0), ui.Sizing.hug(), hdr_st)
         }
         for qi in 0u64..rows.len() {
             let tcol = f1_team_accent(rows[qi].constructor_id, fp, qi)
@@ -984,11 +858,11 @@ priv fn draw_f1_qualifying_table(
             let q2 = if !rows[qi].q2.is_empty() { rows[qi].q2.clone() } else { "—" }
             let q3 = if !rows[qi].q3.is_empty() { rows[qi].q3.clone() } else { "—" }
             let hurl = s.f1_driver_headshot_url(rows[qi].driver_id, "", rows[qi].driver_name)
-            v.row_ix(qi, ui.Box { style: tbl_row_st, gap: 8.0, align: .Center }) { mut v =>
+            v.row_ix(qi, ui.Box { h: ui.Sizing.fixed(timing_row_height(s) - 1.0), style: tbl_row_st, gap: 8.0, align: .Center }) { mut v =>
                 v.text_box("pos", "${rows[qi].position}", ui.Sizing.fixed(36.0), ui.Sizing.hug(), mono_st)
                 v.row("drv", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.hug(), gap: 8.0, align: .Center }) { mut v =>
-                    v.rect("tb", ui.Box { w: ui.Sizing.fixed(4.0), h: ui.Sizing.fixed(26.0), style: bar_st })
-                    player_photo_avatar(mut v, "qav", rows[qi].driver_name, s.image_for_url(hurl), 28.0, tcol, fp)
+                    v.rect("tb", ui.Box { w: ui.Sizing.fixed(3.0), h: ui.Sizing.fixed(26.0), style: bar_st })
+                    player_photo_avatar(mut v, "qav", rows[qi].driver_name, s.image_for_url(hurl), 30.0, tcol, fp)
                     v.col("dn", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 1.0 }) { mut v =>
                         v.text_box("n", rows[qi].driver_name, ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
                         v.text_box("cn", rows[qi].constructor_name, ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
@@ -1005,14 +879,16 @@ priv fn draw_f1_qualifying_table(
 priv fn draw_f1_calendar(s: AppState, fp: Palette, mut v: ui.View<Msg>) {
     let card_click_st = st_card_clickable(mut v, fp)
     let card_sel_st = v.style(ui.Style {
-        bg: .Some(ui.Color.over_srgb(fp.surface1, fp.accent, 0.12))
-        border: .Some(fp.accent)
-        border_w: 1.5
+        bg: .Some(fp.accent_soft)
+        border: .Some(fp.border_tint)
+        hover_border: .Some(fp.accent)
+        border_w: 1.0
         radius: 14.0
         squircle: true
         pad: ui.Insets.all(14.0)
     })
-    let raised_st = st_card_raised(mut v, fp)
+    let raised_st = st_card(mut v, fp)
+    let red = v.style(ui.Style { bg: .Some(fp.racing_red), radius: 1.0 })
     let head_st = st_heading(mut v, fp)
     let sub_st = st_subhead(mut v, fp)
     let body_st = st_body(mut v, fp)
@@ -1036,10 +912,13 @@ priv fn draw_f1_calendar(s: AppState, fp: Palette, mut v: ui.View<Msg>) {
 
     let tz = s.settings.timezone.clone()
 
-    // 1. Season Calendar Grid (3 columns)
-    section_header(mut v, "cal_hdr", "Календарь сезона ${s.selected_f1_season}", "Выберите Гран-при, чтобы загрузить расписание, гонку, квалификацию и спринт", fp)
-
-    v.grid("cal_grid", ui.Box { gap: 10.0 }, [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }]) { mut v =>
+    v.row("calendar_title", ui.Box { gap: 14.0, align: .Center }) { mut v =>
+        v.text_box("title", "Календарь сезона ${s.selected_f1_season}", ui.Sizing.fill(), ui.Sizing.hug(), head_st)
+        draw_competition_motif_canvas(mut v, "ticks", .F1, 154.0, 40.0, fp)
+    }
+    let track = ui.GridTrack.Fr { n: 1.0 }
+    let cols: Vec<ui.GridTrack> = if v.vp().w < 1240.0 { [track, track] } else { [track, track, track] }
+    v.grid("cal_grid", ui.Box { gap: 10.0 }, cols) { mut v =>
         for i in 0u64..s.f1_calendar.len() {
             let round = s.f1_calendar[i].round
             let is_sel = round == s.selected_f1_round
@@ -1053,19 +932,18 @@ priv fn draw_f1_calendar(s: AppState, fp: Palette, mut v: ui.View<Msg>) {
                 tz,
             )
 
-            v.col_ix(i, ui.Box { style: if is_sel { card_sel_st } else { card_click_st }, gap: 6.0 }) { mut v =>
+            v.row_ix(i, ui.Box { style: if is_sel { card_sel_st } else { card_click_st }, gap: 10.0, align: .Center }) { mut v =>
                 v.on_click(Msg.SelectF1Round(round))
-                v.row("top", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
-                    pill_badge(mut v, "r", "Этап $round", fp, if is_sel { .Accent } else { .Neutral })
-                    v.row("rt", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 6.0, align: .Center }) { mut v =>
-                        if is_past {
-                            pill_badge(mut v, "done", "Завершён", fp, .Win)
-                        }
-                        pill_badge(mut v, "cc", code, fp, .Neutral)
+                if is_sel { v.rect("marker", ui.Box { w: ui.Sizing.fixed(3.0), h: ui.Sizing.fixed(74.0), style: red }) }
+                v.col("round", ui.Box { w: ui.Sizing.fill(), gap: 5.0 }) { mut v =>
+                    v.row("top", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
+                        pill_badge(mut v, "r", "Этап $round  ·  $code", fp, if is_sel { .Accent } else { .Neutral })
+                        if is_past { v.text_box("past", "Прошедший этап", ui.Sizing.hug(), ui.Sizing.hug(), muted_st) }
                     }
+                    v.text("name", gp_ru, sub_st)
+                    v.text("circ", s.f1_calendar[i].circuit_name, muted_st)
+                    v.text("time", race_local, mono_st)
                 }
-                v.text("name", gp_ru, sub_st)
-                v.text("circ", "${s.f1_calendar[i].circuit_name} · $race_local", muted_st)
             }
         }
     }
@@ -1227,10 +1105,14 @@ priv fn draw_f1_standings(s: AppState, fp: Palette, mut v: ui.View<Msg>) {
     let head_st = st_heading(mut v, fp)
     let sub_st = st_subhead(mut v, fp)
     let muted_st = st_muted(mut v, fp)
-    let mono_st = st_mono_stat(mut v, fp)
+    let mono_st = timing_ink(mut v, fp.text, 13.0)
+    let hdr_st = timing_ink(mut v, fp.text_tertiary, 12.0)
+    let position_st = timing_ink(mut v, fp.text, 16.0)
+    let lead_st = timing_row_style(mut v, fp, true)
+    let rule = st_divider(mut v, fp)
     let prim_st = st_btn_primary(mut v, fp)
     let tbl_hdr_st = st_table_header(mut v, fp)
-    let tbl_row_st = st_table_row(mut v, fp)
+    let tbl_row_st = timing_row_style(mut v, fp, false)
     let star_on_st = v.style(ui.Style {
         bg: .Some(ui.Color.over_srgb(fp.surface2, fp.warning, 0.22))
         border: .Some(ui.Color.with_alpha(fp.warning, 0.55))
@@ -1309,20 +1191,26 @@ priv fn draw_f1_standings(s: AppState, fp: Palette, mut v: ui.View<Msg>) {
 
     if !s.f1_standings_constructors {
         // Drivers Championship full table + Constructors compact sidebar (both with favorite stars!)
-        v.grid("st_drv_layout", ui.Box { gap: 14.0 }, [ui.GridTrack.Fr { n: 2.0 }, ui.GridTrack.Fr { n: 1.0 }]) { mut v =>
-            v.col("drv_tbl_card", ui.Box { style: card_st, gap: 8.0 }) { mut v =>
-                v.text("h", "Личный зачёт пилотов", head_st)
+        let cols: Vec<ui.GridTrack> = if v.vp().w < 1240.0 { [ui.GridTrack.Fr { n: 1.0 }] } else {
+            [ui.GridTrack.Fr { n: 2.0 }, ui.GridTrack.Fr { n: 1.0 }]
+        }
+        v.grid("st_drv_layout", ui.Box { gap: 14.0 }, cols) { mut v =>
+            v.col("drv_tbl_card", ui.Box { style: card_st, gap: 0.0 }) { mut v =>
+                v.row("head", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                    v.text_box("h", "Личный зачёт пилотов", ui.Sizing.fill(), ui.Sizing.hug(), head_st)
+                    draw_competition_motif_canvas(mut v, "timing", .F1, 148.0, 40.0, fp)
+                }
                 if s.f1_drivers.is_empty() {
                     v.text("empty", "Данные о зачёте пилотов не загружены.", muted_st)
                 } else {
                     let leader_pts = s.f1_drivers[0u64].points
                     v.row("hdr", ui.Box { style: tbl_hdr_st, gap: 8.0, align: .Center }) { mut v =>
-                        v.text_box("p", "#", ui.Sizing.fixed(30.0), ui.Sizing.hug(), muted_st)
+                        v.text_box("p", "#", ui.Sizing.fixed(40.0), ui.Sizing.hug(), hdr_st)
                         v.text_box("d", "Пилот", ui.Sizing.fill(), ui.Sizing.hug(), muted_st)
-                        v.text_box("w", "Поб.", ui.Sizing.fixed(44.0), ui.Sizing.hug(), muted_st)
-                        v.text_box("pts", "Очки", ui.Sizing.fixed(56.0), ui.Sizing.hug(), muted_st)
-                        v.text_box("gap", "Отст.", ui.Sizing.fixed(58.0), ui.Sizing.hug(), muted_st)
-                        v.text_box("fav", "", ui.Sizing.fixed(38.0), ui.Sizing.hug(), muted_st)
+                        v.text_box("w", "Поб.", ui.Sizing.fixed(44.0), ui.Sizing.hug(), hdr_st)
+                        v.text_box("pts", "Очки", ui.Sizing.fixed(56.0), ui.Sizing.hug(), hdr_st)
+                        v.text_box("gap", "Отст.", ui.Sizing.fixed(58.0), ui.Sizing.hug(), hdr_st)
+                        v.text_box("fav", "", ui.Sizing.fixed(38.0), ui.Sizing.hug(), hdr_st)
                     }
                     for i in 0u64..s.f1_drivers.len() {
                         let tcol = f1_team_accent(s.f1_drivers[i].constructor_id, fp, i)
@@ -1332,16 +1220,17 @@ priv fn draw_f1_standings(s: AppState, fp: Palette, mut v: ui.View<Msg>) {
                         let gap_lbl = if i == 0u64 || diff <= 0.0 { "—" } else { "-${fmt_f64_fixed(diff, 0u64)}" }
                         let hurl = s.f1_driver_headshot_url(s.f1_drivers[i].driver_id, s.f1_drivers[i].code, s.f1_drivers[i].full_name)
 
-                        v.row_ix(i, ui.Box { style: tbl_row_st, gap: 8.0, align: .Center }) { mut v =>
-                            v.text_box("pos", "${s.f1_drivers[i].position}", ui.Sizing.fixed(30.0), ui.Sizing.hug(), mono_st)
+                        v.rect("line_$i", ui.Box { h: ui.Sizing.fixed(1.0), style: rule })
+                        v.row_ix(i, ui.Box { h: ui.Sizing.fixed(timing_row_height(s) - 1.0), style: if i == 0u64 { lead_st } else { tbl_row_st }, gap: 8.0, align: .Center }) { mut v =>
+                            v.text_box("pos", "P${s.f1_drivers[i].position}", ui.Sizing.fixed(40.0), ui.Sizing.hug(), position_st)
                             v.row("info", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.hug(), gap: 8.0, align: .Center }) { mut v =>
-                                v.rect("tb", ui.Box { w: ui.Sizing.fixed(4.0), h: ui.Sizing.fixed(28.0), style: bar_st })
+                                v.rect("tb", ui.Box { w: ui.Sizing.fixed(3.0), h: ui.Sizing.fixed(28.0), style: bar_st })
                                 player_photo_avatar(mut v, "sav", s.f1_drivers[i].full_name, s.image_for_url(hurl), 30.0, tcol, fp)
                                 v.col("nm", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 1.0 }) { mut v =>
                                     v.row("n_row", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 6.0, align: .Center }) { mut v =>
                                         v.text_box("fn", s.f1_drivers[i].full_name, ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
                                         if !s.f1_drivers[i].code.is_empty() {
-                                            pill_badge(mut v, "cd", s.f1_drivers[i].code, fp, .Neutral)
+                                            driver_code(mut v, s.f1_drivers[i].code, fp)
                                         }
                                     }
                                     v.text_box("tm", s.f1_drivers[i].constructor_name, ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
@@ -1349,7 +1238,7 @@ priv fn draw_f1_standings(s: AppState, fp: Palette, mut v: ui.View<Msg>) {
                             }
                             v.text_box("wins", "${s.f1_drivers[i].wins}", ui.Sizing.fixed(44.0), ui.Sizing.hug(), mono_st)
                             v.text_box("pts", fmt_f64_fixed(s.f1_drivers[i].points, 0u64), ui.Sizing.fixed(56.0), ui.Sizing.hug(), mono_st)
-                            v.text_box("gap", gap_lbl, ui.Sizing.fixed(58.0), ui.Sizing.hug(), muted_st)
+                            v.text_box("gap", gap_lbl, ui.Sizing.fixed(58.0), ui.Sizing.hug(), mono_st)
                             v.button_box(
                                 "fav",
                                 if is_fav { "★" } else { "☆" },
@@ -1374,12 +1263,12 @@ priv fn draw_f1_standings(s: AppState, fp: Palette, mut v: ui.View<Msg>) {
                 for i in 0u64..s.f1_constructors.len() {
                     let cid = s.f1_constructors[i].constructor_id.clone()
                     let tcol = f1_team_accent(cid, fp, i)
-                    let frac = std.f32.clamp((s.f1_constructors[i].points / max_cpts).to_f32(), 0.06, 1.0)
+                    let frac = std.f32.clamp((s.f1_constructors[i].points / max_cpts).to_f32(), 0.0, 1.0)
                     let bar_st = v.style(ui.Style { bg: .Some(tcol), radius: 3.0 })
                     let is_fav_team = f1_is_favorite_id(s.settings.favorite_f1_teams.view_of(), cid)
                     v.col_ix(i, ui.Box { style: tbl_row_st, gap: 5.0 }) { mut v =>
                         v.row("top", ui.Box { justify: .SpaceBetween, align: .Center, gap: 6.0 }) { mut v =>
-                            v.text_box("nm", "${s.f1_constructors[i].position}. ${s.f1_constructors[i].name}", ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
+                            v.text_box("nm", "${s.f1_constructors[i].position}. ${s.f1_constructors[i].name}", ui.Sizing.fill(), ui.Sizing.hug(), sub_st)
                             v.row("rt", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 6.0, align: .Center }) { mut v =>
                                 v.text_box("pts", fmt_f64_fixed(s.f1_constructors[i].points, 0u64), ui.Sizing.hug(), ui.Sizing.hug(), mono_st)
                                 v.button_box(
@@ -1392,35 +1281,36 @@ priv fn draw_f1_standings(s: AppState, fp: Palette, mut v: ui.View<Msg>) {
                                 )
                             }
                         }
-                        v.rect("prog", ui.Box { w: ui.Sizing.fixed(180.0 * frac), h: ui.Sizing.fixed(5.0), style: bar_st })
+                        if frac > 0.0 { v.rect("prog", ui.Box { w: ui.Sizing.fixed(180.0 * frac), h: ui.Sizing.fixed(5.0), style: bar_st }) }
                     }
                 }
             }
         }
     } else {
         // Constructors Championship full table with favorite team star
-        v.col("con_tbl_card", ui.Box { style: card_st, gap: 8.0 }) { mut v =>
+        v.col("con_tbl_card", ui.Box { style: card_st, gap: 0.0 }) { mut v =>
             v.text("h", "Кубок конструкторов", head_st)
             if s.f1_constructors.is_empty() {
                 v.text("empty", "Данные о Кубке конструкторов не загружены.", muted_st)
             } else {
                 let leader_pts = if s.f1_constructors[0u64].points > 0.0 { s.f1_constructors[0u64].points } else { 1.0 }
                 v.row("hdr", ui.Box { style: tbl_hdr_st, gap: 10.0, align: .Center }) { mut v =>
-                    v.text_box("p", "#", ui.Sizing.fixed(32.0), ui.Sizing.hug(), muted_st)
+                    v.text_box("p", "#", ui.Sizing.fixed(32.0), ui.Sizing.hug(), hdr_st)
                     v.text_box("c", "Команда", ui.Sizing.fill(), ui.Sizing.hug(), muted_st)
-                    v.text_box("bar", "Прогресс", ui.Sizing.fixed(150.0), ui.Sizing.hug(), muted_st)
-                    v.text_box("w", "Победы", ui.Sizing.fixed(60.0), ui.Sizing.hug(), muted_st)
-                    v.text_box("pts", "Очки", ui.Sizing.fixed(60.0), ui.Sizing.hug(), muted_st)
-                    v.text_box("fav", "", ui.Sizing.fixed(38.0), ui.Sizing.hug(), muted_st)
+                    v.text_box("bar", "Прогресс", ui.Sizing.fixed(150.0), ui.Sizing.hug(), hdr_st)
+                    v.text_box("w", "Победы", ui.Sizing.fixed(60.0), ui.Sizing.hug(), hdr_st)
+                    v.text_box("pts", "Очки", ui.Sizing.fixed(60.0), ui.Sizing.hug(), hdr_st)
+                    v.text_box("fav", "", ui.Sizing.fixed(38.0), ui.Sizing.hug(), hdr_st)
                 }
                 for i in 0u64..s.f1_constructors.len() {
                     let cid = s.f1_constructors[i].constructor_id.clone()
                     let tcol = f1_team_accent(cid, fp, i)
                     let strip_st = v.style(ui.Style { bg: .Some(tcol), radius: 2.0 })
                     let track_st = v.style(ui.Style { bg: .Some(fp.surface2), radius: 4.0, pad: ui.Insets.all(1.0) })
-                    let frac = std.f32.clamp((s.f1_constructors[i].points / leader_pts).to_f32(), 0.05, 1.0)
+                    let frac = std.f32.clamp((s.f1_constructors[i].points / leader_pts).to_f32(), 0.0, 1.0)
                     let is_fav_team = f1_is_favorite_id(s.settings.favorite_f1_teams.view_of(), cid)
-                    v.row_ix(i, ui.Box { style: tbl_row_st, gap: 10.0, align: .Center }) { mut v =>
+                    v.rect("line_$i", ui.Box { h: ui.Sizing.fixed(1.0), style: rule })
+                    v.row_ix(i, ui.Box { h: ui.Sizing.fixed(timing_row_height(s) - 1.0), style: if i == 0u64 { lead_st } else { tbl_row_st }, gap: 10.0, align: .Center }) { mut v =>
                         v.text_box("pos", "${s.f1_constructors[i].position}", ui.Sizing.fixed(32.0), ui.Sizing.hug(), mono_st)
                         v.row("info", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.hug(), gap: 10.0, align: .Center }) { mut v =>
                             v.rect("tb", ui.Box { w: ui.Sizing.fixed(5.0), h: ui.Sizing.fixed(26.0), style: strip_st })
@@ -1430,7 +1320,7 @@ priv fn draw_f1_standings(s: AppState, fp: Palette, mut v: ui.View<Msg>) {
                             }
                         }
                         v.row("prog_tr", ui.Box { w: ui.Sizing.fixed(150.0), h: ui.Sizing.fixed(8.0), style: track_st }) { mut v =>
-                            v.rect("fill", ui.Box { w: ui.Sizing.fixed(146.0 * frac), h: ui.Sizing.fixed(6.0), style: strip_st })
+                            if frac > 0.0 { v.rect("fill", ui.Box { w: ui.Sizing.fixed(146.0 * frac), h: ui.Sizing.fixed(6.0), style: strip_st }) }
                         }
                         v.text_box("wins", "${s.f1_constructors[i].wins}", ui.Sizing.fixed(60.0), ui.Sizing.hug(), mono_st)
                         v.text_box("pts", fmt_f64_fixed(s.f1_constructors[i].points, 0u64), ui.Sizing.fixed(60.0), ui.Sizing.hug(), mono_st)
@@ -1457,27 +1347,17 @@ priv fn draw_f1_driver_chips(s: AppState, fp: Palette, mut v: ui.View<Msg>, key:
     let muted_st = st_muted(mut v, fp)
     let chip_idle_st = v.style(ui.Style {
         bg: .Some(fp.surface2)
-        hover_bg: .Some(ui.Color.over_srgb(fp.surface2, fp.text, 0.06))
-        pressed_bg: .Some(ui.Color.over_srgb(fp.surface2, fp.text, 0.12))
-        border: .Some(fp.glass_border)
-        border_w: 1.0
-        radius: 999.0
-        corners: ui.CornerShape.Capsule
-        pad: ui.Insets { left: 4.0, right: 10.0, top: 3.0, bottom: 3.0, specified: true }
+        hover_bg: .Some(fp.surface3)
+        radius: 6.0
+        pad: ui.Insets { left: 5.0, right: 8.0, top: 4.0, bottom: 4.0, specified: true }
     })
-    let chip_act_st = v.style(ui.Style {
-        bg: .Some(fp.accent)
-        hover_bg: .Some(ui.Color.over_srgb(fp.accent, fp.on_accent, 0.08))
-        radius: 999.0
-        corners: ui.CornerShape.Capsule
-        pad: ui.Insets { left: 4.0, right: 10.0, top: 3.0, bottom: 3.0, specified: true }
-    })
+    let chip_act_st = st_selection(mut v, fp)
     let txt_idle_st = v.style(ui.Style {
         color: .Some(fp.text_secondary)
         font: ui.Font.sized(12.0, ui.FACE_MEDIUM)
     })
     let txt_act_st = v.style(ui.Style {
-        color: .Some(fp.on_accent)
+        color: .Some(fp.accent)
         font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD)
     })
 
@@ -1490,7 +1370,7 @@ priv fn draw_f1_driver_chips(s: AppState, fp: Palette, mut v: ui.View<Msg>, key:
     ]
 
     v.col(key, ui.Box { gap: 6.0 }) { mut v =>
-        v.text("hint", "Выберите до 4 пилотов для сравнения:", muted_st)
+        v.text("hint", "Выберите до четырёх пилотов", muted_st)
         v.grid("chips", ui.Box { w: ui.Sizing.fill(), gap: 6.0 }, five_cols) { mut v =>
             for i in 0u64..s.f1_drivers.len() {
                 let dnum = f1_resolve_driver_number(
@@ -1522,7 +1402,7 @@ priv fn draw_f1_driver_chips(s: AppState, fp: Palette, mut v: ui.View<Msg>, key:
                 }) { mut v =>
                     v.on_click(Msg.ToggleF1DriverCompare(eff_num))
                     player_photo_avatar(mut v, "av", s.f1_drivers[i].full_name, s.image_for_url(hurl), 22.0, tcol, fp)
-                    v.text_box("lbl", lbl, ui.Sizing.hug(), ui.Sizing.hug(), if active { txt_act_st } else { txt_idle_st })
+                    v.text_box("lbl", short_label(lbl, 17u64), ui.Sizing.fill(), ui.Sizing.hug(), if active { txt_act_st } else { txt_idle_st })
                 }
             }
         }
@@ -1534,33 +1414,31 @@ priv fn draw_f1_analysis_compare(s: AppState, fp: Palette, mut v: ui.View<Msg>) 
     let head_st = st_heading(mut v, fp)
     let sub_st = st_subhead(mut v, fp)
     let muted_st = st_muted(mut v, fp)
-    let mono_st = st_mono_stat(mut v, fp)
+    let mono_st = timing_ink(mut v, fp.text, 13.0)
     let tbl_hdr_st = st_table_header(mut v, fp)
     let tbl_row_st = st_table_row(mut v, fp)
 
     v.col("cmp_wrap", ui.Box { style: card_st, gap: 12.0 }) { mut v =>
-        v.text("h", "Динамика набора очков в чемпионате (Jolpica)", head_st)
-        draw_f1_driver_chips(s, fp, mut v, "cmp_chips")
+        v.text("h", "Очки по этапам  ·  Jolpica", head_st)
 
         let selected_ids: Vec<str> = []
         let selected_labels: Vec<str> = []
-        for i in 0u64..s.f1_drivers.len() {
-            let dnum = f1_resolve_driver_number(
-                s.f1_drivers[i].driver_id,
-                s.f1_drivers[i].code,
-                s.f1_drivers[i].full_name,
-                s.selected_f1_season,
-                s.f1_openf1_drivers.view_of(),
-            )
-            let eff_num = if dnum > 0u64 { dnum } else { 100u64 + i }
-            if s.selected_f1_drivers.contains(eff_num) {
-                selected_ids.push(s.f1_drivers[i].driver_id.clone())
-                let lbl = if !s.f1_drivers[i].code.is_empty() {
-                    s.f1_drivers[i].code.clone()
-                } else {
-                    s.f1_drivers[i].full_name.clone()
+        for selected in s.selected_f1_drivers {
+            if selected_ids.len() >= 4u64 { break }
+            for i in 0u64..s.f1_drivers.len() {
+                let dnum = f1_resolve_driver_number(
+                    s.f1_drivers[i].driver_id,
+                    s.f1_drivers[i].code,
+                    s.f1_drivers[i].full_name,
+                    s.selected_f1_season,
+                    s.f1_openf1_drivers.view_of(),
+                )
+                let eff_num = if dnum > 0u64 { dnum } else { 100u64 + i }
+                if selected == eff_num {
+                    selected_ids.push(s.f1_drivers[i].driver_id.clone())
+                    selected_labels.push(if s.f1_drivers[i].code.is_empty() { s.f1_drivers[i].full_name.clone() } else { s.f1_drivers[i].code.clone() })
+                    break
                 }
-                selected_labels.push(lbl)
             }
         }
         if selected_ids.is_empty() && !s.f1_drivers.is_empty() {
@@ -1575,7 +1453,16 @@ priv fn draw_f1_analysis_compare(s: AppState, fp: Palette, mut v: ui.View<Msg>) 
                 selected_labels.push(lbl)
             }
         }
-
+        v.row("summary", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+            v.text_box("selected", if s.selected_f1_drivers.is_empty() { "Лидеры" } else { "Выбраны" }, ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
+            for i in 0u64..selected_labels.len() {
+                v.row_ix(i, ui.Box { w: ui.Sizing.hug(), gap: 5.0, align: .Center }) { mut v =>
+                    series_key(mut v, i, chart_color(fp, i))
+                    v.text_box("name", short_label(selected_labels[i], 17u64), ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
+                }
+            }
+        }
+        draw_f1_driver_chips(s, fp, mut v, "cmp_chips")
         if selected_ids.is_empty() {
             v.text("no_sel", "Выберите хотя бы одного пилота выше, чтобы построить график сравнения.", muted_st)
         } else if s.f1_compare_points.is_empty() {
@@ -1587,7 +1474,7 @@ priv fn draw_f1_analysis_compare(s: AppState, fp: Palette, mut v: ui.View<Msg>) 
                 fp,
             )
         } else {
-            let cw = f1_content_width(v) - 36.0
+            let cw = plot_width(v.vp().w, s)
             draw_f1_compare_chart(
                 mut v,
                 "cmp_pts_chart",
@@ -1628,6 +1515,78 @@ priv fn draw_f1_analysis_compare(s: AppState, fp: Palette, mut v: ui.View<Msg>) 
     }
 }
 
+/// Pick one complete lap record per driver so sector values can never be
+/// combined across laps or recovered from an unfiltered dataset.
+priv fn quickest_lap(laps: [sportsdesk.domain.F1LapPoint], driver: u64) -> Option<u64> {
+    let best: Option<u64> = .None
+    for i in 0u64..laps.len() {
+        let seconds = laps[i].duration_s
+        if laps[i].driver_number != driver || !std.f64.is_finite(seconds) || seconds <= 0.0 || seconds > 86_400.0 { continue }
+        if best is .Some(prev) && laps[prev].duration_s <= seconds { continue }
+        best = .Some(i)
+    }
+    best
+}
+
+priv fn lap_sector(lap: sportsdesk.domain.F1LapPoint, sector: u64) -> f64 {
+    match sector {
+        0u64 => lap.sector1_s
+        1u64 => lap.sector2_s
+        _ => lap.sector3_s
+    }
+}
+
+priv fn draw_f1_sectors(s: AppState, p: Palette, mut v: ui.View<Msg>, laps: [sportsdesk.domain.F1LapPoint], drivers: [u64]) {
+    let best: [f64; 3] = [0.0, 0.0, 0.0]
+    let chosen: Vec<u64> = []
+    for driver in drivers {
+        let .Some(i) = quickest_lap(laps, driver) else { continue }
+        chosen.push(i)
+        for j in 0u64..3u64 {
+            let time = lap_sector(laps[i], j)
+            if std.f64.is_finite(time) && time > 0.0 && time <= laps[i].duration_s && (best[j] == 0.0 || time < best[j]) {
+                best[j] = time
+            }
+        }
+    }
+    let label = st_subhead(mut v, p)
+    let note = st_muted(mut v, p)
+    let value = timing_ink(mut v, p.text, 13.0)
+    let muted = timing_ink(mut v, p.text_tertiary, 12.0)
+    let purple = timing_ink(mut v, p.fastest, 13.0)
+    let cell = v.style(ui.Style { bg: .Some(p.surface2), radius: 5.0, pad: ui.Insets.xy(8.0, 5.0) })
+    let edge = v.style(ui.Style { bg: .Some(p.racing_red) })
+    v.col("sectors", ui.Box { gap: 4.0 }) { mut v =>
+        v.row("head", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            v.text_box("key", "Секторы лучшего круга  ·  ◆ минимум в выборке", ui.Sizing.fill(), ui.Sizing.hug(), note)
+            v.text_box("lap", "Круг", ui.Sizing.fixed(100.0), ui.Sizing.hug(), muted)
+            for j in 0u64..3u64 {
+                v.rect("edge_$j", ui.Box { w: ui.Sizing.fixed(2.0), h: ui.Sizing.fixed(12.0), style: edge })
+                v.text_box("s$j", "S${j + 1u64}", ui.Sizing.fixed(104.0), ui.Sizing.hug(), muted)
+            }
+        }
+        for k in 0u64..chosen.len() {
+            let lap = laps[chosen[k]]
+            let (name, _) = f1_driver_meta_by_number(lap.driver_number, s.f1_openf1_drivers.view_of(), s.f1_drivers.view_of(), s.selected_f1_season, p, k)
+            v.row_ix(k, ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                series_key(mut v, k, chart_color(p, k))
+                v.text_box("driver", "$name  ·  ${lap.lap_number}-й круг", ui.Sizing.fill(), ui.Sizing.hug(), label)
+                v.text_box("lap", fmt_lap_time(lap.duration_s), ui.Sizing.fixed(100.0), ui.Sizing.hug(), value)
+                for j in 0u64..3u64 {
+                    let time = lap_sector(lap, j)
+                    let valid = std.f64.is_finite(time) && time > 0.0 && time <= lap.duration_s
+                    let fastest = valid && time == best[j]
+                    let text = if !valid { "—" } else if fastest { "◆ ${fmt_lap_time(time)}" } else { fmt_lap_time(time) }
+                    v.spacer("pad_$j", ui.Sizing.fixed(2.0), ui.Sizing.fixed(1.0))
+                    v.row("s$j", ui.Box { w: ui.Sizing.fixed(104.0), style: cell }) { mut v =>
+                        v.text_box("time", text, ui.Sizing.fill(), ui.Sizing.hug(), if fastest { purple } else if valid { value } else { muted })
+                    }
+                }
+            }
+        }
+    }
+}
+
 priv fn draw_f1_analysis_pace(s: AppState, fp: Palette, mut v: ui.View<Msg>) {
     let card_st = st_card(mut v, fp)
     let head_st = st_heading(mut v, fp)
@@ -1648,38 +1607,22 @@ priv fn draw_f1_analysis_pace(s: AppState, fp: Palette, mut v: ui.View<Msg>) {
             v.text_box("h", "Гоночный темп по кругам (OpenF1)", ui.Sizing.hug(), ui.Sizing.hug(), head_st)
             v.button_box(
                 "clean_toggle",
-                if s.f1_clean_pace_only { "✓ Чистый темп (без SC/питов)" } else { "Все круги" },
+                if s.f1_clean_pace_only { "✓ Чистый темп" } else { "Чистый темп" },
                 ui.Sizing.hug(),
                 ui.Sizing.hug(),
                 if s.f1_clean_pace_only { pill_act } else { pill_idle },
                 Msg.ToggleF1CleanPace,
             )
         }
-
-        // Dynamic driver toggles resolved from OpenF1 `/drivers` (fallback `s.f1_drivers`)
-        let pchip_idle = v.style(ui.Style {
-            bg: .Some(fp.surface2)
-            hover_bg: .Some(ui.Color.over_srgb(fp.surface2, fp.text, 0.06))
-            pressed_bg: .Some(ui.Color.over_srgb(fp.surface2, fp.text, 0.12))
-            border: .Some(fp.glass_border)
-            border_w: 1.0
-            radius: 999.0
-            corners: ui.CornerShape.Capsule
-            pad: ui.Insets { left: 4.0, right: 10.0, top: 3.0, bottom: 3.0, specified: true }
-        })
-        let pchip_act = v.style(ui.Style {
-            bg: .Some(fp.accent)
-            hover_bg: .Some(ui.Color.over_srgb(fp.accent, fp.on_accent, 0.08))
-            radius: 999.0
-            corners: ui.CornerShape.Capsule
-            pad: ui.Insets { left: 4.0, right: 10.0, top: 3.0, bottom: 3.0, specified: true }
-        })
+        v.text("clean_hint", "Чистый темп исключает первые круги, въезды и выезды из боксов и аномально медленные круги относительно медианы.", muted_st)
+        let pchip_idle = v.style(ui.Style { bg: .Some(fp.surface2), hover_bg: .Some(fp.surface3), radius: 6.0, pad: ui.Insets.xy(6.0, 4.0) })
+        let pchip_act = st_selection(mut v, fp)
         let ptxt_idle = v.style(ui.Style {
             color: .Some(fp.text_secondary)
             font: ui.Font.sized(12.0, ui.FACE_MEDIUM)
         })
         let ptxt_act = v.style(ui.Style {
-            color: .Some(fp.on_accent)
+            color: .Some(fp.accent)
             font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD)
         })
         let five_cols: [ui.GridTrack; 5] = [
@@ -1706,12 +1649,78 @@ priv fn draw_f1_analysis_pace(s: AppState, fp: Palette, mut v: ui.View<Msg>) {
                     }) { mut v =>
                         v.on_click(Msg.ToggleF1DriverCompare(dnum))
                         player_photo_avatar(mut v, "pav", dname, s.image_for_url(hurl), 22.0, dcol, fp)
-                        v.text_box("lbl", lbl, ui.Sizing.hug(), ui.Sizing.hug(), if is_on { ptxt_act } else { ptxt_idle })
+                        v.text_box("lbl", short_label(lbl, 17u64), ui.Sizing.fill(), ui.Sizing.hug(), if is_on { ptxt_act } else { ptxt_idle })
                     }
                 }
             }
         }
 
+        if active_laps.is_empty() {
+            v.text("no_laps", "Нет данных по кругам OpenF1 для выбранного этапа.", muted_st)
+        } else {
+            let plot_nums: Vec<u64> = []
+            for dnum in s.selected_f1_drivers {
+                if avail_drivers.contains(dnum) && quickest_lap(active_laps.view_of(), dnum).is_some() { plot_nums.push(dnum) }
+                if plot_nums.len() == 4u64 { break }
+            }
+            if plot_nums.is_empty() {
+                for dnum in avail_drivers {
+                    if quickest_lap(active_laps.view_of(), dnum).is_some() { plot_nums.push(dnum) }
+                    if plot_nums.len() >= 4u64 { break }
+                }
+            }
+
+            let series: Vec<ChartSeries> = []
+            let y_lo: f32 = 1.0e9
+            let y_hi: f32 = 0.0
+            let best_lap_s: f64 = 1.0e9
+
+            for pi in 0u64..plot_nums.len() {
+                let dnum = plot_nums[pi]
+                let drv_laps: Vec<(u64, f64)> = []
+                for l in active_laps {
+                    if l.driver_number == dnum && std.f64.is_finite(l.duration_s) && l.duration_s > 0.0 && l.duration_s <= 86_400.0 {
+                        drv_laps.push((l.lap_number, l.duration_s))
+                    }
+                }
+                drv_laps.sort_by { a, b =>
+                    if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal }
+                }
+                let xs: Vec<f32> = []
+                let vals: Vec<f32> = []
+                for pair in drv_laps {
+                    let df = pair.1.to_f32()
+                    xs.push(pair.0.to_f32())
+                    vals.push(df)
+                    if df < y_lo { y_lo = df }
+                    if df > y_hi { y_hi = df }
+                    if pair.1 < best_lap_s { best_lap_s = pair.1 }
+                }
+                if !vals.is_empty() {
+                    let (lbl, _) = f1_driver_meta_by_number(dnum, s.f1_openf1_drivers.view_of(), s.f1_drivers.view_of(), s.selected_f1_season, fp, pi)
+                    series.push(ChartSeries { label: short_label(lbl, 16u64), color: chart_color(fp, pi), values: vals, xs })
+                }
+            }
+
+            let pit_xs: Vec<f32> = []
+            for pit in s.f1_pits {
+                if plot_nums.contains(pit.driver_number) {
+                    pit_xs.push(pit.lap_number.to_f32())
+                }
+            }
+
+            let eff_lo = if y_lo < 1.0e8 { std.f32.max(0.0, y_lo - 0.5) } else { 80.0 }
+            let eff_hi = if y_hi > eff_lo { y_hi + 0.5 } else { eff_lo + 5.0 }
+            let cw = plot_width(v.vp().w, s)
+            let fl_txt = if best_lap_s < 1.0e8 { fmt_lap_time(best_lap_s) } else { "—" }
+            v.row("best", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                v.text_box("title", "Лучший круг выборки", ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
+                v.text_box("time", fl_txt, ui.Sizing.hug(), ui.Sizing.hug(), mono_st)
+            }
+            draw_f1_sectors(s, fp, mut v, active_laps.view_of(), plot_nums.view_of())
+            draw_line_chart(mut v, "f1_pace_chart", cw, 250.0, fp, series.view_of(), pit_xs.view_of(), eff_lo, eff_hi, "с")
+            v.text("pits_hint", "По горизонтали — номер круга. Пунктиром отмечены пит-стопы (${pit_xs.len()}).", muted_st)
+        }
         // Tyre compound legend using `tyre_badge`
         v.row("tyre_legend", ui.Box { gap: 12.0, align: .Center }) { mut v =>
             v.text_box("tl", "Составы шин:", ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
@@ -1736,76 +1745,6 @@ priv fn draw_f1_analysis_pace(s: AppState, fp: Palette, mut v: ui.View<Msg>) {
                 v.text_box("wl", "Дождевые", ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
             }
         }
-
-        if active_laps.is_empty() {
-            v.text("no_laps", "Нет данных по кругам OpenF1 для выбранного этапа.", muted_st)
-        } else {
-            let plot_nums: Vec<u64> = []
-            for dnum in avail_drivers {
-                if s.selected_f1_drivers.contains(dnum) {
-                    plot_nums.push(dnum)
-                }
-            }
-            if plot_nums.is_empty() {
-                for dnum in avail_drivers {
-                    plot_nums.push(dnum)
-                    if plot_nums.len() >= 4u64 { break }
-                }
-            }
-
-            let series: Vec<ChartSeries> = []
-            let used_hexes: Vec<u32> = []
-            let y_lo: f32 = 1.0e9
-            let y_hi: f32 = 0.0
-            let best_lap_s: f64 = 1.0e9
-
-            for pi in 0u64..plot_nums.len() {
-                let dnum = plot_nums[pi]
-                let drv_laps: Vec<(u64, f64)> = []
-                for l in active_laps {
-                    if l.driver_number == dnum && std.f64.is_finite(l.duration_s) && l.duration_s > 0.0 {
-                        drv_laps.push((l.lap_number, l.duration_s))
-                    }
-                }
-                drv_laps.sort_by { a, b =>
-                    if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal }
-                }
-                let xs: Vec<f32> = []
-                let vals: Vec<f32> = []
-                for pair in drv_laps {
-                    let df = pair.1.to_f32()
-                    xs.push(pair.0.to_f32())
-                    vals.push(df)
-                    if df < y_lo { y_lo = df }
-                    if df > y_hi { y_hi = df }
-                    if pair.1 < best_lap_s { best_lap_s = pair.1 }
-                }
-                if !vals.is_empty() {
-                    let (lbl, _) = f1_driver_meta_by_number(dnum, s.f1_openf1_drivers.view_of(), s.f1_drivers.view_of(), s.selected_f1_season, fp, pi)
-                    let raw_rgb = f1_driver_rgb_by_number(dnum, s.f1_openf1_drivers.view_of(), s.f1_drivers.view_of(), s.selected_f1_season)
-                    let col = f1_pick_pace_curve_color(raw_rgb, fp, mut used_hexes, pi)
-                    series.push(ChartSeries { label: lbl, color: col, values: vals, xs })
-                }
-            }
-
-            let pit_xs: Vec<f32> = []
-            for pit in s.f1_pits {
-                if plot_nums.contains(pit.driver_number) {
-                    pit_xs.push(pit.lap_number.to_f32())
-                }
-            }
-
-            let eff_lo = if y_lo < 1.0e8 { std.f32.max(0.0, y_lo - 0.5) } else { 80.0 }
-            let eff_hi = if y_hi > eff_lo { y_hi + 0.5 } else { eff_lo + 5.0 }
-            let cw = f1_content_width(v) - 36.0
-            draw_line_chart(mut v, "f1_pace_chart", cw, 250.0, fp, series.view_of(), pit_xs.view_of(), eff_lo, eff_hi, "с")
-
-            v.row("pace_foot", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
-                let fl_txt = if best_lap_s < 1.0e8 { fmt_lap_time(best_lap_s) } else { "—" }
-                v.text_box("fl", "Лучший круг выборки: $fl_txt", ui.Sizing.hug(), ui.Sizing.hug(), mono_st)
-                v.text_box("pits_hint", "Пунктир: пит-стопы (${pit_xs.len()})", ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
-            }
-        }
     }
 }
 
@@ -1814,7 +1753,7 @@ priv fn draw_f1_analysis_session(s: AppState, fp: Palette, mut v: ui.View<Msg>) 
     let head_st = st_heading(mut v, fp)
     let sub_st = st_subhead(mut v, fp)
     let muted_st = st_muted(mut v, fp)
-    let mono_st = st_mono_stat(mut v, fp)
+    let mono_st = timing_ink(mut v, fp.text, 13.0)
     let tbl_hdr_st = st_table_header(mut v, fp)
     let tbl_row_st = st_table_row(mut v, fp)
 
@@ -1829,7 +1768,11 @@ priv fn draw_f1_analysis_session(s: AppState, fp: Palette, mut v: ui.View<Msg>) 
             for st in s.f1_stints {
                 if st.lap_end > total_laps { total_laps = st.lap_end }
             }
-            let bar_w = f1_content_width(v) - 48.0
+            let bar_w = plot_width(v.vp().w, s)
+            v.row("lap_range", ui.Box { w: ui.Sizing.fixed(bar_w), justify: .SpaceBetween }) { mut v =>
+                v.text_box("first", "Круг 1", ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
+                v.text_box("last", "Круг $total_laps", ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
+            }
             for di in 0u64..stint_drivers.len() {
                 let dnum = stint_drivers[di]
                 let (dlbl, tcol) = f1_driver_meta_by_number(dnum, s.f1_openf1_drivers.view_of(), s.f1_drivers.view_of(), s.selected_f1_season, fp, di)
@@ -1846,7 +1789,7 @@ priv fn draw_f1_analysis_session(s: AppState, fp: Palette, mut v: ui.View<Msg>) 
                         v.rect("dot", ui.Box { w: ui.Sizing.fixed(8.0), h: ui.Sizing.fixed(8.0), style: dot_st })
                         player_photo_avatar(mut v, "stav", dname, s.image_for_url(hurl), 24.0, tcol, fp)
                         v.text_box("nm", dlbl, ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
-                        v.text_box("cnt", "${drv_stints.len()} стинт.", ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
+                        v.text_box("cnt", sportsdesk.domain.count_ru(drv_stints.len(), "стинт", "стинта", "стинтов"), ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
                     }
                     draw_stint_bars(mut v, "sb_$di", bar_w, fp, drv_stints.view_of(), total_laps)
                 }
@@ -1892,7 +1835,7 @@ priv fn draw_f1_analysis_session(s: AppState, fp: Palette, mut v: ui.View<Msg>) 
 }
 
 priv fn draw_f1_analysis_round_bar(s: AppState, fp: Palette, mut v: ui.View<Msg>) {
-    let card_st = st_card(mut v, fp)
+    let card_st = st_inset(mut v, fp)
     let sub_st = st_subhead(mut v, fp)
     let muted_st = st_muted(mut v, fp)
     let pill_idle = st_pill(mut v, fp)
@@ -2069,7 +2012,6 @@ priv fn draw_f1_analysis(s: AppState, fp: Palette, mut v: ui.View<Msg>) {
 /// with its distinct crimson-red `.F1` accent identity.
 pub fn draw_f1_view(s: AppState, _p: Palette, mut v: ui.View<Msg>) {
     let fp = palette(s.current_scheme(), .F1)
-    let title_st = st_title(mut v, fp)
     let muted_st = st_muted(mut v, fp)
     let pill_idle = st_pill(mut v, fp)
     let pill_act = st_pill_active(mut v, fp)
@@ -2077,56 +2019,45 @@ pub fn draw_f1_view(s: AppState, _p: Palette, mut v: ui.View<Msg>) {
     let div_st = st_divider(mut v, fp)
     let gap = density_gap(s)
 
-    let tab_title = match s.f1_tab {
-        .Overview => "Обзор"
-        .Calendar => "Календарь"
-        .Standings => "Зачёты"
-        .Analysis => "Анализ"
-    }
-
     v.col("f1_view", ui.Box { gap }) { mut v =>
-        // Clean red underline sub-tabs matching f1-dark.png
-        v.col("f1_subtabs_wrap", ui.Box { w: ui.Sizing.fill(), gap: 0.0 }) { mut v =>
-            v.row("f1_subtabs", ui.Box { gap: 20.0, align: .Center }) { mut v =>
-                draw_underline_tab(mut v, "ft_ov", "Обзор", s.f1_tab is .Overview, fp, Msg.SetF1Tab(.Overview))
-                draw_underline_tab(mut v, "ft_cal", "Календарь", s.f1_tab is .Calendar, fp, Msg.SetF1Tab(.Calendar))
-                draw_underline_tab(mut v, "ft_st", "Зачёты", s.f1_tab is .Standings, fp, Msg.SetF1Tab(.Standings))
-                draw_underline_tab(mut v, "ft_an", "Анализ", s.f1_tab is .Analysis, fp, Msg.SetF1Tab(.Analysis))
+        v.col("f1_subtabs_wrap", ui.Box { w: ui.Sizing.fill() }) { mut v =>
+            v.row("navigation", ui.Box { justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
+                v.row("f1_subtabs", ui.Box { w: ui.Sizing.hug(), gap: 16.0, align: .Center }) { mut v =>
+                    draw_underline_tab(mut v, "ft_ov", "Обзор", s.f1_tab is .Overview, fp, Msg.SetF1Tab(.Overview))
+                    draw_underline_tab(mut v, "ft_cal", "Календарь", s.f1_tab is .Calendar, fp, Msg.SetF1Tab(.Calendar))
+                    draw_underline_tab(mut v, "ft_st", "Зачёты", s.f1_tab is .Standings, fp, Msg.SetF1Tab(.Standings))
+                    draw_underline_tab(mut v, "ft_an", "Анализ", s.f1_tab is .Analysis, fp, Msg.SetF1Tab(.Analysis))
+                }
+                v.row("season_pills", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 8.0, align: .Center }) { mut v =>
+                    v.text_box("slbl", "Сезон", ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
+                    v.button_box(
+                        "s2026",
+                        "2026",
+                        ui.Sizing.hug(),
+                        ui.Sizing.hug(),
+                        if s.selected_f1_season == "2026" { pill_act } else { pill_idle },
+                        Msg.SelectF1Season("2026"),
+                    )
+                    v.button_box(
+                        "s2025",
+                        "2025",
+                        ui.Sizing.hug(),
+                        ui.Sizing.hug(),
+                        if s.selected_f1_season == "2025" { pill_act } else { pill_idle },
+                        Msg.SelectF1Season("2025"),
+                    )
+                    v.button_box(
+                        "s2024",
+                        "2024",
+                        ui.Sizing.hug(),
+                        ui.Sizing.hug(),
+                        if s.selected_f1_season == "2024" { pill_act } else { pill_idle },
+                        Msg.SelectF1Season("2024"),
+                    )
+                    v.button_box("f1_refresh", "Обновить", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.RefreshNow)
+                }
             }
             v.rect("f1_tab_div", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.fixed(1.0), style: div_st })
-        }
-
-        // Section heading + Season Picker (`2026`, `2025`, `2024`) + `Обновить данные`
-        v.row("f1_hdr", ui.Box { justify: .SpaceBetween, align: .Center, gap: 12.0 }) { mut v =>
-            v.text_box("t", tab_title, ui.Sizing.hug(), ui.Sizing.hug(), title_st)
-            v.row("season_pills", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 8.0, align: .Center }) { mut v =>
-                v.text_box("slbl", "Сезон", ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
-                v.button_box(
-                    "s2026",
-                    "2026",
-                    ui.Sizing.hug(),
-                    ui.Sizing.hug(),
-                    if s.selected_f1_season == "2026" { pill_act } else { pill_idle },
-                    Msg.SelectF1Season("2026"),
-                )
-                v.button_box(
-                    "s2025",
-                    "2025",
-                    ui.Sizing.hug(),
-                    ui.Sizing.hug(),
-                    if s.selected_f1_season == "2025" { pill_act } else { pill_idle },
-                    Msg.SelectF1Season("2025"),
-                )
-                v.button_box(
-                    "s2024",
-                    "2024",
-                    ui.Sizing.hug(),
-                    ui.Sizing.hug(),
-                    if s.selected_f1_season == "2024" { pill_act } else { pill_idle },
-                    Msg.SelectF1Season("2024"),
-                )
-                v.button_box("f1_refresh", "Обновить данные", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.RefreshNow)
-            }
         }
 
         // Active sub-tab body

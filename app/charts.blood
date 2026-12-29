@@ -50,6 +50,72 @@ priv fn map_y(y: f32, y_min: f32, y_max: f32, pad_t: f32, plot_h: f32) -> f32 {
     pad_t + (1.0 - ui.clamp01(t)) * plot_h
 }
 
+/// Sample both endpoints exactly, including when the step is not integral.
+priv fn sampled_index(i: u64, count: u64, available: u64) -> u64 {
+    if count < 2u64 || available < 2u64 { return 0u64 }
+    i * (available - 1u64) / (count - 1u64)
+}
+
+priv fn paint_series_mark(mut c: ui.canvas.Ctx, pt: ui.canvas.Pt, slot: u64, ink: ui.Color) {
+    let pen = ui.canvas.StrokeStyle { width: 2.0, ink, caps: ui.CAP_ROUND }
+    let top = ui.canvas.Pt.new(pt.x, pt.y - 4.0)
+    let bottom = ui.canvas.Pt.new(pt.x, pt.y + 4.0)
+    let left = ui.canvas.Pt.new(pt.x - 4.0, pt.y)
+    let right = ui.canvas.Pt.new(pt.x + 4.0, pt.y)
+    match slot % 4u64 {
+        0u64 => c.arc(pt, 3.0, 0.0, std.f32.TAU, pen)
+        1u64 => {
+            let a = ui.canvas.Pt.new(left.x, bottom.y)
+            let b = ui.canvas.Pt.new(right.x, bottom.y)
+            c.line(a, top, pen)
+            c.line(top, b, pen)
+            c.line(b, a, pen)
+        }
+        2u64 => {
+            c.line(left, top, pen)
+            c.line(top, right, pen)
+            c.line(right, bottom, pen)
+            c.line(bottom, left, pen)
+        }
+        _ => {
+            c.line(top, bottom, pen)
+            c.line(left, right, pen)
+        }
+    }
+}
+
+priv fn series_key<Msg>(mut v: ui.View<Msg>, slot: u64, ink: ui.Color) {
+    v.canvas_static("sw", ui.Size { w: 12.0, h: 12.0 }) { mut c =>
+        paint_series_mark(mut c, ui.canvas.Pt.new(6.0, 6.0), slot, ink)
+    }
+}
+
+// At most 200 connections and eight four-stroke marks on an independent canvas.
+priv fn paint_series(
+    mut c: ui.canvas.Ctx, xs: [f32], ys: [f32], x0: f32, x1: f32, y0: f32, y1: f32,
+    area: ui.Rect, ink: ui.Color, slot: u64,
+) {
+    let valid: Vec<u64> = []
+    for i in 0u64..std.num.min(xs.len(), ys.len()) {
+        if std.f32.is_finite(xs[i]) && std.f32.is_finite(ys[i]) { valid.push(i) }
+    }
+    let count = std.num.min(valid.len(), 201u64)
+    let markers = std.num.min(count, 8u64)
+    let pen = ui.canvas.StrokeStyle { width: 2.2, ink, caps: ui.CAP_ROUND }
+    let prev = ui.canvas.Pt.new(0.0, 0.0)
+    let marker = 0u64
+    for i in 0u64..count {
+        let idx = valid[sampled_index(i, count, valid.len())]
+        let pt = ui.canvas.Pt.new(map_x(xs[idx], x0, x1, area.x, area.w), map_y(ys[idx], y0, y1, area.y, area.h))
+        if i > 0u64 { c.line(prev, pt, pen) }
+        if marker < markers && i == sampled_index(marker, markers, count) {
+            paint_series_mark(mut c, pt, slot, ink)
+            marker += 1u64
+        }
+        prev = pt
+    }
+}
+
 priv fn render_line_chart_legend_item<Msg>(
     mut v: ui.View<Msg>,
     si: u64,
@@ -58,9 +124,11 @@ priv fn render_line_chart_legend_item<Msg>(
     muted_st: ui.StyleId,
     mono_st: ui.StyleId,
 ) {
-    let swatch_st = v.style(ui.Style { bg: .Some(series[si].color), radius: 999.0, corners: ui.CornerShape.Circle })
-    let last_txt = if !series[si].values.is_empty() {
-        let lv = series[si].values[series[si].values.len() - 1u64]
+    let last = for i in 0u64..std.num.min(series[si].xs.len(), series[si].values.len()) {
+        let j = std.num.min(series[si].xs.len(), series[si].values.len()) - i - 1u64
+        if std.f32.is_finite(series[si].values[j]) && std.f32.is_finite(series[si].xs[j]) { break Option.Some(series[si].values[j]) }
+    } else { .None }
+    let last_txt = if last is .Some(lv) {
         if y_unit.is_empty() {
             fmt_f64_fixed(lv.to_f64(), 2u64)
         } else {
@@ -70,7 +138,7 @@ priv fn render_line_chart_legend_item<Msg>(
         "—"
     }
     v.row_ix(si, ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 6.0, align: .Center }) { mut v =>
-        v.rect("sw", ui.Box { w: ui.Sizing.fixed(8.0), h: ui.Sizing.fixed(8.0), style: swatch_st })
+        series_key(mut v, si, series[si].color)
         v.text_box("lbl", series[si].label, ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
         v.text_box("val", last_txt, ui.Sizing.hug(), ui.Sizing.hug(), mono_st)
     }
@@ -137,7 +205,7 @@ pub fn draw_line_chart<Msg>(
         v.stack("plot", ui.Box { w: ui.Sizing.fixed(safe_w), h: ui.Sizing.fixed(safe_h), style: plot_st }) { mut v =>
             // Layer 0: gridlines (5 strokes) + pit-stop dashed lines (<= 24 strokes) = max 29 strokes.
             v.canvas_static("grid", ui.Size { w: safe_w, h: safe_h }) { mut c =>
-                let grid_ink = ui.Color.with_alpha(p.border_strong, 0.55)
+                let grid_ink = ui.Color.with_alpha(p.control_edge, 0.55)
                 let grid_st = ui.canvas.StrokeStyle { width: 1.0, ink: grid_ink }
                 for gi in 0u64..5u64 {
                     let frac = gi.to_f32() / 4.0
@@ -161,63 +229,17 @@ pub fn draw_line_chart<Msg>(
                 }
             }
 
-            // Layers 1..N: one dedicated canvas per series so each series stays <= 201 strokes (< 256).
+            let area = ui.Rect.new(pad_l, pad_t, plot_w, plot_h)
             for si in 0u64..max_series {
                 v.canvas_static("s$si", ui.Size { w: safe_w, h: safe_h }) { mut c =>
-                    let n = if series[si].xs.len() < series[si].values.len() {
-                        series[si].xs.len()
-                    } else {
-                        series[si].values.len()
-                    }
-                    let scol = series[si].color
-                    if n >= 2u64 {
-                        let step: u64 = if n > 200u64 { (n + 199u64) / 200u64 } else { 1u64 }
-                        let line_st = ui.canvas.StrokeStyle {
-                            width: 2.2
-                            ink: scol
-                            caps: ui.CAP_ROUND
-                        }
-                        let has_prev = false
-                        let prev = ui.canvas.Pt.new(0.0, 0.0)
-                        let idx: u64 = 0u64
-                        let emitted: u64 = 0u64
-                        while idx < n && emitted < 200u64 {
-                            let xv = series[si].xs[idx]
-                            let yv = series[si].values[idx]
-                            if std.f32.is_finite(xv) && std.f32.is_finite(yv) {
-                                let pt = ui.canvas.Pt.new(
-                                    map_x(xv, x_min, x_max, pad_l, plot_w),
-                                    map_y(yv, eff_y_min, eff_y_max, pad_t, plot_h),
-                                )
-                                if has_prev {
-                                    c.line(prev, pt, line_st)
-                                    emitted += 1u64
-                                }
-                                prev = pt
-                                has_prev = true
-                            }
-                            idx += step
-                        }
-                        if has_prev {
-                            let dot_st = ui.canvas.StrokeStyle { width: 3.0, ink: scol }
-                            c.arc(prev, 2.5, 0.0, std.f32.TAU, dot_st)
-                        }
-                    } else if n == 1u64 {
-                        let xv = series[si].xs[0u64]
-                        let yv = series[si].values[0u64]
-                        if std.f32.is_finite(xv) && std.f32.is_finite(yv) {
-                            let pt = ui.canvas.Pt.new(
-                                map_x(xv, x_min, x_max, pad_l, plot_w),
-                                map_y(yv, eff_y_min, eff_y_max, pad_t, plot_h),
-                            )
-                            let dot_st = ui.canvas.StrokeStyle { width: 4.0, ink: scol }
-                            c.arc(pt, 3.0, 0.0, std.f32.TAU, dot_st)
-                        }
-                    }
+                    paint_series(mut c, series[si].xs, series[si].values, x_min, x_max, eff_y_min, eff_y_max, area, series[si].color, si)
                 }
             }
         }
-
+        v.row("x_axis", ui.Box { w: ui.Sizing.fixed(safe_w), justify: .SpaceBetween }) { mut v =>
+            v.text_box("start", fmt_f64_fixed(x_min.to_f64(), 0u64), ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
+            v.text_box("end", fmt_f64_fixed(x_max.to_f64(), 0u64), ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
+        }
         // Legend below chart (4-column grid when > 4 series to prevent horizontal overflow)
         if max_series > 4u64 {
             let legend_cols: [ui.GridTrack; 4] = [
@@ -275,6 +297,7 @@ priv fn build_xg_steps(shots: [sportsdesk.domain.ShotPoint], home_id: str, want_
 priv fn paint_xg_steps(
     mut c: ui.canvas.Ctx,
     steps: [XgStep],
+    start: u64,
     color: ui.Color,
     goal_ring: ui.Color,
     max_min: f32,
@@ -287,30 +310,30 @@ priv fn paint_xg_steps(
     let line_st = ui.canvas.StrokeStyle { width: 2.4, ink: color, caps: ui.CAP_ROUND }
     let goal_fill = ui.canvas.StrokeStyle { width: 6.0, ink: color }
     let goal_halo = ui.canvas.StrokeStyle { width: 1.8, ink: goal_ring }
-    let prev_x = map_x(0.0, 0.0, max_min, pad_l, plot_w)
-    let prev_y = map_y(0.0, 0.0, max_xg, pad_t, plot_h)
-
-    // Cap at 100 shots -> <= 201 step lines + <= 20 goal dots = max 241 strokes (< 256).
-    let limit = if steps.len() > 100u64 { 100u64 } else { steps.len() }
-    let goals_drawn: u64 = 0u64
-    for i in 0u64..limit {
+    // The last event of the previous batch anchors this batch's horizontal run.
+    let prev_min = if start > 0u64 { steps[start - 1u64].minute } else { 0.0 }
+    let prev_xg = if start > 0u64 { steps[start - 1u64].cum_xg } else { 0.0 }
+    let prev_x = map_x(prev_min, 0.0, max_min, pad_l, plot_w)
+    let prev_y = map_y(prev_xg, 0.0, max_xg, pad_t, plot_h)
+    let limit = std.num.min(start + 60u64, steps.len())
+    for i in start..limit {
         let st = steps[i]
         let nx = map_x(st.minute, 0.0, max_min, pad_l, plot_w)
         let ny = map_y(st.cum_xg, 0.0, max_xg, pad_t, plot_h)
         // Horizontal run to shot minute, then vertical step up.
         c.line(ui.canvas.Pt.new(prev_x, prev_y), ui.canvas.Pt.new(nx, prev_y), line_st)
         c.line(ui.canvas.Pt.new(nx, prev_y), ui.canvas.Pt.new(nx, ny), line_st)
-        if st.is_goal && goals_drawn < 20u64 {
+        if st.is_goal {
             let gp = ui.canvas.Pt.new(nx, ny)
             c.arc(gp, 3.0, 0.0, std.f32.TAU, goal_fill)
             c.arc(gp, 5.2, 0.0, std.f32.TAU, goal_halo)
-            goals_drawn += 1u64
         }
         prev_x = nx
         prev_y = ny
     }
-    let end_x = map_x(max_min, 0.0, max_min, pad_l, plot_w)
-    c.line(ui.canvas.Pt.new(prev_x, prev_y), ui.canvas.Pt.new(end_x, prev_y), line_st)
+    if limit == steps.len() {
+        c.line(ui.canvas.Pt.new(prev_x, prev_y), ui.canvas.Pt.new(pad_l + plot_w, prev_y), line_st)
+    }
 }
 
 /// Stepped cumulative xG timeline comparing home (`p.team_home`) vs away (`p.team_away`)
@@ -325,12 +348,13 @@ pub fn draw_xg_chart<Msg>(
     home_id: str,
     home_name: str,
     away_name: str,
+    end_min: u64,
 ) {
     let safe_w = std.f32.max(width, 200.0)
     let safe_h = std.f32.max(height, 120.0)
     let (home_steps, home_xg, max_m1) = build_xg_steps(shots, home_id, true)
     let (away_steps, away_xg, max_m2) = build_xg_steps(shots, home_id, false)
-    let max_min = std.f32.max(90.0, std.f32.max(max_m1, max_m2))
+    let max_min = std.f32.max(end_min.to_f32(), std.f32.max(max_m1, max_m2))
     let max_xg = std.f32.max(1.0, std.f32.max(home_xg, away_xg) * 1.15)
 
     let pad_l: f32 = 10.0
@@ -370,7 +394,7 @@ pub fn draw_xg_chart<Msg>(
                 }
                 let mark_st = ui.canvas.StrokeStyle {
                     width: 1.2
-                    ink: ui.Color.with_alpha(p.text_tertiary, 0.55)
+                    ink: p.control_edge
                     dash_period: 6.0
                     dash_duty: 0.5
                     caps: ui.CAP_DASH
@@ -381,14 +405,16 @@ pub fn draw_xg_chart<Msg>(
                 c.line(ui.canvas.Pt.new(x90, pad_t), ui.canvas.Pt.new(x90, pad_t + plot_h), mark_st)
             }
 
-            // Home xG timeline canvas
-            v.canvas_static("xg_home", ui.Size { w: safe_w, h: safe_h }) { mut c =>
-                paint_xg_steps(mut c, home_steps, p.team_home, p.text, max_min, max_xg, pad_l, pad_t, plot_w, plot_h)
-            }
-
-            // Away xG timeline canvas
-            v.canvas_static("xg_away", ui.Size { w: safe_w, h: safe_h }) { mut c =>
-                paint_xg_steps(mut c, away_steps, p.team_away, p.text, max_min, max_xg, pad_l, pad_t, plot_w, plot_h)
+            // 60 steps × (two lines + two possible goal arcs) + final tail = 241.
+            for side in 0u64..2u64 {
+                let steps: [XgStep] = if side == 0u64 { home_steps.view_of() } else { away_steps.view_of() }
+                let ink = if side == 0u64 { p.team_home } else { p.team_away }
+                let batches = std.num.max(1u64, (steps.len() + 59u64) / 60u64)
+                for batch in 0u64..batches {
+                    v.canvas_static("xg_${side}_$batch", ui.Size { w: safe_w, h: safe_h }) { mut c =>
+                        paint_xg_steps(mut c, steps, batch * 60u64, ink, p.text, max_min, max_xg, pad_l, pad_t, plot_w, plot_h)
+                    }
+                }
             }
         }
 
@@ -398,7 +424,8 @@ pub fn draw_xg_chart<Msg>(
                 v.text_box("hn", home_name, ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
                 v.text_box("hv", fmt_f64_fixed(home_xg.to_f64(), 2u64), ui.Sizing.hug(), ui.Sizing.hug(), mono_st)
             }
-            v.text_box("ht_lbl", "45′ · 90′", ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
+            let marks = if end_min > 90u64 { "45′  ·  90′  ·  ${end_min}′" } else { "45′  ·  90′" }
+            v.text_box("ht_lbl", marks, ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
             v.row("a_leg", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 6.0, align: .Center }) { mut v =>
                 v.rect("ad", ui.Box { w: ui.Sizing.fixed(8.0), h: ui.Sizing.fixed(8.0), style: away_dot })
                 v.text_box("an", away_name, ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
@@ -409,7 +436,7 @@ pub fn draw_xg_chart<Msg>(
 }
 
 /// Diverging minute-by-minute pressure momentum bars (`> 0` home above center, `< 0` away below)
-/// strictly bounded to `<= 101` strokes with optional selected-minute cursor.
+/// with up to 95 bars, three references and a separate selected minute.
 pub fn draw_momentum_chart<Msg>(
     mut v: ui.View<Msg>,
     key: str,
@@ -418,6 +445,7 @@ pub fn draw_momentum_chart<Msg>(
     p: Palette,
     points: [sportsdesk.domain.MomentumPoint],
     selected_min: u64,
+    end_min: u64,
 ) {
     let safe_w = std.f32.max(width, 200.0)
     let safe_h = std.f32.max(height, 96.0)
@@ -430,7 +458,7 @@ pub fn draw_momentum_chart<Msg>(
     let mid_y = pad_t + plot_h * 0.5
     let half_h = plot_h * 0.46
 
-    let max_min: f32 = 90.0
+    let max_min = std.f32.max(90.0, end_min.to_f32())
     let max_abs: f32 = 10.0
     for pt in points {
         let mf = pt.minute.to_f32()
@@ -452,27 +480,27 @@ pub fn draw_momentum_chart<Msg>(
 
     v.col(key, ui.Box { w: ui.Sizing.fixed(safe_w), gap: 6.0 }) { mut v =>
         v.canvas_static_styled("mom_cv", ui.Size { w: safe_w, h: safe_h }, plot_st) { mut c =>
-            let axis_st = ui.canvas.StrokeStyle { width: 1.0, ink: p.border_strong }
+            let axis_st = ui.canvas.StrokeStyle { width: 1.0, ink: p.control_edge }
             c.line(ui.canvas.Pt.new(pad_l, mid_y), ui.canvas.Pt.new(pad_l + plot_w, mid_y), axis_st)
             let ht_st = ui.canvas.StrokeStyle {
                 width: 1.0
-                ink: ui.Color.with_alpha(p.text_tertiary, 0.5)
+                ink: p.control_edge
                 dash_period: 5.0
                 dash_duty: 0.5
                 caps: ui.CAP_DASH
             }
             let x45 = map_x(45.0, 0.0, max_min, pad_l, plot_w)
             c.line(ui.canvas.Pt.new(x45, pad_t), ui.canvas.Pt.new(x45, pad_t + plot_h), ht_st)
-
-            let n = points.len()
-            let step: u64 = if n > 200u64 { (n + 199u64) / 200u64 } else { 1u64 }
-            let eff_bars = if n > 0u64 { (n + step - 1u64) / step } else { 1u64 }
-            let bar_w = std.f32.clamp((plot_w / eff_bars.to_f32()) * 0.55, 2.5, 8.0)
-
-            let idx: u64 = 0u64
-            let drawn: u64 = 0u64
-            while idx < n && drawn < 200u64 {
-                let pt = points[idx]
+            let x90 = map_x(90.0, 0.0, max_min, pad_l, plot_w)
+            c.line(ui.canvas.Pt.new(x90, pad_t), ui.canvas.Pt.new(x90, pad_t + plot_h), ht_st)
+            let valid: Vec<u64> = []
+            for i in 0u64..points.len() {
+                if std.f64.is_finite(points[i].value) { valid.push(i) }
+            }
+            let count = std.num.min(95u64, valid.len())
+            let bar_w = std.f32.clamp((plot_w / max_min) * 0.55, 2.5, 8.0)
+            for i in 0u64..count {
+                let pt = points[valid[sampled_index(i, count, valid.len())]]
                 if std.f64.is_finite(pt.value) && std.f64.abs(pt.value) >= 0.01 {
                     let bx = map_x(pt.minute.to_f32(), 0.0, max_min, pad_l, plot_w)
                     let frac = std.f32.clamp((pt.value.to_f32()) / max_abs, -1.0, 1.0)
@@ -480,9 +508,7 @@ pub fn draw_momentum_chart<Msg>(
                     let col = if frac >= 0.0 { p.team_home } else { p.team_away }
                     let bst = ui.canvas.StrokeStyle { width: bar_w, ink: col, caps: ui.CAP_ROUND }
                     c.line(ui.canvas.Pt.new(bx, mid_y), ui.canvas.Pt.new(bx, by), bst)
-                    drawn += 1u64
                 }
-                idx += step
             }
 
             if selected_min > 0u64 {
@@ -492,11 +518,14 @@ pub fn draw_momentum_chart<Msg>(
             }
         }
 
+        let home_key = v.style(ui.Style { color: .Some(p.chart1), font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD) })
+        let away_key = v.style(ui.Style { color: .Some(p.chart2), font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD) })
         v.row("mom_axis", ui.Box { w: ui.Sizing.fixed(safe_w), justify: .SpaceBetween, align: .Center }) { mut v =>
             v.text_box("m0", "0′", ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
-            v.text_box("m45", "45′", ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
-            let end_lbl = if selected_min > 0u64 { "Выбрано: ${selected_min}′" } else { "${max_min.to_u64()}′" }
-            v.text_box("m90", end_lbl, ui.Sizing.hug(), ui.Sizing.hug(), mono_st)
+            v.text_box("home", "↑ Хозяева", ui.Sizing.hug(), ui.Sizing.hug(), home_key)
+            v.text_box("ref", "45′  ·  90′", ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
+            v.text_box("away", "↓ Гости", ui.Sizing.hug(), ui.Sizing.hug(), away_key)
+            v.text_box("end", "${max_min.to_u64()}′", ui.Sizing.hug(), ui.Sizing.hug(), mono_st)
         }
     }
 }
@@ -553,7 +582,7 @@ pub fn draw_points_progression<Msg>(
 
             let n = points.len()
             if n >= 2u64 {
-                let step: u64 = if n > 50u64 { (n + 49u64) / 50u64 } else { 1u64 }
+                let samples = std.num.min(n, 51u64)
                 let x_max_f = (n - 1u64).to_f32()
                 let y_max_f = peak.to_f32()
                 let base_y = pad_t + plot_h
@@ -564,9 +593,8 @@ pub fn draw_points_progression<Msg>(
                     map_x(0.0, 0.0, x_max_f, pad_l, plot_w),
                     map_y(points[0u64].to_f32(), 0.0, y_max_f, pad_t, plot_h),
                 )
-                let idx: u64 = step
-                let segs: u64 = 0u64
-                while idx < n && segs < 50u64 {
+                for i in 1u64..samples {
+                    let idx = sampled_index(i, samples, n)
                     let cur = ui.canvas.Pt.new(
                         map_x(idx.to_f32(), 0.0, x_max_f, pad_l, plot_w),
                         map_y(points[idx].to_f32(), 0.0, y_max_f, pad_t, plot_h),
@@ -578,8 +606,6 @@ pub fn draw_points_progression<Msg>(
                     c.tri_solid(prev, b1, b0, fill_ink, 0u32)
                     c.line(prev, cur, line_st)
                     prev = cur
-                    idx += step
-                    segs += 1u64
                 }
                 let dot_st = ui.canvas.StrokeStyle { width: 4.0, ink: p.accent }
                 c.arc(prev, 3.0, 0.0, std.f32.TAU, dot_st)
@@ -626,7 +652,16 @@ priv fn render_stint_detail_item<Msg>(
     }
 }
 
-/// Horizontal Formula 1 tyre compound stint timeline bar with official compound colors and lap counts.
+/// Convert inclusive lap numbers to a clipped half-open interval on a shared scale.
+priv fn stint_extent(start: u64, end: u64, laps: u64, width: f32) -> (f32, f32) {
+    if laps == 0u64 || end < start || end == 0u64 { return (0.0, 0.0) }
+    let first = if start > 0u64 { start - 1u64 } else { 0u64 }
+    let x0 = std.num.min(first, laps).to_f32() / laps.to_f32()
+    let x1 = std.num.min(end, laps).to_f32() / laps.to_f32()
+    (width * x0, width * x1)
+}
+
+/// Shared lap scale with exact gap widths, independent of each driver's finish lap.
 pub fn draw_stint_bars<Msg>(
     mut v: ui.View<Msg>,
     key: str,
@@ -636,18 +671,12 @@ pub fn draw_stint_bars<Msg>(
     total_laps: u64,
 ) {
     let safe_w = std.f32.max(width, 180.0)
-    let laps_span: u64 = if total_laps > 0u64 { total_laps } else { 1u64 }
-    let stint_laps: Vec<u64> = []
-    let sum_laps: u64 = 0u64
-    for st in stints {
-        if st.lap_end > laps_span { laps_span = st.lap_end }
-        let laps = if st.lap_end >= st.lap_start { st.lap_end - st.lap_start + 1u64 } else { 1u64 }
-        stint_laps.push(laps)
-        sum_laps += laps
+    let laps_span = std.num.max(1u64, total_laps)
+    let ordered: Vec<sportsdesk.domain.F1Stint> = []
+    for st in stints { ordered.push(st.clone()) }
+    ordered.sort_by { a, b =>
+        if a.lap_start < b.lap_start { .Less } else if a.lap_start > b.lap_start { .Greater } else { .Equal }
     }
-    let norm_span = if sum_laps > laps_span { sum_laps } else { laps_span }
-    if norm_span == 0u64 { norm_span = 1u64 }
-
     let muted_st = st_muted(mut v, p)
     let mono_st = st_mono_stat(mut v, p)
     let track_st = v.style(ui.Style {
@@ -665,62 +694,26 @@ pub fn draw_stint_bars<Msg>(
         } else {
             let n = stints.len()
             let inner_w = std.f32.max(40.0, safe_w - 8.0)
-            let gap_total = if n > 1u64 { (n - 1u64).to_f32() * 3.0 } else { 0.0 }
-            let usable_w = std.f32.max(30.0, inner_w - gap_total)
-            let min_seg = std.f32.min(24.0, usable_w / n.to_f32())
-
-            let widths: Vec<f32> = []
-            let sum_w: f32 = 0.0
-            for i in 0u64..n {
-                let raw = usable_w * (stint_laps[i].to_f32() / norm_span.to_f32())
-                let w = if raw < min_seg { min_seg } else { raw }
-                widths.push(w)
-                sum_w += w
-            }
-            if sum_w > usable_w {
-                let excess = sum_w - usable_w
-                let slack: f32 = 0.0
+            let seg_txt = v.style(ui.Style { color: .Some(p.on_accent), font: ui.Font.aligned(11.5, ui.FACE_TABULAR_MONO, ui.TextAlign.Center) })
+            v.row("bar", ui.Box { w: ui.Sizing.fixed(safe_w), h: ui.Sizing.fixed(30.0), align: .Center, style: track_st }) { mut v =>
+                let cursor: f32 = 0.0
                 for i in 0u64..n {
-                    if widths[i] > min_seg {
-                        slack += widths[i] - min_seg
-                    }
-                }
-                if slack > 0.001 {
-                    let keep_ratio = std.f32.max(0.0, 1.0 - excess / slack)
-                    for i in 0u64..n {
-                        if widths[i] > min_seg {
-                            widths[i] = min_seg + (widths[i] - min_seg) * keep_ratio
+                    let (start, end) = stint_extent(ordered[i].lap_start, ordered[i].lap_end, laps_span, inner_w)
+                    let left = std.f32.max(start, cursor)
+                    if end <= left { continue }
+                    if left > cursor { v.spacer("gap_$i", ui.Sizing.fixed(left - cursor), ui.Sizing.fixed(1.0)) }
+                    let seg_w = end - left
+                    let col = tyre_color(p, ordered[i].compound)
+                    let code = compound_short_code(ordered[i].compound)
+                    let seg = v.style(ui.Style { bg: .Some(col), radius: 3.0, clip_children: true })
+                    v.row("st$i", ui.Box { w: ui.Sizing.fixed(seg_w), h: ui.Sizing.fixed(22.0), align: .Center, justify: .Center, style: seg }) { mut v =>
+                        if seg_w >= 18.0 {
+                            let laps = ordered[i].lap_end - ordered[i].lap_start + 1u64
+                            let lbl = if seg_w >= 84.0 { "$code · $laps кр." } else { code }
+                            v.text_box("lbl", lbl, ui.Sizing.hug(), ui.Sizing.hug(), seg_txt)
                         }
                     }
-                } else {
-                    let eq_w = usable_w / n.to_f32()
-                    for i in 0u64..n {
-                        widths[i] = eq_w
-                    }
-                }
-            }
-
-            v.row("bar", ui.Box { w: ui.Sizing.fixed(safe_w), h: ui.Sizing.fixed(30.0), gap: 3.0, align: .Center, style: track_st }) { mut v =>
-                for i in 0u64..n {
-                    let laps = stint_laps[i]
-                    let seg_w = widths[i]
-                    let col = tyre_color(p, stints[i].compound)
-                    let code = compound_short_code(stints[i].compound)
-                    let seg_box_st = v.style(ui.Style {
-                        bg: .Some(ui.Color.over_srgb(p.surface1, col, 0.28))
-                        border: .Some(col)
-                        border_w: 1.2
-                        radius: 7.0
-                        pad: ui.Insets.xy(4.0, 2.0)
-                    })
-                    let seg_txt_st = v.style(ui.Style {
-                        color: .Some(p.text)
-                        font: ui.Font.aligned(11.0, ui.FACE_TABULAR_MONO, ui.TextAlign.Center)
-                    })
-                    let lbl = if seg_w >= 54.0 { "$code · $laps кр." } else { code }
-                    v.row("st$i", ui.Box { w: ui.Sizing.fixed(seg_w), h: ui.Sizing.fixed(22.0), align: .Center, justify: .Center, style: seg_box_st }) { mut v =>
-                        v.text_box("lbl", lbl, ui.Sizing.hug(), ui.Sizing.hug(), seg_txt_st)
-                    }
+                    cursor = end
                 }
             }
 
@@ -733,13 +726,13 @@ pub fn draw_stint_bars<Msg>(
                 ]
                 v.grid("details", ui.Box { w: ui.Sizing.fixed(safe_w), gap: 8.0 }, detail_cols) { mut v =>
                     for i in 0u64..n {
-                        render_stint_detail_item(mut v, i, stints[i], p, mono_st)
+                        render_stint_detail_item(mut v, i, ordered[i], p, mono_st)
                     }
                 }
             } else {
                 v.row("details", ui.Box { w: ui.Sizing.fixed(safe_w), gap: 12.0, align: .Center }) { mut v =>
                     for i in 0u64..n {
-                        render_stint_detail_item(mut v, i, stints[i], p, mono_st)
+                        render_stint_detail_item(mut v, i, ordered[i], p, mono_st)
                     }
                 }
             }
@@ -786,13 +779,13 @@ pub fn draw_f1_compare_chart<Msg>(
     let max_round: f32 = 0.0
     let max_pts: f32 = 10.0
 
-    let dlim = if driver_ids.len() > 6u64 { 6u64 } else { driver_ids.len() }
+    let dlim = std.num.min(driver_ids.len(), 4u64)
     for di in 0u64..dlim {
         let want = sportsdesk.domain.ascii_lower(driver_ids[di].trim())
         if want.is_empty() { continue }
         let matched: Vec<sportsdesk.domain.F1ComparePoint> = []
         for pt in points {
-            if sportsdesk.domain.ascii_lower(pt.driver_id.trim()) == want {
+            if sportsdesk.domain.ascii_lower(pt.driver_id.trim()) == want && std.f64.is_finite(pt.cumulative_points) {
                 matched.push(pt.clone())
             }
         }
@@ -805,7 +798,7 @@ pub fn draw_f1_compare_chart<Msg>(
         let last_v: f64 = 0.0
         for pt in matched {
             let rf = pt.round.to_f32()
-            let pf = if std.f64.is_finite(pt.cumulative_points) { pt.cumulative_points.to_f32() } else { 0.0 }
+            let pf = pt.cumulative_points.to_f32()
             if rf < min_round { min_round = rf }
             if rf > max_round { max_round = rf }
             if pf > max_pts { max_pts = pf }
@@ -818,7 +811,7 @@ pub fn draw_f1_compare_chart<Msg>(
         } else {
             sportsdesk.domain.f1_driver_name_ru(driver_ids[di])
         }
-        let col = if di == 0u64 { p.accent } else { chart_color(p, di) }
+        let col = chart_color(p, di)
         tracks.push(F1CompareDriverTrack {
             label: lbl
             color: col
@@ -875,37 +868,10 @@ pub fn draw_f1_compare_chart<Msg>(
                 }
             }
 
-            // One canvas per compared driver (max ~120 strokes << 256).
+            let area = ui.Rect.new(pad_l, pad_t, plot_w, plot_h)
             for ti in 0u64..tracks.len() {
                 v.canvas_static("drv_$ti", ui.Size { w: safe_w, h: safe_h }) { mut c =>
-                    let n = tracks[ti].rounds.len()
-                    let col = tracks[ti].color
-                    let line_st = ui.canvas.StrokeStyle { width: 2.4, ink: col, caps: ui.CAP_ROUND }
-                    let dot_st = ui.canvas.StrokeStyle { width: 3.4, ink: col }
-                    let step: u64 = if n > 60u64 { (n + 59u64) / 60u64 } else { 1u64 }
-                    let has_prev = false
-                    let prev = ui.canvas.Pt.new(0.0, 0.0)
-                    let idx: u64 = 0u64
-                    let drawn: u64 = 0u64
-                    while idx < n && drawn < 60u64 {
-                        let pt = ui.canvas.Pt.new(
-                            map_x(tracks[ti].rounds[idx], x_min, x_max, pad_l, plot_w),
-                            map_y(tracks[ti].points[idx], 0.0, y_max, pad_t, plot_h),
-                        )
-                        if has_prev {
-                            c.line(prev, pt, line_st)
-                        }
-                        if n <= 30u64 {
-                            c.arc(pt, 2.0, 0.0, std.f32.TAU, dot_st)
-                        }
-                        prev = pt
-                        has_prev = true
-                        idx += step
-                        drawn += 1u64
-                    }
-                    if has_prev {
-                        c.arc(prev, 3.0, 0.0, std.f32.TAU, dot_st)
-                    }
+                    paint_series(mut c, tracks[ti].rounds, tracks[ti].points, x_min, x_max, 0.0, y_max, area, tracks[ti].color, ti)
                 }
             }
         }
@@ -923,10 +889,9 @@ pub fn draw_f1_compare_chart<Msg>(
 
         v.row("cmp_legend", ui.Box { gap: 14.0, align: .Center }) { mut v =>
             for ti in 0u64..tracks.len() {
-                let sw_st = v.style(ui.Style { bg: .Some(tracks[ti].color), radius: 999.0, corners: ui.CornerShape.Circle })
                 v.row_ix(ti, ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 6.0, align: .Center }) { mut v =>
-                    v.rect("sw", ui.Box { w: ui.Sizing.fixed(8.0), h: ui.Sizing.fixed(8.0), style: sw_st })
-                    v.text_box("lbl", tracks[ti].label, ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
+                    series_key(mut v, ti, tracks[ti].color)
+                    v.text_box("lbl", short_label(tracks[ti].label, 19u64), ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
                     v.text_box("val", "${fmt_f64_fixed(tracks[ti].last_pts, 0u64)} очк.", ui.Sizing.hug(), ui.Sizing.hug(), mono_st)
                 }
             }

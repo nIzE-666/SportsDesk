@@ -2885,6 +2885,15 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
             s.pending_actions.push(PendingIoAction.LoadF1Season { season: season.clone() })
         }
         .SelectF1Round(round) => {
+            // The Home showcase opens the same weekend as the F1 overview.
+            if s.section is .Home {
+                if !s.modules.f1 { return }
+                push_nav_history(mut s, s.section)
+                s.section = .F1
+                s.events_open = false
+                clear_selected_match(mut s)
+                s.f1_tab = .Calendar
+            }
             s.selected_f1_round = round
             if s.f1_tab is .Overview {
                 s.f1_tab = .Calendar

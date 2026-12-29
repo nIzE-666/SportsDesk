@@ -1,7 +1,7 @@
 /// Live celebration overlay for Football Goals and Formula 1 Race/Sprint Finishes.
 /// Renders bounded animated confetti / champagne particle bursts (`<= 48` strokes, `<= 72` tris;
-/// cleanly suppressed when `reduced_motion == true`) paired with a Liquid Glass banner or
-/// 3-step team-colored F1 podium card.
+/// suppressed when reduced motion is enabled), paired with an opaque score banner
+/// and constructor stripes on the podium.
 namespace sportsdesk.app
 
 /// Active celebration banner displayed over the workspace when a live goal or F1 podium lands.
@@ -122,23 +122,12 @@ priv fn draw_podium_step<Msg>(
     p: Palette,
 ) {
     let team_col = color_hex(sportsdesk.domain.f1_team_color_hex(entry.constructor_id), 1.0)
-    let pos_col = match p.scheme {
-        .Dark => match entry.position {
-            1u64 => color_hex(0xf5c84cu32, 1.0)
-            2u64 => color_hex(0xc9d2deu32, 1.0)
-            _ => color_hex(0xd49463u32, 1.0)
-        }
-        .Light => match entry.position {
-            1u64 => color_hex(0x9a6b00u32, 1.0)
-            2u64 => color_hex(0x475569u32, 1.0)
-            _ => color_hex(0x9a4e1cu32, 1.0)
-        }
-    }
+    let pos_col = if entry.position == 1u64 { p.warning } else { p.text }
     let card_st = v.style(ui.Style {
-        bg: .Some(ui.Color.over_srgb(p.surface2, team_col, 0.22))
-        border: .Some(team_col)
-        border_w: 1.5
-        radius: 10.0
+        bg: .Some(if entry.position == 1u64 { p.surface_tint } else { p.surface2 })
+        border: .Some(p.border_tint)
+        border_w: 1.0
+        radius: 8.0
         squircle: true
         pad: ui.Insets.xy(10.0, 8.0)
     })
@@ -161,7 +150,7 @@ priv fn draw_podium_step<Msg>(
 }
 
 /// Renders the live celebration overlay (animated particles unless `reduced_motion == true`,
-/// plus sleek Liquid Glass goal banner or 3-step team-colored F1 podium card and dismiss button).
+/// plus a score banner or three podium places and a dismiss button).
 pub fn draw_celebration_overlay<Msg: std.Clone>(
     mut v: ui.View<Msg>,
     p: Palette,
@@ -171,35 +160,35 @@ pub fn draw_celebration_overlay<Msg: std.Clone>(
     move on_dismiss: Msg,
 ) {
     let is_f1 = banner.kind == "f1_finish"
-
+    let surface = if is_f1 { palette(p.scheme, .F1) } else { p }
     let overlay_wrap_st = v.style(ui.Style {
         overlay: true
         blocks_input: false
         pad: ui.Insets.xy(24.0, 18.0)
     })
     let glass_card_st = v.style(ui.Style {
-        bg: .Some(p.glass_surface)
+        bg: .Some(surface.hero_top)
         gradient: .Some(ui.Gradient {
-            from: ui.Color.over_srgb(p.glass_surface, banner.accent, 0.14)
-            to: p.glass_surface
+            from: surface.hero_top
+            to: surface.hero_bottom
             vertical: true
-            rim_alpha: 0.16
+            rim_alpha: if p.scheme is .Dark { 0.08 } else { 0.04 }
         })
-        border: .Some(ui.Color.with_alpha(banner.accent, 0.55))
-        border_w: 1.5
+        border: .Some(surface.border_tint)
+        border_w: 1.0
         radius: 16.0
         squircle: true
         pad: ui.Insets.all(18.0)
-        shadow_blur: 28.0
-        shadow_dy: 10.0
-        shadow_alpha: 0.36
+        shadow_blur: 22.0
+        shadow_dy: 7.0
+        shadow_alpha: if p.scheme is .Dark { 0.28 } else { 0.10 }
         overlay: true
         blocks_input: true
     })
-    let bar_st = v.style(ui.Style { bg: .Some(banner.accent), radius: 999.0 })
-    let title_st = st_heading(mut v, p)
-    let sub_st = st_muted(mut v, p)
-    let dismiss_st = st_btn_ghost(mut v, p)
+    let bar_st = v.style(ui.Style { bg: .Some(if is_f1 { surface.racing_red } else { banner.accent }), radius: 999.0 })
+    let title_st = st_heading(mut v, surface)
+    let sub_st = st_muted(mut v, surface)
+    let dismiss_st = st_btn_ghost(mut v, surface)
 
     let particles_st = v.style(ui.Style {
         overlay: true
@@ -221,7 +210,7 @@ pub fn draw_celebration_overlay<Msg: std.Clone>(
                 v.row("cel_hdr", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
                     let kind_lbl = if is_f1 { "ФИНИШ ГРАН-ПРИ" } else { "ГОЛ!" }
                     let kind_tone: BadgeTone = if is_f1 { .Warn } else { .Live }
-                    pill_badge(mut v, "kind_badge", kind_lbl, p, kind_tone)
+                    pill_badge(mut v, "kind_badge", kind_lbl, surface, kind_tone)
                     v.button_box("dismiss", "Закрыть", ui.Sizing.hug(), ui.Sizing.hug(), dismiss_st, on_dismiss.clone())
                 }
 
@@ -236,13 +225,13 @@ pub fn draw_celebration_overlay<Msg: std.Clone>(
                 if !banner.podium.is_empty() {
                     v.row("podium_steps", ui.Box { w: ui.Sizing.fill(), gap: 10.0, align: .End, justify: .Center }) { mut v =>
                         if find_podium_pos(banner.podium, 2u64) is .Some(p2) {
-                            draw_podium_step(mut v, "p2", p2, 86.0, p)
+                            draw_podium_step(mut v, "p2", p2, 86.0, surface)
                         }
                         if find_podium_pos(banner.podium, 1u64) is .Some(p1) {
-                            draw_podium_step(mut v, "p1", p1, 104.0, p)
+                            draw_podium_step(mut v, "p1", p1, 104.0, surface)
                         }
                         if find_podium_pos(banner.podium, 3u64) is .Some(p3) {
-                            draw_podium_step(mut v, "p3", p3, 74.0, p)
+                            draw_podium_step(mut v, "p3", p3, 74.0, surface)
                         }
                     }
                 }

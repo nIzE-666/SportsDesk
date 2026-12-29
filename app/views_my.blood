@@ -206,21 +206,18 @@ priv fn draw_my_favorites(s: AppState, p: Palette, mut v: ui.View<Msg>) {
     let ghost_st = st_btn_ghost(mut v, p)
     let pill_idle = st_pill(mut v, p)
     let pill_act = st_pill_active(mut v, p)
-    let sec_lbl_st = v.style(ui.Style {
-        color: .Some(p.text_tertiary)
-        font: ui.Font.sized(11.0, ui.FACE_BOLD)
-    })
+    let sec_lbl_st = st_subhead(mut v, p)
 
     // Top Header: ☆ Избранное + Изменить
     v.row("fav_top_hdr", ui.Box { w: ui.Sizing.fill(), justify: .SpaceBetween, align: .Center }) { mut v =>
-        v.text_box("t", "☆ Избранное", ui.Sizing.hug(), ui.Sizing.hug(), head_st)
+        v.text_box("t", "Избранное", ui.Sizing.hug(), ui.Sizing.hug(), head_st)
         v.button_box("edit_favs", "Изменить", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.ActivateSearchItem(my_fav_settings_item()))
     }
 
     // 1. КЛУБЫ (safe alignment across IDs, catalogue/live names, and legacy ID-less names)
     let fav_clubs = my_collect_favorite_clubs(s)
     v.col("fav_clubs_sec", ui.Box { w: ui.Sizing.fill(), gap: 10.0 }) { mut v =>
-        v.text("lbl", "КЛУБЫ", sec_lbl_st)
+        v.text("lbl", "Клубы", sec_lbl_st)
         if fav_clubs.is_empty() {
             v.col("empty_c", ui.Box { style: card_st, gap: 6.0 }) { mut v =>
                 v.text("e", "Любимые клубы пока не выбраны. Добавьте клуб ниже, чтобы выделять его матчи и уведомления.", muted_st)
@@ -291,7 +288,7 @@ priv fn draw_my_favorites(s: AppState, p: Palette, mut v: ui.View<Msg>) {
     // 2. ИГРОКИ (from `s.settings.favorite_players_full` / `s.favorite_players`)
     v.col("fav_players_sec", ui.Box { w: ui.Sizing.fill(), gap: 10.0 }) { mut v =>
         v.row("pl_hdr", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
-            v.text("lbl", "ИГРОКИ", sec_lbl_st)
+            v.text("lbl", "Игроки", sec_lbl_st)
             v.button_box("all_pl", "Все игроки →", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.GoFootballPlayers)
         }
         if !s.settings.favorite_players_full.is_empty() {
@@ -406,10 +403,14 @@ priv fn draw_my_favorites(s: AppState, p: Palette, mut v: ui.View<Msg>) {
         }
     }
 
-    // 3. ФОРМУЛА 1 (Команды + Пилоты — matching my-dark.png!)
-    v.col("fav_f1_sec", ui.Box { w: ui.Sizing.fill(), style: card_st, gap: 12.0 }) { mut v =>
+    let motorsport = palette(p.scheme, .F1)
+    let f1_panel = st_inset(mut v, motorsport)
+    v.col("fav_f1_sec", ui.Box { w: ui.Sizing.fill(), style: f1_panel, gap: 12.0 }) { mut v =>
         v.row("f1_hdr", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
-            v.text("lbl", "ФОРМУЛА 1", sec_lbl_st)
+            v.row("title", ui.Box { w: ui.Sizing.hug(), align: .Center, gap: 12.0 }) { mut v =>
+                v.text_box("lbl", "Формула 1", ui.Sizing.hug(), ui.Sizing.hug(), sec_lbl_st)
+                draw_competition_motif_canvas(mut v, "ticks", .F1, 120.0, 32.0, motorsport)
+            }
             v.button_box("go_f1", "Зачёты Ф1 →", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.GoF1Standings { constructors: false })
         }
 
@@ -572,21 +573,23 @@ priv fn draw_my_diary(s: AppState, p: Palette, mut v: ui.View<Msg>) {
     } else {
         "—"
     }
+    let summary_st = st_inset(mut v, p)
+    let race_st = st_inset(mut v, palette(p.scheme, .F1))
     v.grid("diary_summary", ui.Box { gap: 12.0 }, [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }]) { mut v =>
-        v.col("s_tot", ui.Box { style: card_st, gap: 4.0 }) { mut v =>
+        v.col("s_tot", ui.Box { style: summary_st, gap: 4.0 }) { mut v =>
             v.text("l", "Всего записей", muted_st)
             v.text("v", "${summary.total}", score_st)
         }
-        v.col("s_fb", ui.Box { style: card_st, gap: 4.0 }) { mut v =>
+        v.col("s_fb", ui.Box { style: summary_st, gap: 4.0 }) { mut v =>
             v.text("l", "Футбол", muted_st)
             v.text("v", "${summary.football}", score_st)
         }
-        v.col("s_f1", ui.Box { style: card_st, gap: 4.0 }) { mut v =>
+        v.col("s_f1", ui.Box { style: race_st, gap: 4.0 }) { mut v =>
             v.text("l", "Формула 1", muted_st)
             v.text("v", "${summary.f1}", score_st)
         }
-        v.col("s_avg", ui.Box { style: card_st, gap: 4.0 }) { mut v =>
-            v.text("l", "Средняя оценка (без спойлеров)", muted_st)
+        v.col("s_avg", ui.Box { style: summary_st, gap: 4.0 }) { mut v =>
+            v.text("l", "Средняя оценка", muted_st)
             v.text("v", avg_txt, score_st)
         }
     }
@@ -802,7 +805,7 @@ priv fn draw_my_start_lights(
     let score_st = st_mono_score(mut v, p)
     let ghost_st = st_btn_ghost(mut v, p)
 
-    let crimson = color_hex(0xff3b30u32, 1.0)
+    let crimson = p.racing_red
     let gantry_st = v.style(ui.Style {
         bg: .Some(color_hex(0x0b0c0fu32, 1.0))
         border: .Some(p.border_strong)
@@ -832,8 +835,8 @@ priv fn draw_my_start_lights(
         border_w: 2.0
         radius: 999.0
         corners: ui.CornerShape.Circle
-        shadow_blur: 18.0
-        shadow_alpha: 0.65
+        shadow_blur: 8.0
+        shadow_alpha: 0.16
     })
     let lamp_dim_st = v.style(ui.Style {
         bg: .Some(color_hex(0x1c1e24u32, 1.0))
@@ -845,7 +848,7 @@ priv fn draw_my_start_lights(
 
     let readout_col = match g.state {
         .Go => p.win
-        .FalseStart => crimson
+        .FalseStart => p.loss
         .Finished => if g.last_timeout { p.warning } else { p.accent }
         _ => p.text
     }
@@ -856,19 +859,19 @@ priv fn draw_my_start_lights(
 
     let pad_bg = match g.state {
         .Go => p.win
-        .Countdown | .Hold => ui.Color.over_srgb(p.surface2, crimson, 0.28)
-        .FalseStart => ui.Color.over_srgb(p.surface2, crimson, 0.20)
+        .Countdown | .Hold => p.surface2
+        .FalseStart => p.accent_soft
         _ => p.accent
     }
     let pad_fg = match g.state {
-        .Go => if p.scheme is .Dark { color_hex(0x0a0f0cu32, 1.0) } else { color_hex(0xffffffu32, 1.0) }
+        .Go => p.on_accent
         .Countdown | .Hold | .FalseStart => p.text
         _ => p.on_accent
     }
     let pad_st = v.style(ui.Style {
         bg: .Some(pad_bg)
-        hover_bg: .Some(ui.Color.over_srgb(pad_bg, pad_fg, 0.08))
-        pressed_bg: .Some(ui.Color.over_srgb(pad_bg, pad_fg, 0.16))
+        hover_bg: .Some(ui.Color.over_srgb(pad_bg, pad_fg, 0.04))
+        pressed_bg: .Some(ui.Color.over_srgb(pad_bg, pad_fg, 0.08))
         border: .Some(ui.Color.with_alpha(pad_bg, 0.8))
         border_w: 1.5
         color: .Some(pad_fg)
@@ -1192,7 +1195,7 @@ priv fn draw_my_games(s: AppState, p: Palette, mut v: ui.View<Msg>) {
 
     if show_lights_body {
         let allow_space = !s.search_open && !s.events_open && !s.wizard_open
-        draw_my_start_lights(s.start_lights, allow_space, p, mut v)
+        draw_my_start_lights(s.start_lights, allow_space, palette(p.scheme, .F1), mut v)
     } else {
         draw_my_predictions(s, p, mut v)
     }
@@ -1322,8 +1325,9 @@ priv fn draw_my_schemes(s: AppState, p: Palette, mut v: ui.View<Msg>) {
     }
 
     // 2. Interactive Direct3D 12 Tactical Board Canvas (pointer click & drag directly on the pitch!)
-    let pitch_w = std.f32.clamp(v.vp().w - 320.0, 520.0, 860.0)
-    let pitch_h = std.f64.round(pitch_w.to_f64() * 0.62).to_f32()
+    let field = field_size(v.vp().w, s)
+    let pitch_w = field.w
+    let pitch_h = field.h
     draw_tactics_board(
         mut v,
         "my_tactics_board",

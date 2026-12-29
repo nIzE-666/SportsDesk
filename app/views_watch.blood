@@ -45,7 +45,7 @@ priv fn watch_browser_url_for_channel(ch: sportsdesk.domain.KinoChannel) -> str 
 }
 
 priv fn watch_player_dimensions(s: AppState, v: ui.View<Msg>) -> (f32, f32) {
-    let avail = std.f32.max(380.0, v.vp().w - 300.0)
+    let avail = route_width(v.vp().w, s) - 52.0
     let w: f32 = if s.video_theater {
         std.f32.clamp(avail, 320.0, 960.0)
     } else if s.video_pip {
@@ -165,26 +165,19 @@ priv fn draw_channel_tile(
 ) {
     let click_st = st_card_clickable(mut v, p)
     let active_st = v.style(ui.Style {
-        bg: .Some(ui.Color.over_srgb(p.surface1, p.accent, 0.14))
-        border: .Some(p.accent)
-        border_w: 1.5
+        bg: .Some(p.surface_tint)
+        border: .Some(p.border_tint)
+        hover_border: .Some(p.accent)
+        border_w: 1.0
         radius: 14.0
         squircle: true
-        pad: ui.Insets.all(14.0)
+        pad: ui.Insets.all(16.0)
     })
     let sub_st = st_subhead(mut v, p)
     let muted_st = st_muted(mut v, p)
     let ghost_st = st_btn_ghost(mut v, p)
     let prim_st = st_btn_primary(mut v, p)
-    let star_on_st = v.style(ui.Style {
-        bg: .Some(ui.Color.over_srgb(p.surface2, p.accent, 0.22))
-        border: .Some(ui.Color.with_alpha(p.accent, 0.55))
-        border_w: 1.0
-        color: .Some(p.accent)
-        font: ui.Font.sized(13.0, ui.FACE_BOLD)
-        radius: 8.0
-        pad: ui.Insets.xy(8.0, 4.0)
-    })
+    let star_on_st = st_selection(mut v, p)
 
     let has_stream = !ch.stream_url.trim().is_empty()
     let tile_click_msg = if has_stream {
@@ -262,26 +255,12 @@ priv fn draw_channel_list_row(
     mut v: ui.View<Msg>,
 ) {
     let row_st = st_table_row(mut v, p)
-    let active_row_st = v.style(ui.Style {
-        bg: .Some(ui.Color.over_srgb(p.surface1, p.accent, 0.14))
-        border: .Some(p.accent)
-        border_w: 1.2
-        radius: 10.0
-        pad: ui.Insets.xy(12.0, 8.0)
-    })
+    let active_row_st = st_selection(mut v, p)
     let sub_st = st_subhead(mut v, p)
     let muted_st = st_muted(mut v, p)
     let ghost_st = st_btn_ghost(mut v, p)
     let prim_st = st_btn_primary(mut v, p)
-    let star_on_st = v.style(ui.Style {
-        bg: .Some(ui.Color.over_srgb(p.surface2, p.accent, 0.22))
-        border: .Some(ui.Color.with_alpha(p.accent, 0.55))
-        border_w: 1.0
-        color: .Some(p.accent)
-        font: ui.Font.sized(13.0, ui.FACE_BOLD)
-        radius: 8.0
-        pad: ui.Insets.xy(8.0, 4.0)
-    })
+    let star_on_st = st_selection(mut v, p)
 
     let has_stream = !ch.stream_url.trim().is_empty()
     let row_click_msg = if has_stream {
@@ -436,7 +415,7 @@ priv fn draw_kino_auth_card(s: AppState, p: Palette, mut v: ui.View<Msg>) {
 
         if !s.kino_auth_error.is_empty() {
             let err_wrap_st = v.style(ui.Style {
-                bg: .Some(ui.Color.over_srgb(p.surface2, p.loss, 0.16))
+                bg: .Some(p.surface2)
                 border: .Some(ui.Color.with_alpha(p.loss, 0.45))
                 border_w: 1.0
                 radius: 10.0
@@ -523,7 +502,7 @@ priv fn draw_kino_auth_card(s: AppState, p: Palette, mut v: ui.View<Msg>) {
 // ---------------------------------------------------------------------------
 
 priv fn draw_video_player_card(s: AppState, p: Palette, mut v: ui.View<Msg>) {
-    let card_st = st_hero_card(mut v, p)
+    let card_st = st_feature(mut v, p, 16.0, ui.Insets.all(density_pad(s)), 8.0, 2.0)
     let sub_st = st_subhead(mut v, p)
     let muted_st = st_muted(mut v, p)
     let mono_st = st_mono_stat(mut v, p)
@@ -543,6 +522,7 @@ priv fn draw_video_player_card(s: AppState, p: Palette, mut v: ui.View<Msg>) {
         "https://kino.watch/tv"
     }
 
+    let theater = palette(.Dark, .Neutral)
     let optical_frame_st = v.style(ui.Style {
         bg: .Some(color_hex(0x06070au32, 1.0))
         border: .Some(p.border_strong)
@@ -552,15 +532,15 @@ priv fn draw_video_player_card(s: AppState, p: Palette, mut v: ui.View<Msg>) {
         clip_children: true
     })
     let placeholder_title_st = v.style(ui.Style {
-        color: .Some(color_hex(0xf4f6fbu32, 1.0))
+        color: .Some(theater.text)
         font: ui.Font.sized(18.0, ui.FACE_BOLD)
     })
     let placeholder_sub_st = v.style(ui.Style {
-        color: .Some(color_hex(0x9ca3b2u32, 1.0))
+        color: .Some(theater.text_secondary)
         font: ui.Font.sized(13.0, ui.FACE_REGULAR)
     })
     let err_wrap_st = v.style(ui.Style {
-        bg: .Some(ui.Color.over_srgb(p.surface2, p.loss, 0.16))
+        bg: .Some(p.surface2)
         border: .Some(ui.Color.with_alpha(p.loss, 0.45))
         border_w: 1.0
         radius: 10.0
@@ -814,8 +794,8 @@ pub fn draw_watch_view(s: AppState, p: Palette, mut v: ui.View<Msg>) {
         // Page Header
         v.row("watch_hdr", ui.Box { justify: .SpaceBetween, align: .Center, gap: 12.0 }) { mut v =>
             v.col("wt", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 3.0 }) { mut v =>
-                v.text_box("t", "Смотреть", ui.Sizing.hug(), ui.Sizing.hug(), title_st)
-                v.text_box("sub", "Прямые спортивные каналы KinoPub · 960×540 30fps D3D12 + звук", ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
+                v.text_box("t", "Прямой эфир", ui.Sizing.hug(), ui.Sizing.hug(), title_st)
+                v.text_box("sub", "KinoPub  ·  Спортивные каналы", ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
             }
             v.row("wa", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 8.0, align: .Center }) { mut v =>
                 if s.secret_kino {

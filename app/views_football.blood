@@ -142,12 +142,12 @@ priv fn fb_find_prediction(s: AppState, match_id: str) -> Option<sportsdesk.doma
 priv fn fb_zone_color(zone: str, p: Palette) -> ui.Color {
     let k = sportsdesk.domain.ascii_lower(zone.trim())
     match k {
-        "ko_direct" => p.accent
-        "ko_playoff" => p.border_strong
-        "ucl" => p.chart1
+        "ko_direct" | "ucl" | "playoff" => p.accent
+        "ko_playoff" => p.control_edge
         "ucl_qual" => p.chart5
-        "uel" | "playoff" => p.chart4
-        "uecl" | "wildcard" => p.chart3
+        "uel" => p.chart4
+        "uecl" => p.chart3
+        "wildcard" => p.chart1
         "relegation" | "rel" => p.loss
         _ => ui.Color.clear()
     }
@@ -163,6 +163,13 @@ priv fn fb_round_title_ru(round: str) -> str {
         "final" => "Финал"
         _ => round.clone()
     }
+}
+
+priv fn fb_stage_label(raw: str, theme: AccentTheme) -> str {
+    let stage = sportsdesk.domain.normalize_knockout_round(raw)
+    if stage.is_empty() { return raw.clone() }
+    if stage == "playoff" && theme is .WorldCup { return "1/16 финала" }
+    fb_round_title_ru(stage)
 }
 
 priv fn fb_decided_by_ru(decided: str) -> str {
@@ -499,7 +506,7 @@ priv fn fb_comp_season_label(comp_ms: [sportsdesk.domain.Match]) -> str {
             return comp_ms[i].season.clone()
         }
     }
-    "2025/2026"
+    ""
 }
 
 // ---------------------------------------------------------------------------
@@ -521,7 +528,10 @@ priv fn fb_draw_matches_tab(
         font: ui.Font.aligned(14.0, ui.FACE_SEMIBOLD, ui.TextAlign.Right)
     })
     let muted_st = st_muted(mut v, p)
-    let card_st = st_card(mut v, p)
+    let card_st = st_table_row(mut v, p)
+    let group_st = st_card(mut v, p)
+    let date_st = v.style(ui.Style { color: .Some(p.accent), font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD) })
+    let divider = st_divider(mut v, p)
     let btn_gho = st_btn_ghost(mut v, p)
     let score_st = v.style(ui.Style {
         color: .Some(p.text)
@@ -554,7 +564,7 @@ priv fn fb_draw_matches_tab(
         return
     }
 
-    v.col("fb_match_list", ui.Box { w: ui.Sizing.fill(), gap: 8.0 }) { mut v =>
+    v.col("fb_match_list", ui.Box { w: ui.Sizing.fill(), style: group_st, gap: 4.0 }) { mut v =>
         for i in 0u64..idxs.len() {
             let mi = idxs[i]
             let hidden = s.spoilers.is_hidden(sportsdesk.domain.football_spoiler_key(comp_ms[mi].id), s.now_ms)
@@ -567,14 +577,19 @@ priv fn fb_draw_matches_tab(
             }
             let diary_opt = fb_find_diary_entry(s, comp_ms[mi].id)
             let pred_opt = fb_find_prediction(s, comp_ms[mi].id)
-            let dt_txt = fb_local_day_time(comp_ms[mi].kickoff_ms, comp_ms[mi].date, tz)
+            let day = fb_local_short_date(comp_ms[mi].kickoff_ms, comp_ms[mi].date, tz)
+            let dt_txt = if comp_ms[mi].phase is .Scheduled { "Начало" } else { fb_local_hm(comp_ms[mi].kickoff_ms, tz) }
+            if i == 0u64 || day != fb_local_short_date(comp_ms[idxs[i - 1u64]].kickoff_ms, comp_ms[idxs[i - 1u64]].date, tz) {
+                v.text("date_$i", day, date_st)
+            }
+            v.rect("div_$i", ui.Box { h: ui.Sizing.fixed(1.0), style: divider })
             let h_fav = fb_is_favorite_team(s, comp_ms[mi].home)
             let a_fav = fb_is_favorite_team(s, comp_ms[mi].away)
 
             v.row_ix(i, ui.Box { style: card_st, justify: .SpaceBetween, align: .Center, gap: 12.0 }) { mut v =>
                 v.row("open", ui.Box { w: ui.Sizing.fill(), align: .Center, gap: 12.0 }) { mut v =>
                     v.on_click(Msg.OpenMatch(comp_ms[mi].id.clone()))
-                    v.col("meta", ui.Box { w: ui.Sizing.fixed(138.0), gap: 3.0 }) { mut v =>
+                    v.col("meta", ui.Box { w: ui.Sizing.fixed(188.0), gap: 3.0 }) { mut v =>
                         if comp_ms[mi].phase is .Live {
                             let ml = if comp_ms[mi].minute.is_empty() { "LIVE" } else { "LIVE · ${comp_ms[mi].minute}" }
                             pill_badge(mut v, "lv", ml, p, .Live)
@@ -582,42 +597,36 @@ priv fn fb_draw_matches_tab(
                             v.text("dt", dt_txt, muted_st)
                         }
                         if !comp_ms[mi].round_name.is_empty() {
-                            v.text("rd", comp_ms[mi].round_name, muted_st)
+                            v.text("rd", fb_stage_label(comp_ms[mi].round_name, p.identity), muted_st)
                         }
                     }
 
                     v.row("teams", ui.Box { w: ui.Sizing.fill(), align: .Center, gap: 10.0 }) { mut v =>
                         v.row("h_side", ui.Box { w: ui.Sizing.fill(), align: .Center, gap: 8.0 }) { mut v =>
+                            v.text_box("hn", if h_fav { "★ $h_name" } else { h_name.clone() }, ui.Sizing.fill(), ui.Sizing.hug(), sub_r_st)
                             club_crest_image(mut v, "hc", h_name, s.team_image(comp_ms[mi].home.id, comp_ms[mi].home.logo_url), 24.0, p.accent, p)
-                            if h_fav {
-                                v.text_box("hn", "★ $h_name", ui.Sizing.fill(), ui.Sizing.hug(), sub_st)
-                            } else {
-                                v.text_box("hn", h_name, ui.Sizing.fill(), ui.Sizing.hug(), sub_st)
-                            }
                         }
-                        v.text_box("sc", score_txt, ui.Sizing.fixed(76.0), ui.Sizing.hug(), score_st)
-                        v.row("a_side", ui.Box { w: ui.Sizing.fill(), align: .Center, justify: .End, gap: 8.0 }) { mut v =>
-                            if a_fav {
-                                v.text_box("an", "$a_name ★", ui.Sizing.fill(), ui.Sizing.hug(), sub_r_st)
-                            } else {
-                                v.text_box("an", a_name, ui.Sizing.fill(), ui.Sizing.hug(), sub_r_st)
-                            }
+                        v.text_box("sc", score_txt, ui.Sizing.fixed(92.0), ui.Sizing.hug(), score_st)
+                        v.row("a_side", ui.Box { w: ui.Sizing.fill(), align: .Center, gap: 8.0 }) { mut v =>
                             club_crest_image(mut v, "ac", a_name, s.team_image(comp_ms[mi].away.id, comp_ms[mi].away.logo_url), 24.0, p.accent, p)
+                            v.text_box("an", if a_fav { "$a_name ★" } else { a_name.clone() }, ui.Sizing.fill(), ui.Sizing.hug(), sub_st)
                         }
                     }
                 }
 
-                v.row("badges", ui.Box { w: ui.Sizing.hug(), gap: 6.0, align: .Center }) { mut v =>
-                    if diary_opt is .Some(de) {
-                        let d_lbl = if de.rating is .Some(r) && !hidden { "Дневник · $r/10" } else { "Просмотрено" }
-                        pill_badge(mut v, "dr", d_lbl, p, .Win)
-                    }
-                    if pred_opt is .Some(pe) {
-                        let (pr_lbl, pr_tone) = fb_pred_badge(pe, hidden)
-                        pill_badge(mut v, "pr", pr_lbl, p, pr_tone)
-                    }
-                    if hidden {
-                        pill_badge(mut v, "spb", "Спойлер", p, .Warn)
+                v.row("badges", ui.Box { w: ui.Sizing.fixed(188.0), gap: 6.0, align: .Center, justify: .End }) { mut v =>
+                    v.col("tags", ui.Box { w: ui.Sizing.hug(), gap: 3.0 }) { mut v =>
+                        if diary_opt is .Some(de) {
+                            let d_lbl = if de.rating is .Some(r) && !hidden { "$r/10" } else { "Просмотрено" }
+                            pill_badge(mut v, "dr", d_lbl, p, .Win)
+                        }
+                        if pred_opt is .Some(pe) {
+                            let (pr_lbl, pr_tone) = fb_pred_badge(pe, hidden)
+                            pill_badge(mut v, "pr", pr_lbl, p, pr_tone)
+                        }
+                        if hidden {
+                            pill_badge(mut v, "spb", "Спойлер", p, .Warn)
+                        }
                     }
                     let sp_lbl = if hidden { "Показать" } else { "Скрыть" }
                     v.button_box("sp", sp_lbl, ui.Sizing.hug(), ui.Sizing.hug(), btn_gho, Msg.ToggleFootballSpoiler(comp_ms[mi].id.clone()))
@@ -651,39 +660,25 @@ priv fn fb_draw_standings_tab(
     })
     let num_r_st = v.style(ui.Style {
         color: .Some(p.text_secondary)
-        font: ui.Font.aligned(12.5, ui.FACE_TABULAR_MONO, ui.TextAlign.Right)
+        font: ui.Font.aligned(13.0, ui.FACE_TABULAR_MONO, ui.TextAlign.Right)
     })
     let pts_r_st = v.style(ui.Style {
         color: .Some(p.text)
-        font: ui.Font.aligned(13.0, ui.FACE_TABULAR_MONO, ui.TextAlign.Right)
+        font: ui.Font.aligned(15.0, ui.FACE_TABULAR_MONO, ui.TextAlign.Right)
     })
     let pos_accent_st = v.style(ui.Style {
         color: .Some(p.accent)
-        font: ui.Font.aligned(12.5, ui.FACE_TABULAR_MONO, ui.TextAlign.Right)
+        font: ui.Font.aligned(14.0, ui.FACE_SEMIBOLD, ui.TextAlign.Center)
     })
-    let hdr_row_st = v.style(ui.Style {
-        bg: .Some(p.surface2)
-        border: .Some(p.border)
-        border_w: 1.0
-        radius: 8.0
-        pad: ui.Insets.xy(10.0, 7.0)
-    })
-    let row_base_st = v.style(ui.Style {
-        bg: .Some(p.surface1)
-        hover_bg: .Some(ui.Color.over_srgb(p.surface1, p.text, 0.05))
-        border: .Some(p.glass_border)
-        border_w: 1.0
-        radius: 8.0
-        pad: ui.Insets.xy(10.0, 7.0)
-    })
-    let row_ucl_top8_st = v.style(ui.Style {
-        bg: .Some(ui.Color.over_srgb(p.surface1, p.accent, 0.11))
-        hover_bg: .Some(ui.Color.over_srgb(p.surface1, p.accent, 0.17))
-        border: .Some(ui.Color.with_alpha(p.accent, 0.22))
-        border_w: 1.0
-        radius: 8.0
-        pad: ui.Insets.xy(10.0, 7.0)
-    })
+    let hdr_row_st = st_table_header(mut v, p)
+    let row_h: f32 = if s.settings.density == "compact" { 34.0 } else { 42.0 }
+    let row_base_st = v.style(ui.Style { bg: .Some(p.surface1), hover_bg: .Some(p.surface2), pad: ui.Insets.xy(10.0, 0.0) })
+    let row_ucl_top8_st = v.style(ui.Style { bg: .Some(p.surface_tint), hover_bg: .Some(p.accent_soft), pad: ui.Insets.xy(10.0, 0.0) })
+    let divider = v.style(ui.Style { bg: .Some(if p.identity is .LaLiga { p.border_tint } else { p.border }) })
+    let landmark = v.style(ui.Style { bg: .Some(p.control_edge) })
+    let rank_bg = v.style(ui.Style { bg: .Some(p.accent_soft), radius: if p.identity is .LaLiga { 2.0 } else { 5.0 } })
+    let normal_rank = v.style(ui.Style { color: .Some(p.text_secondary), font: ui.Font.aligned(13.0, ui.FACE_TABULAR_MONO, ui.TextAlign.Center) })
+    let transparent = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
 
     let is_euro = fb_is_euro_league_phase(s.selected_comp_id)
     let hidden_match_opt = fb_first_hidden_match_in_comp(s, comp_ms)
@@ -738,26 +733,26 @@ priv fn fb_draw_standings_tab(
     }
 
     let dot_top8_st = v.style(ui.Style { bg: .Some(p.accent), radius: 999.0, corners: ui.CornerShape.Circle })
-    let dot_playoff_st = v.style(ui.Style { bg: .Some(p.text_tertiary), radius: 999.0, corners: ui.CornerShape.Circle })
+    let dot_playoff_st = v.style(ui.Style { bg: .Some(p.control_edge), radius: 999.0, corners: ui.CornerShape.Circle })
 
     v.col("st_table_card", ui.Box { w: ui.Sizing.fill(), style: card_st, gap: 8.0 }) { mut v =>
-        // UCL / European League Phase Top Legend matching tournament-dark.png
+        // Sporting ranges and their meaning stay visible without relying on colour.
         if is_euro {
             v.row("ucl_legend", ui.Box { gap: 16.0, align: .Center, pad: ui.Insets.xy(4.0, 2.0) }) { mut v =>
                 v.row("lg_1_8", ui.Box { w: ui.Sizing.hug(), gap: 6.0, align: .Center }) { mut v =>
                     v.rect("d", ui.Box { w: ui.Sizing.fixed(6.0), h: ui.Sizing.fixed(6.0), style: dot_top8_st })
-                    v.text_box("t", "Места 1–8", ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
+                    v.text_box("t", "1–8  ·  Выход в 1/8 финала", ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
                 }
                 v.row("lg_9_24", ui.Box { w: ui.Sizing.hug(), gap: 6.0, align: .Center }) { mut v =>
                     v.rect("d", ui.Box { w: ui.Sizing.fixed(6.0), h: ui.Sizing.fixed(6.0), style: dot_playoff_st })
-                    v.text_box("t", "Места 9–24", ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
+                    v.text_box("t", "9–24  ·  Стыковые матчи", ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
                 }
             }
         }
 
         // Table header
         v.row("st_hdr", ui.Box { style: hdr_row_st, align: .Center, gap: 8.0 }) { mut v =>
-            v.spacer("z_sp", ui.Sizing.fixed(4.0), ui.Sizing.fixed(1.0))
+            v.spacer("z_sp", ui.Sizing.fixed(3.0), ui.Sizing.fixed(1.0))
             v.text_box("h_pos", "#", ui.Sizing.fixed(26.0), ui.Sizing.hug(), th_num_st)
             v.text_box("h_club", "Команда", ui.Sizing.fill(), ui.Sizing.hug(), th_lbl_st)
             v.text_box("h_pl", "И", ui.Sizing.fixed(30.0), ui.Sizing.hug(), th_num_st)
@@ -772,19 +767,32 @@ priv fn fb_draw_standings_tab(
         }
 
         // Table rows
-        v.col("st_rows", ui.Box { w: ui.Sizing.fill(), gap: 4.0 }) { mut v =>
+        v.col("st_rows", ui.Box { w: ui.Sizing.fill(), gap: 0.0 }) { mut v =>
             for i in 0u64..rows.len() {
                 let pos = rows[i].position
                 let is_euro_top8 = is_euro && pos <= 8u64
                 let row_st = if is_euro_top8 { row_ucl_top8_st } else { row_base_st }
-                let z_col = if is_euro_top8 {
+                let z_col = if p.identity is .WorldCup || (is_euro && pos > 24u64) {
+                    ui.Color.clear()
+                } else if is_euro_top8 {
                     p.accent
-                } else if is_euro && pos <= 24u64 {
-                    p.border_strong
+                } else if is_euro {
+                    p.control_edge
                 } else {
                     fb_zone_color(rows[i].zone, p)
                 }
-                let z_st = v.style(ui.Style { bg: .Some(z_col), radius: 2.0 })
+                let qualify = p.identity is .Ligue1 && rows[i].zone == "ucl_qual"
+                let z_st = v.style(ui.Style {
+                    bg: .Some(if qualify { ui.Color.clear() } else { z_col })
+                    border: .Some(z_col)
+                    border_w: if qualify { 1.0 } else { 0.0 }
+                })
+                let rank_tint = (pos == 1u64 && p.identity is .Epl) || (is_euro_top8 && p.identity is .Uecl)
+                    || (p.identity is .LaLiga && !rows[i].zone.is_empty())
+                let relegation = rows[i].zone == "relegation" || rows[i].zone == "rel"
+                if p.identity is .Bundesliga && relegation && (i == 0u64 || rows[i - 1u64].zone != rows[i].zone) {
+                    pill_badge(mut v, "drop_$i", "Зона вылета", p, .Loss)
+                }
                 let raw_name = if !rows[i].team_name.is_empty() {
                     rows[i].team_name.clone()
                 } else {
@@ -805,10 +813,14 @@ priv fn fb_draw_standings_tab(
                 let ga_txt = "${rows[i].goals_against}"
                 let pts_txt = "${rows[i].points}"
 
-                v.row_ix(i, ui.Box { style: row_st, align: .Center, gap: 8.0 }) { mut v =>
+                v.row_ix(i, ui.Box { h: ui.Sizing.fixed(row_h - 1.0), style: row_st, align: .Center, gap: 8.0 }) { mut v =>
                     v.on_click(Msg.SelectClub(.Some(rows[i].team_id.clone())))
-                    v.rect("z", ui.Box { w: ui.Sizing.fixed(3.0), h: ui.Sizing.fixed(22.0), style: z_st })
-                    v.text_box("pos", "$pos", ui.Sizing.fixed(26.0), ui.Sizing.hug(), if is_euro_top8 { pos_accent_st } else { num_r_st })
+                    v.row("zone", ui.Box { w: ui.Sizing.fixed(3.0), h: ui.Sizing.fill(), align: .Center }) { mut v =>
+                        v.rect("z", ui.Box { w: ui.Sizing.fixed(if is_euro && !is_euro_top8 { 2.0 } else { 3.0 }), h: ui.Sizing.fill(), style: z_st })
+                    }
+                    v.row("rank", ui.Box { w: ui.Sizing.fixed(26.0), h: ui.Sizing.fixed(24.0), align: .Center, style: if rank_tint { rank_bg } else { transparent } }) { mut v =>
+                        v.text_box("pos", "$pos", ui.Sizing.fill(), ui.Sizing.hug(), if is_euro_top8 || rank_tint || p.identity is .Bundesliga { pos_accent_st } else { normal_rank })
+                    }
                     v.row("club_cell", ui.Box { w: ui.Sizing.fill(), align: .Center, gap: 8.0 }) { mut v =>
                         club_crest_image(mut v, "cr", raw_name, s.team_image(rows[i].team_id, rows[i].logo_url), 22.0, p.accent, p)
                         v.text_box("club", name_txt, ui.Sizing.fill(), ui.Sizing.hug(), sub_st)
@@ -820,36 +832,33 @@ priv fn fb_draw_standings_tab(
                     v.text_box("gf", gf_txt, ui.Sizing.fixed(34.0), ui.Sizing.hug(), num_r_st)
                     v.text_box("ga", ga_txt, ui.Sizing.fixed(34.0), ui.Sizing.hug(), num_r_st)
                     v.text_box("gd", gd_txt, ui.Sizing.fixed(38.0), ui.Sizing.hug(), num_r_st)
-                    v.text_box("pts", pts_txt, ui.Sizing.fixed(38.0), ui.Sizing.hug(), pts_r_st)
+                    v.row("pts_wrap", ui.Box { w: ui.Sizing.fixed(38.0), h: ui.Sizing.fill(), align: .Center, style: if p.identity is .LaLiga { row_ucl_top8_st } else { transparent }, pad: ui.Insets.all(0.0) }) { mut v =>
+                        v.text_box("pts", pts_txt, ui.Sizing.fill(), ui.Sizing.hug(), pts_r_st)
+                    }
                     v.row("fm_wrap", ui.Box { w: ui.Sizing.fixed(118.0), align: .Center }) { mut v =>
                         form_badges(mut v, "fm", rows[i].form, p)
                     }
                 }
+                let boundary = is_euro && (pos == 8u64 || pos == 24u64)
+                v.rect("rule_$i", ui.Box { h: ui.Sizing.fixed(if boundary { 2.0 } else { 1.0 }), style: if boundary { landmark } else { divider } })
             }
         }
 
-        // Domestic league zone legend
-        if !is_euro {
-            let z_ucl = v.style(ui.Style { bg: .Some(p.chart1), radius: 2.0 })
-            let z_uel = v.style(ui.Style { bg: .Some(p.chart4), radius: 2.0 })
-            let z_uecl = v.style(ui.Style { bg: .Some(p.chart3), radius: 2.0 })
-            let z_rel = v.style(ui.Style { bg: .Some(p.loss), radius: 2.0 })
+        if !is_euro && !(p.identity is .WorldCup) {
+            let mls = p.identity is .Mls
+            let keys: Vec<str> = if mls { ["playoff", "wildcard"] } else { ["ucl", "ucl_qual", "uel", "uecl", "rel"] }
+            let names: Vec<str> = if mls { ["Плей-офф", "Уайлд-кард"] } else {
+                ["Лига чемпионов", "Квалификация ЛЧ", "Лига Европы", "Лига конференций", "Зона вылета"]
+            }
             v.row("zone_legend", ui.Box { gap: 16.0, align: .Center, pad: ui.Insets.xy(4.0, 4.0) }) { mut v =>
-                v.row("l1", ui.Box { w: ui.Sizing.hug(), gap: 6.0, align: .Center }) { mut v =>
-                    v.rect("d", ui.Box { w: ui.Sizing.fixed(8.0), h: ui.Sizing.fixed(8.0), style: z_ucl })
-                    v.text_box("t", "Лига чемпионов", ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
-                }
-                v.row("l2", ui.Box { w: ui.Sizing.hug(), gap: 6.0, align: .Center }) { mut v =>
-                    v.rect("d", ui.Box { w: ui.Sizing.fixed(8.0), h: ui.Sizing.fixed(8.0), style: z_uel })
-                    v.text_box("t", "Лига Европы", ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
-                }
-                v.row("l3", ui.Box { w: ui.Sizing.hug(), gap: 6.0, align: .Center }) { mut v =>
-                    v.rect("d", ui.Box { w: ui.Sizing.fixed(8.0), h: ui.Sizing.fixed(8.0), style: z_uecl })
-                    v.text_box("t", "Лига конференций", ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
-                }
-                v.row("l4", ui.Box { w: ui.Sizing.hug(), gap: 6.0, align: .Center }) { mut v =>
-                    v.rect("d", ui.Box { w: ui.Sizing.fixed(8.0), h: ui.Sizing.fixed(8.0), style: z_rel })
-                    v.text_box("t", "Зона вылета", ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
+                for i in 0u64..keys.len() {
+                    if keys[i] == "ucl_qual" && !(p.identity is .Ligue1) { continue }
+                    let ink = fb_zone_color(keys[i], p)
+                    let swatch = v.style(ui.Style { bg: .Some(ink), radius: 1.0 })
+                    v.row_ix(i, ui.Box { w: ui.Sizing.hug(), gap: 6.0, align: .Center }) { mut v =>
+                        v.rect("mark", ui.Box { w: ui.Sizing.fixed(3.0), h: ui.Sizing.fixed(14.0), style: swatch })
+                        v.text_box("meaning", names[i], ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
+                    }
                 }
             }
         }
@@ -888,7 +897,8 @@ priv fn fb_draw_bracket_tab(
     }
 
     let rounds: Vec<str> = ["playoff", "r16", "quarter", "semi", "third", "final"]
-    let two_cols: [ui.GridTrack; 2] = [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }]
+    let final_st = st_feature(mut v, p, 14.0, ui.Insets.all(18.0), 8.0, 2.0)
+    let rule = v.style(ui.Style { bg: .Some(p.accent) })
 
     v.col("bracket_rounds", ui.Box { w: ui.Sizing.fill(), gap: 18.0 }) { mut v =>
         for ri in 0u64..rounds.len() {
@@ -899,13 +909,20 @@ priv fn fb_draw_bracket_tab(
             }
             if r_ties.is_empty() { continue }
 
+            let final_round = rkey == "final"
+            let round_name = if rkey == "playoff" && p.identity is .WorldCup { "1/16 финала" } else { fb_round_title_ru(rkey) }
+            let track = ui.GridTrack.Fr { n: 1.0 }
+            let columns: Vec<ui.GridTrack> = if final_round { [track] } else { [track, track] }
             v.col("br_$ri", ui.Box { gap: 10.0 }) { mut v =>
                 v.row("rh", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                    v.text_box("rt", fb_round_title_ru(rkey), ui.Sizing.hug(), ui.Sizing.hug(), heading_st)
+                    v.rect("rule", ui.Box { w: ui.Sizing.fixed(3.0), h: ui.Sizing.fixed(22.0), style: rule })
+                    if p.identity is .Uel {
+                        v.rect("step", ui.Box { w: ui.Sizing.fixed(3.0), h: ui.Sizing.fixed(14.0), style: rule })
+                    }
+                    v.text_box("rt", round_name, ui.Sizing.hug(), ui.Sizing.hug(), heading_st)
                     pill_badge(mut v, "rc", sportsdesk.domain.count_ru(r_ties.len(), "пара", "пары", "пар"), p, .Accent)
                 }
-
-                v.grid("grid_$ri", ui.Box { gap: 12.0 }, two_cols) { mut v =>
+                v.grid("grid_$ri", ui.Box { gap: 12.0 }, columns) { mut v =>
                     for ti in 0u64..r_ties.len() {
                         // Check SpoilerGate across all legs of this tie
                         let any_leg_hidden = for li in 0u64..r_ties[ti].legs.len() {
@@ -939,9 +956,12 @@ priv fn fb_draw_bracket_tab(
                         }
                         let decided_ru = if any_leg_hidden { "" } else { fb_decided_by_ru(r_ties[ti].decided_by) }
 
-                        v.col_ix(ti, ui.Box { style: card_st, gap: 10.0 }) { mut v =>
+                        v.col_ix(ti, ui.Box { style: if final_round { final_st } else { card_st }, gap: if p.identity is .Uecl { 6.0 } else { 10.0 } }) { mut v =>
                             v.row("th", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
-                                pill_badge(mut v, "rd", fb_round_title_ru(r_ties[ti].round), p, .Neutral)
+                                pill_badge(mut v, "rd", round_name, p, .Accent)
+                                if final_round {
+                                    draw_competition_motif_canvas(mut v, "final_art", p.identity, 270.0, 68.0, p)
+                                }
                                 if any_leg_hidden {
                                     pill_badge(mut v, "st", "Спойлер", p, .Warn)
                                 } else {
@@ -958,20 +978,20 @@ priv fn fb_draw_bracket_tab(
 
                             // Home aggregate line
                             v.row("row_h", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
-                                v.row("hl", ui.Box { w: ui.Sizing.hug(), gap: 8.0, align: .Center }) { mut v =>
+                                v.row("hl", ui.Box { w: ui.Sizing.fill(), gap: 8.0, align: .Center }) { mut v =>
                                     club_crest_image(mut v, "hc", h_name, s.team_image(r_ties[ti].home.id, r_ties[ti].home.logo_url), 24.0, p.accent, p)
-                                    v.text_box("hn", h_name, ui.Sizing.hug(), ui.Sizing.hug(), if home_won { win_name_st } else { sub_st })
-                                    if home_won { pill_badge(mut v, "adv_h", "Проходит", p, .Win) }
+                                    v.text_box("hn", h_name, ui.Sizing.fill(), ui.Sizing.hug(), if home_won { win_name_st } else { sub_st })
+                                    if home_won { pill_badge(mut v, "adv_h", if final_round { "Победитель" } else if rkey == "third" { "3-е место" } else { "Проходит дальше" }, p, .Win) }
                                 }
                                 v.text_box("ha", agg_h_txt, ui.Sizing.fixed(36.0), ui.Sizing.hug(), agg_st)
                             }
 
                             // Away aggregate line
                             v.row("row_a", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
-                                v.row("al", ui.Box { w: ui.Sizing.hug(), gap: 8.0, align: .Center }) { mut v =>
+                                v.row("al", ui.Box { w: ui.Sizing.fill(), gap: 8.0, align: .Center }) { mut v =>
                                     club_crest_image(mut v, "ac", a_name, s.team_image(r_ties[ti].away.id, r_ties[ti].away.logo_url), 24.0, p.accent, p)
-                                    v.text_box("an", a_name, ui.Sizing.hug(), ui.Sizing.hug(), if away_won { win_name_st } else { sub_st })
-                                    if away_won { pill_badge(mut v, "adv_a", "Проходит", p, .Win) }
+                                    v.text_box("an", a_name, ui.Sizing.fill(), ui.Sizing.hug(), if away_won { win_name_st } else { sub_st })
+                                    if away_won { pill_badge(mut v, "adv_a", if final_round { "Победитель" } else if rkey == "third" { "3-е место" } else { "Проходит дальше" }, p, .Win) }
                                 }
                                 v.text_box("aa", agg_a_txt, ui.Sizing.fixed(36.0), ui.Sizing.hug(), agg_st)
                             }
@@ -1016,7 +1036,7 @@ priv fn fb_draw_clubs_tab(
     let mono_st = st_mono_stat(mut v, p)
     let card_st = st_card(mut v, p)
     let card_click = st_card_clickable(mut v, p)
-    let hero_st = st_hero_card(mut v, p)
+    let hero_st = st_inset(mut v, p)
     let btn_pri = st_btn_primary(mut v, p)
     let btn_gho = st_btn_ghost(mut v, p)
     let chip_idle_st = v.style(ui.Style {
@@ -1029,15 +1049,7 @@ priv fn fb_draw_clubs_tab(
         squircle: true
         pad: ui.Insets.xy(10.0, 6.0)
     })
-    let chip_sel_st = v.style(ui.Style {
-        bg: .Some(p.accent_soft)
-        hover_bg: .Some(ui.Color.over_srgb(p.accent_soft, p.accent, 0.10))
-        border: .Some(p.accent)
-        border_w: 1.0
-        radius: 12.0
-        squircle: true
-        pad: ui.Insets.xy(10.0, 6.0)
-    })
+    let chip_sel_st = st_selection(mut v, p)
     let chip_txt_idle = v.style(ui.Style {
         color: .Some(p.text_secondary)
         font: ui.Font.sized(12.5, ui.FACE_MEDIUM)
@@ -1049,7 +1061,7 @@ priv fn fb_draw_clubs_tab(
 
     let clubs = fb_collect_clubs(s, comp_ms)
     if clubs.is_empty() {
-        empty_card(mut v, "no_clubs", "Клубы не найдены", "Выберите турнир с загруженным календарём или таблицей.", p)
+        empty_card(mut v, "no_clubs", if p.identity is .WorldCup { "Сборные не найдены" } else { "Клубы не найдены" }, "Выберите турнир с загруженным календарём или таблицей.", p)
         return
     }
 
@@ -1181,7 +1193,8 @@ priv fn fb_draw_clubs_tab(
     if !club_has_hidden {
         v.col("club_chart_card", ui.Box { style: card_st, gap: 10.0 }) { mut v =>
             let max_possible = if !pts_series.is_empty() { pts_series.len() * 3u64 } else { 15u64 }
-            draw_points_progression(mut v, "club_pts_chart", 680.0, 180.0, p, pts_series, max_possible)
+            let chart_w = plot_width(v.vp().w, s)
+            draw_points_progression(mut v, "club_pts_chart", chart_w, 180.0, p, pts_series, max_possible)
         }
     }
 
@@ -1335,7 +1348,10 @@ priv fn fb_draw_players_tab(
         v.text_box("h_ac", "Действия", ui.Sizing.fixed(136.0), ui.Sizing.hug(), th_lbl)
     }
 
-    v.col("pl_rows", ui.Box { w: ui.Sizing.fill(), gap: 6.0 }) { mut v =>
+    let selected_st = st_selection(mut v, p)
+    let comparison_st = st_inset(mut v, p)
+    let player_div = st_divider(mut v, p)
+    v.col("pl_rows", ui.Box { w: ui.Sizing.fill(), gap: 0.0 }) { mut v =>
         for i in 0u64..s.players.len() {
             let is_sel = s.players[i].player_id == sel_pl.player_id
             let is_cmp = if s.compare_player_id is .Some(cid) { cid == s.players[i].player_id } else { false }
@@ -1347,7 +1363,8 @@ priv fn fb_draw_players_tab(
             let is_fav_player = fb_is_favorite_player(s, s.players[i].player_id)
             let ga = s.players[i].goals + s.players[i].assists
 
-            v.row_ix(i, ui.Box { style: row_st, align: .Center, gap: 8.0 }) { mut v =>
+            if i > 0u64 { v.rect("div_$i", ui.Box { h: ui.Sizing.fixed(1.0), style: player_div }) }
+            v.row_ix(i, ui.Box { style: if is_sel { selected_st } else { row_st }, align: .Center, gap: 8.0 }) { mut v =>
                 v.row("info", ui.Box { w: ui.Sizing.fill(), align: .Center, gap: 10.0 }) { mut v =>
                     v.on_click(Msg.SelectPlayer(s.players[i].player_id.clone()))
                     player_photo_avatar(mut v, "pl_ph_$i", s.players[i].name, s.image_for_url(s.players[i].photo_url), 34.0, p.accent, p)
@@ -1372,7 +1389,7 @@ priv fn fb_draw_players_tab(
                 v.row("act", ui.Box { w: ui.Sizing.fixed(136.0), gap: 6.0, align: .Center }) { mut v =>
                     let cmp_st = if is_cmp { pill_sel } else { pill_idle }
                     let cmp_msg = if is_cmp { Msg.SetComparePlayer(.None) } else { Msg.SetComparePlayer(.Some(s.players[i].player_id.clone())) }
-                    v.button_box("cmp", if is_cmp { "Убрать" } else { "Сравн." }, ui.Sizing.hug(), ui.Sizing.hug(), cmp_st, move cmp_msg)
+                    v.button_box("cmp", if is_cmp { "✓ Сравн." } else { "Сравн." }, ui.Sizing.hug(), ui.Sizing.hug(), cmp_st, move cmp_msg)
                     v.button_box(
                         "fav",
                         if is_fav_player { "★" } else { "☆" },
@@ -1444,7 +1461,7 @@ priv fn fb_draw_players_tab(
                 ChartSeries { label: "Результативность (Г+П)", color: p.chart3, values: ga_scaled, xs }
             ]
             let empty_pits: Vec<f32> = []
-            let pl_chart_w = std.f32.clamp(v.vp().w - 196.0, 520.0, 1240.0)
+            let pl_chart_w = plot_width(v.vp().w, s)
             draw_line_chart(mut v, "pl_line_chart", pl_chart_w, 190.0, p, series, empty_pits, 5.0, 10.0, "")
         }
 
@@ -1469,7 +1486,7 @@ priv fn fb_draw_players_tab(
         }
 
         if cmp_opt is .Some(cp_pl) {
-            v.col("cmp_card", ui.Box { style: row_st, gap: 10.0 }) { mut v =>
+            v.col("cmp_card", ui.Box { style: comparison_st, gap: 10.0 }) { mut v =>
                 v.row("ch", ui.Box { justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
                     v.row("cmp_av", ui.Box { w: ui.Sizing.hug(), align: .Center, gap: 12.0 }) { mut v =>
                         player_photo_avatar(mut v, "cmp_ph_1", sel_pl.name, s.image_for_url(sel_pl.photo_url), 56.0, p.accent, p)
@@ -1492,8 +1509,77 @@ priv fn fb_draw_players_tab(
 // Exported View 1: «Футбол»
 // ---------------------------------------------------------------------------
 
-/// Renders the «Футбол» hub with per-competition accent palettes, restrained motif banner,
-/// clean underline sub-tabs (`Матчи | Таблица | Сетка | Клубы | Игроки`), and competition switcher.
+/// Present the season and current stage alongside the competition artwork.
+priv fn fb_masthead(s: AppState, p: Palette, mut v: ui.View<Msg>, name: str, season: str, matches: [sportsdesk.domain.Match]) {
+    let compact = s.settings.density == "compact"
+    let h: f32 = if compact { 88.0 } else { 104.0 }
+    let art_w = std.f32.clamp(route_width(v.vp().w, s) * 0.36, 260.0, 420.0)
+    let frame = st_feature(mut v, p, 16.0, ui.Insets.xy(22.0, 6.0), 0.0, 0.0)
+    let title = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(23.0, ui.FACE_BOLD) })
+    let label = v.style(ui.Style { color: .Some(p.accent), font: ui.Font.sized(11.5, ui.FACE_BOLD) })
+    let sub = st_muted(mut v, p)
+    let rule = v.style(ui.Style { bg: .Some(p.accent), radius: 1.0 })
+    let id = p.identity
+    let stage = for game in matches {
+        if !game.round_name.is_empty() && (game.phase is .Live || game.phase is .Scheduled) {
+            break fb_stage_label(game.round_name, id)
+        }
+    } else {
+        if matches.is_empty() { "" } else { fb_stage_label(matches[0u64].round_name, id) }
+    }
+    let edition = if season.is_empty() { accent_display_tag(id) } else { "Сезон $season" }
+    let caption = if stage.is_empty() { edition.clone() } else { "$edition  ·  $stage" }
+    v.row("comp_banner", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.fixed(h), style: frame, gap: 16.0, align: .Center }) { mut v =>
+        if id is .Epl || id is .Bundesliga {
+            v.rect("bar", ui.Box {
+                w: ui.Sizing.fixed(if id is .Epl { 4.0 } else { 18.0 })
+                h: ui.Sizing.fixed(if id is .Epl { 54.0 } else { 28.0 })
+                style: rule
+            })
+        } else if id is .Ligue1 {
+            v.canvas_static("hex", ui.Size { w: 26.0, h: 26.0 }) { mut c =>
+                for i in 0u64..6u64 {
+                    let a = i.to_f32() * std.f32.PI / 3.0
+                    let b = a + std.f32.PI / 3.0
+                    c.line(ui.canvas.Pt.new(13.0 + 11.0 * std.f32.cos(a), 13.0 + 11.0 * std.f32.sin(a)),
+                        ui.canvas.Pt.new(13.0 + 11.0 * std.f32.cos(b), 13.0 + 11.0 * std.f32.sin(b)), motif_ink(p.accent, 1.0, 2.5))
+                }
+            }
+        }
+        if id is .SerieA || id is .Mls {
+            v.text_box("title", name, ui.Sizing.hug(), ui.Sizing.hug(), title)
+            v.canvas_static("separator", ui.Size { w: 32.0, h: 48.0 }) { mut c =>
+                let dx: f32 = if id is .Mls { 10.0 } else { 0.0 }
+                c.line(ui.canvas.Pt.new(16.0 + dx, 2.0), ui.canvas.Pt.new(16.0 - dx, 46.0), motif_ink(p.accent, 0.8, 1.5))
+            }
+            v.col("season", ui.Box { w: ui.Sizing.fill(), gap: 4.0 }) { mut v =>
+                v.text("edition", edition, label)
+                v.text("stage", if stage.is_empty() { accent_display_tag(id) } else { stage.clone() }, sub)
+            }
+        } else {
+            v.col("titles", ui.Box { w: ui.Sizing.fill(), gap: if compact { 2.0 } else { 5.0 } }) { mut v =>
+                if id is .Ucl || id is .WorldCup || id is .Uel {
+                    let org = if id is .WorldCup { "FIFA" } else if id is .Uel { "UEFA  ·  $caption" } else { "UEFA" }
+                    v.text("org", org, label)
+                } else if id is .LaLiga {
+                    v.text("country", caption, label)
+                }
+                v.text("title", name, title)
+                if id is .LaLiga || id is .Uel {
+                    v.rect("line", ui.Box { w: ui.Sizing.fixed(if id is .Uel { 160.0 } else { 240.0 }), h: ui.Sizing.fixed(2.0), style: rule })
+                }
+                if id is .Uecl {
+                    pill_badge(mut v, "stage", caption, p, .Accent)
+                } else if !(id is .LaLiga) && !(id is .Uel) {
+                    v.text("stage", caption, sub)
+                }
+            }
+        }
+        draw_competition_motif_canvas(mut v, "motif", id, if id is .WorldCup { art_w + 42.0 } else { art_w }, h - 16.0, p)
+    }
+}
+
+/// Competition selector and section navigation below the masthead.
 pub fn draw_football_view(s: AppState, _p: Palette, mut v: ui.View<Msg>) {
     let comp_accent = accent_for_competition(s.selected_comp_id)
     let cp = palette(s.current_scheme(), comp_accent)
@@ -1504,20 +1590,6 @@ pub fn draw_football_view(s: AppState, _p: Palette, mut v: ui.View<Msg>) {
     let muted_st = st_muted(mut v, cp)
     let btn_gho = st_btn_ghost(mut v, cp)
     let div_st = st_divider(mut v, cp)
-    let banner_title_st = v.style(ui.Style {
-        color: .Some(cp.text)
-        font: ui.Font.sized(20.0, ui.FACE_BOLD)
-    })
-    let banner_card_st = v.style(ui.Style {
-        bg: .Some(ui.Color.over_srgb(cp.surface1, cp.accent, 0.06))
-        border: .Some(ui.Color.with_alpha(cp.accent, 0.30))
-        border_w: 1.0
-        radius: 16.0
-        squircle: true
-        pad: ui.Insets.xy(18.0, 10.0)
-        clip_children: true
-    })
-
     // Partition enabled competitions into Leagues & Cups
     let all_comps = sportsdesk.domain.all_competitions()
     let leagues: Vec<sportsdesk.domain.Competition> = []
@@ -1531,32 +1603,12 @@ pub fn draw_football_view(s: AppState, _p: Palette, mut v: ui.View<Msg>) {
         }
     }
 
-    v.col("football_view", ui.Box { w: ui.Sizing.fill(), gap: density_gap(s) + 4.0 }) { mut v =>
-        // 1. Clean Underline Sub-Tab Bar matching tournament-dark.png
-        v.col("fb_tab_wrap", ui.Box { w: ui.Sizing.fill(), gap: 0.0 }) { mut v =>
-            v.row("fb_tabs_row", ui.Box { w: ui.Sizing.fill(), justify: .SpaceBetween, align: .Center }) { mut v =>
-                v.row("fb_tabs", ui.Box { w: ui.Sizing.hug(), gap: 20.0, align: .Center }) { mut v =>
-                    draw_underline_tab(mut v, "ft_m", "Матчи", s.football_tab is .Matches, cp, Msg.SetFootballTab(.Matches))
-                    draw_underline_tab(mut v, "ft_s", "Таблица", s.football_tab is .Standings, cp, Msg.SetFootballTab(.Standings))
-                    if cur_comp.is_cup {
-                        draw_underline_tab(mut v, "ft_b", "Сетка", s.football_tab is .Bracket, cp, Msg.SetFootballTab(.Bracket))
-                    }
-                    draw_underline_tab(mut v, "ft_c", "Клубы", s.football_tab is .Clubs, cp, Msg.SetFootballTab(.Clubs))
-                    draw_underline_tab(mut v, "ft_p", "Игроки", s.football_tab is .Players, cp, Msg.SetFootballTab(.Players))
-                }
-                v.row("fb_seas_right", ui.Box { w: ui.Sizing.hug(), gap: 10.0, align: .Center }) { mut v =>
-                    v.text_box("seas_lbl", "Сезон $season_lbl", ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
-                    v.button_box("ref", "Обновить", ui.Sizing.hug(), ui.Sizing.hug(), btn_gho, Msg.RefreshNow)
-                }
-            }
-            v.rect("fb_tabs_div", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.fixed(1.0), style: div_st })
-        }
-
-        // 2. Competition Switcher Bar (each active pill uses that competition's unique AccentTheme!)
+    v.col("football_view", ui.Box { w: ui.Sizing.fill(), gap: density_gap(s) }) { mut v =>
+        fb_masthead(s, cp, mut v, cur_comp.name_ru, season_lbl, comp_ms.view_of())
         v.col("comp_pills", ui.Box { w: ui.Sizing.fill(), gap: 6.0 }) { mut v =>
             if !leagues.is_empty() {
                 v.row("leagues_row", ui.Box { gap: 7.0, align: .Center }) { mut v =>
-                    v.text_box("l_lbl", "Лиги:", ui.Sizing.fixed(48.0), ui.Sizing.hug(), muted_st)
+                    v.text_box("l_lbl", "Лиги", ui.Sizing.fixed(48.0), ui.Sizing.hug(), muted_st)
                     for i in 0u64..leagues.len() {
                         let active = leagues[i].id == s.selected_comp_id
                         let c_pal = palette(s.current_scheme(), accent_for_competition(leagues[i].id))
@@ -1567,7 +1619,7 @@ pub fn draw_football_view(s: AppState, _p: Palette, mut v: ui.View<Msg>) {
             }
             if !cups.is_empty() {
                 v.row("cups_row", ui.Box { gap: 7.0, align: .Center }) { mut v =>
-                    v.text_box("c_lbl", "Кубки:", ui.Sizing.fixed(48.0), ui.Sizing.hug(), muted_st)
+                    v.text_box("c_lbl", "Кубки", ui.Sizing.fixed(48.0), ui.Sizing.hug(), muted_st)
                     for i in 0u64..cups.len() {
                         let active = cups[i].id == s.selected_comp_id
                         let c_pal = palette(s.current_scheme(), accent_for_competition(cups[i].id))
@@ -1577,35 +1629,25 @@ pub fn draw_football_view(s: AppState, _p: Palette, mut v: ui.View<Msg>) {
                 }
             }
         }
-
-        // 3. Restrained Per-Competition Header Banner with D3D12 Motif Canvas
-        v.row("comp_banner", ui.Box {
-            w: ui.Sizing.fill()
-            h: ui.Sizing.fixed(94.0)
-            style: banner_card_st
-            justify: .SpaceBetween
-            align: .Center
-            gap: 14.0
-        }) { mut v =>
-            v.row("cb_left", ui.Box { w: ui.Sizing.hug(), align: .Center, gap: 14.0 }) { mut v =>
-                club_crest_badge(mut v, "comp_monogram", cur_comp.name_ru, 44.0, cp.accent, cp)
-                v.col("cb_titles", ui.Box { w: ui.Sizing.hug(), gap: 5.0 }) { mut v =>
-                    v.row("cb_trow", ui.Box { w: ui.Sizing.hug(), align: .Center, gap: 10.0 }) { mut v =>
-                        v.text_box("cb_name", cur_comp.name_ru, ui.Sizing.hug(), ui.Sizing.hug(), banner_title_st)
-                        pill_badge(mut v, "cb_tag", accent_display_tag(comp_accent), cp, .Accent)
+        v.col("fb_tab_wrap", ui.Box { w: ui.Sizing.fill(), gap: 0.0 }) { mut v =>
+            v.row("fb_tabs_row", ui.Box { w: ui.Sizing.fill(), justify: .SpaceBetween, align: .Center }) { mut v =>
+                v.row("fb_tabs", ui.Box { w: ui.Sizing.hug(), gap: 20.0, align: .Center }) { mut v =>
+                    draw_underline_tab(mut v, "ft_m", "Матчи", s.football_tab is .Matches, cp, Msg.SetFootballTab(.Matches))
+                    draw_underline_tab(mut v, "ft_s", "Таблица", s.football_tab is .Standings, cp, Msg.SetFootballTab(.Standings))
+                    if cur_comp.is_cup {
+                        draw_underline_tab(mut v, "ft_b", "Сетка", s.football_tab is .Bracket, cp, Msg.SetFootballTab(.Bracket))
                     }
-                    let sub_txt = if cur_comp.is_cup {
-                        "Сезон $season_lbl · кубковый этап, сетка и статистика"
-                    } else {
-                        "Сезон $season_lbl · матчи, таблица, клубы и игроки"
-                    }
-                    v.text("cb_sub", sub_txt, muted_st)
+                    draw_underline_tab(mut v, "ft_c", if comp_accent is .WorldCup { "Сборные" } else { "Клубы" }, s.football_tab is .Clubs, cp, Msg.SetFootballTab(.Clubs))
+                    draw_underline_tab(mut v, "ft_p", "Игроки", s.football_tab is .Players, cp, Msg.SetFootballTab(.Players))
+                }
+                v.row("fb_seas_right", ui.Box { w: ui.Sizing.hug(), gap: 10.0, align: .Center }) { mut v =>
+                    if !season_lbl.is_empty() { v.text_box("seas_lbl", season_lbl, ui.Sizing.hug(), ui.Sizing.hug(), muted_st) }
+                    v.button_box("ref", "Обновить", ui.Sizing.hug(), ui.Sizing.hug(), btn_gho, Msg.RefreshNow)
                 }
             }
-            draw_competition_motif_canvas(mut v, "comp_motif", comp_accent, 420.0, 74.0, cp)
+            v.rect("fb_tabs_div", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.fixed(1.0), style: div_st })
         }
 
-        // 4. Active Football Sub-Tab
         match s.football_tab {
             .Matches => fb_draw_matches_tab(s, comp_ms.view_of(), cp, mut v)
             .Standings => fb_draw_standings_tab(s, comp_ms.view_of(), cp, mut v)
@@ -1651,16 +1693,10 @@ priv fn fb_draw_detail_overview(
     if !hidden {
         let goal_idxs: Vec<u64> = []
         let card_parts: Vec<str> = []
-        let goal_parts: Vec<str> = []
         for i in 0u64..bundle.events.len() {
             let k = sportsdesk.domain.ascii_lower(bundle.events[i].event_type.trim())
             if k == "goal" {
                 goal_idxs.push(i)
-                if !bundle.events[i].player_name.is_empty() {
-                    goal_parts.push("${fb_minute_label(bundle.events[i])} ${bundle.events[i].player_name}")
-                } else {
-                    goal_parts.push("${fb_minute_label(bundle.events[i])} Гол")
-                }
             } else if k == "yellow" || k == "yellow_card" || k == "yellowcard" {
                 if !bundle.events[i].player_name.is_empty() {
                     card_parts.push("${fb_minute_label(bundle.events[i])} ${bundle.events[i].player_name} (жёлтая)")
@@ -1681,9 +1717,6 @@ priv fn fb_draw_detail_overview(
                     v.text("sum_line", "$h_name — $a_name, начало ${fb_local_day_time(fixture.kickoff_ms, fixture.date, tz)}.", body_st)
                 } else {
                     v.text("sum_line", "$h_name — $a_name, счёт $sc_str.", body_st)
-                }
-                if !goal_parts.is_empty() {
-                    v.text("sum_goals", "Голы: ${std.text.join(goal_parts, ", ")}.", body_st)
                 }
                 if !card_parts.is_empty() {
                     v.text("sum_cards", "Карточки: ${std.text.join(card_parts, ", ")}.", muted_st)
@@ -1929,7 +1962,8 @@ priv fn fb_draw_detail_lineups(
 
     // Native Direct3D 12 Mirrored Lineups Pitch (centered)
     v.col("pitch_card", ui.Box { w: ui.Sizing.fill(), style: card_st, align: .Center }) { mut v =>
-        draw_lineups_pitch(mut v, "match_lineups_pitch", 900.0, 440.0, p, lu)
+        let field = field_size(v.vp().w, s)
+        draw_lineups_pitch(mut v, "match_lineups_pitch", field.w, field.h, p, lu)
     }
 
     // Starting XI with Player Photos + Club Crests
@@ -2014,6 +2048,23 @@ priv fn fb_draw_detail_lineups(
     }
 }
 
+priv fn stat_priority(stat: sportsdesk.domain.MatchStat) -> u64 {
+    let k = sportsdesk.domain.ascii_lower(stat.key)
+    if k.contains("possession") { return 0u64 }
+    if k.contains("shot") && k.contains("target") { return 2u64 }
+    if k == "shots" || k.contains("total_shots") || k.contains("shotstotal") { return 1u64 }
+    if k == "xg" || k.contains("expected_goals") { return 3u64 }
+    4u64
+}
+
+priv fn match_time_limit(bundle: sportsdesk.domain.MatchDetailBundle) -> u64 {
+    let end = 90u64
+    for shot in bundle.shots { end = std.num.max(end, shot.minute) }
+    for point in bundle.momentum { end = std.num.max(end, point.minute) }
+    for event in bundle.events { end = std.num.max(end, event.minute + event.minute_added) }
+    end
+}
+
 priv fn fb_draw_detail_stats(
     s: AppState,
     p: Palette,
@@ -2068,10 +2119,12 @@ priv fn fb_draw_detail_stats(
             filtered.push(bundle.stats[i].clone())
         }
     }
-    let display_stats: [sportsdesk.domain.MatchStat] = if !filtered.is_empty() {
-        filtered.view_of()
-    } else {
-        bundle.stats.view_of()
+    if filtered.is_empty() { filtered = bundle.stats.clone() }
+    let display_stats: Vec<sportsdesk.domain.MatchStat> = []
+    for priority in 0u64..5u64 {
+        for stat in filtered {
+            if stat_priority(stat) == priority { display_stats.push(stat.clone()) }
+        }
     }
 
     let h_name = fb_team_name(s, bundle.fixture.home)
@@ -2079,6 +2132,7 @@ priv fn fb_draw_detail_stats(
     let h_dot = v.style(ui.Style { bg: .Some(p.team_home), radius: 999.0, corners: ui.CornerShape.Circle })
     let a_dot = v.style(ui.Style { bg: .Some(p.team_away), radius: 999.0, corners: ui.CornerShape.Circle })
     let two_cols: [ui.GridTrack; 2] = [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }]
+    let bar_width = (plot_width(v.vp().w, s) - 14.0) * 0.5 - 12.0
 
     v.col("stats_wrap", ui.Box { w: ui.Sizing.fill(), style: card_st, gap: 14.0 }) { mut v =>
         v.row("stats_period_bar", ui.Box { justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
@@ -2111,7 +2165,7 @@ priv fn fb_draw_detail_stats(
         v.grid("stats_grid", ui.Box { w: ui.Sizing.fill(), gap: 14.0 }, two_cols) { mut v =>
             for i in 0u64..display_stats.len() {
                 v.col_ix(i, ui.Box { align: .Center, pad: ui.Insets.xy(6.0, 4.0) }) { mut v =>
-                    v.col("bar_wrap", ui.Box { w: ui.Sizing.fixed(288.0) }) { mut v =>
+                    v.col("bar_wrap", ui.Box { w: ui.Sizing.fixed(bar_width) }) { mut v =>
                         stat_split_bar(
                             mut v,
                             "sb_$i",
@@ -2120,6 +2174,7 @@ priv fn fb_draw_detail_stats(
                             display_stats[i].away,
                             display_stats[i].home_val,
                             display_stats[i].away_val,
+                            bar_width,
                             p,
                         )
                     }
@@ -2156,9 +2211,12 @@ priv fn fb_draw_detail_analysis(
     let h_name = fb_team_name(s, bundle.fixture.home)
     let a_name = fb_team_name(s, bundle.fixture.away)
 
-    // 1. Native GPU Shot Map
+    let field = field_size(v.vp().w, s)
+    let chart_w = plot_width(v.vp().w, s)
+    let end_min = match_time_limit(bundle)
+    // The shot projection, its pointer target and its header share the same width.
     v.col("shot_card", ui.Box { w: ui.Sizing.fill(), style: card_st, gap: 10.0, align: .Center }) { mut v =>
-        v.row("sh_hdr", ui.Box { w: ui.Sizing.fixed(900.0), justify: .SpaceBetween, align: .Center }) { mut v =>
+        v.row("sh_hdr", ui.Box { w: ui.Sizing.fixed(field.w), justify: .SpaceBetween, align: .Center }) { mut v =>
             v.text_box("t", "Карта ударов и xG", ui.Sizing.hug(), ui.Sizing.hug(), heading_st)
             v.text_box("cnt", sportsdesk.domain.count_ru(bundle.shots.len(), "удар", "удара", "ударов"), ui.Sizing.hug(), ui.Sizing.hug(), mono_st)
         }
@@ -2168,8 +2226,8 @@ priv fn fb_draw_detail_analysis(
             draw_shot_map(
                 mut v,
                 "detail_shot_map",
-                900.0,
-                440.0,
+                field.w,
+                field.h,
                 p,
                 bundle.shots,
                 bundle.fixture.home.id,
@@ -2187,24 +2245,25 @@ priv fn fb_draw_detail_analysis(
             draw_xg_chart(
                 mut v,
                 "detail_xg_chart",
-                900.0,
+                chart_w,
                 220.0,
                 p,
                 bundle.shots,
                 bundle.fixture.home.id,
                 h_name,
                 a_name,
+                end_min,
             )
         }
     }
 
     // 3. Native GPU Momentum Pressure Chart + Minute Scrubber
     v.col("mom_card", ui.Box { w: ui.Sizing.fill(), style: card_st, gap: 10.0, align: .Center }) { mut v =>
-        let cur_min = s.selected_momentum_min
+        let cur_min = std.num.min(s.selected_momentum_min, end_min)
         let prev_min = if cur_min >= 5u64 { cur_min - 5u64 } else { 0u64 }
-        let next_min = if cur_min + 5u64 <= 95u64 { cur_min + 5u64 } else { 95u64 }
+        let next_min = std.num.min(cur_min + 5u64, end_min)
 
-        v.row("mom_hdr", ui.Box { w: ui.Sizing.fixed(900.0), justify: .SpaceBetween, align: .Center }) { mut v =>
+        v.row("mom_hdr", ui.Box { w: ui.Sizing.fixed(chart_w), justify: .SpaceBetween, align: .Center }) { mut v =>
             v.text_box("t", "Импульс давления по минутам", ui.Sizing.hug(), ui.Sizing.hug(), heading_st)
             v.row("scrub", ui.Box { w: ui.Sizing.hug(), gap: 6.0, align: .Center }) { mut v =>
                 v.button_box("m_prev", "←", ui.Sizing.hug(), ui.Sizing.hug(), btn_gho, Msg.SelectMomentumMinute(prev_min))
@@ -2224,7 +2283,7 @@ priv fn fb_draw_detail_analysis(
         if bundle.momentum.is_empty() {
             v.text("no_mom", "Данные импульса давления по минутам отсутствуют.", muted_st)
         } else {
-            draw_momentum_chart(mut v, "detail_mom_chart", 900.0, 155.0, p, bundle.momentum, cur_min)
+            draw_momentum_chart(mut v, "detail_mom_chart", chart_w, 160.0, p, bundle.momentum, cur_min, end_min)
 
             if cur_min > 0u64 {
                 let best_val: f64 = 0.0
@@ -2254,6 +2313,57 @@ priv fn fb_draw_detail_analysis(
 // Exported View 2: Match Detail View (`match-dark.png` fidelity!)
 // ---------------------------------------------------------------------------
 
+/// The score owns a fixed 176pt region. Rules and panels are independent
+/// of both the actual result and the width of either team name.
+priv fn fb_score(mut v: ui.View<Msg>, p: Palette, value: str, size: f32) {
+    let id = p.identity
+    let inset = id is .Epl || id is .Bundesliga || id is .Ligue1 || id is .Mls || id is .Uel || id is .Uecl
+    let radius: f32 = if id is .Uecl { 22.0 } else if id is .Bundesliga { 8.0 } else { 12.0 }
+    let frame = v.style(ui.Style {
+        bg: .Some(if inset { p.surface_tint } else { ui.Color.clear() })
+        radius
+        squircle: true
+    })
+    let digits = v.style(ui.Style { color: .Some(p.text), font: ui.Font.aligned(size, ui.FACE_TABULAR_MONO, ui.TextAlign.Center) })
+    let h = size + 18.0
+    v.stack("score_frame", ui.Box { w: ui.Sizing.fixed(176.0), h: ui.Sizing.fixed(h), style: frame }) { mut v =>
+        v.canvas_static("rules", ui.Size { w: 176.0, h }) { mut c =>
+            let hair = motif_ink(p.accent, 0.8, 1.4)
+            let cap = motif_ink(p.accent, 0.92, 3.0)
+            let y = h / 2.0
+            match id {
+                .Epl => {
+                    c.line(ui.canvas.Pt.new(65.0, 3.0), ui.canvas.Pt.new(111.0, 3.0), hair)
+                    c.line(ui.canvas.Pt.new(65.0, h - 3.0), ui.canvas.Pt.new(111.0, h - 3.0), hair)
+                }
+                .LaLiga | .WorldCup => {
+                    let edge: f32 = if id is .LaLiga { 44.0 } else { 4.0 }
+                    c.line(ui.canvas.Pt.new(edge, h - 2.0), ui.canvas.Pt.new(176.0 - edge, h - 2.0), hair)
+                }
+                .SerieA | .Bundesliga => {
+                    let line = if id is .SerieA { hair } else { cap }
+                    c.line(ui.canvas.Pt.new(3.0, 9.0), ui.canvas.Pt.new(3.0, h - 9.0), line)
+                    c.line(ui.canvas.Pt.new(173.0, 9.0), ui.canvas.Pt.new(173.0, h - 9.0), line)
+                }
+                .Ligue1 | .Uel => {
+                    let x: f32 = if id is .Uel { 12.0 } else { 56.0 }
+                    c.line(ui.canvas.Pt.new(x, 2.0), ui.canvas.Pt.new(176.0 - x, 2.0), cap)
+                }
+                .Mls => c.line(ui.canvas.Pt.new(5.0, h - 8.0), ui.canvas.Pt.new(19.0, 8.0), hair)
+                .Ucl => {
+                    c.line(ui.canvas.Pt.new(0.0, y), ui.canvas.Pt.new(18.0, y), hair)
+                    c.line(ui.canvas.Pt.new(158.0, y), ui.canvas.Pt.new(176.0, y), hair)
+                }
+                .Uecl => c.quad_bezier(ui.canvas.Pt.new(54.0, h - 7.0), ui.canvas.Pt.new(88.0, h + 2.0), ui.canvas.Pt.new(122.0, h - 7.0), hair)
+                _ => ()
+            }
+        }
+        v.row("value", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.fill(), align: .Center }) { mut v =>
+            v.text_box("score", value, ui.Sizing.fill(), ui.Sizing.hug(), digits)
+        }
+    }
+}
+
 /// Renders the Match Detail screen with large club crests, localized kickoff time,
 /// scoreboard hero, quick actions (`Смотреть`, `Просмотрено`, `Без спойлеров`, `Обновить`),
 /// and 4 underline sub-tabs: `Обзор`, `Составы`, `Статистика`, and `Разбор`.
@@ -2273,29 +2383,13 @@ pub fn draw_match_detail_view(s: AppState, p: Palette, mut v: ui.View<Msg>) {
     let cp = palette(s.current_scheme(), accent_for_competition(fixture.competition_id))
     let muted_st = st_muted(mut v, cp)
     let mono_st = st_mono_stat(mut v, cp)
-    let hero_st = st_hero_card(mut v, cp)
+    let hero_st = st_feature(mut v, cp, 16.0, ui.Insets.xy(22.0, 12.0), 14.0, 4.0)
+    let watch_st = st_btn_primary(mut v, cp)
+    let stage_st = v.style(ui.Style { color: .Some(cp.accent), font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD) })
     let btn_gho = st_btn_ghost(mut v, cp)
     let div_st = st_divider(mut v, cp)
-    let md_icon_btn_st = v.style(ui.Style {
-        bg: .Some(cp.surface2)
-        hover_bg: .Some(ui.Color.over_srgb(cp.surface2, cp.text, 0.08))
-        border: .Some(cp.border)
-        border_w: 1.0
-        color: .Some(cp.text_secondary)
-        hover_color: .Some(cp.text)
-        font: ui.Font.aligned(14.0, ui.FACE_MEDIUM, ui.TextAlign.Center)
-        radius: 10.0
-        squircle: true
-        pad: ui.Insets.xy(0.0, 4.0)
-    })
-    let team_title_st = v.style(ui.Style {
-        color: .Some(cp.text)
-        font: ui.Font.sized(20.0, ui.FACE_BOLD)
-    })
-    let big_score_txt_st = v.style(ui.Style {
-        color: .Some(cp.text)
-        font: ui.Font.aligned(32.0, ui.FACE_TABULAR_MONO, ui.TextAlign.Center)
-    })
+    let team_title_st = v.style(ui.Style { color: .Some(cp.text), font: ui.Font.sized(20.0, ui.FACE_SEMIBOLD) })
+    let away_title_st = v.style(ui.Style { color: .Some(cp.text), font: ui.Font.aligned(20.0, ui.FACE_SEMIBOLD, ui.TextAlign.Right) })
     let act_btn_st = v.style(ui.Style {
         bg: .Some(cp.surface2)
         hover_bg: .Some(ui.Color.over_srgb(cp.surface2, cp.text, 0.08))
@@ -2308,8 +2402,8 @@ pub fn draw_match_detail_view(s: AppState, p: Palette, mut v: ui.View<Msg>) {
         pad: ui.Insets.xy(12.0, 6.0)
     })
     let sp_active_st = v.style(ui.Style {
-        bg: .Some(ui.Color.over_srgb(cp.surface1, cp.warning, 0.16))
-        hover_bg: .Some(ui.Color.over_srgb(cp.surface1, cp.warning, 0.24))
+        bg: .Some(cp.surface2)
+        hover_bg: .Some(cp.surface3)
         border: .Some(ui.Color.with_alpha(cp.warning, 0.45))
         border_w: 1.0
         color: .Some(cp.warning)
@@ -2345,31 +2439,28 @@ pub fn draw_match_detail_view(s: AppState, p: Palette, mut v: ui.View<Msg>) {
         .Neutral
     }
 
-    v.col("match_detail_view", ui.Box { w: ui.Sizing.fill(), gap: density_gap(s) + 4.0 }) { mut v =>
-        // 1. Scoreboard Hero Card matching match-dark.png
-        v.col("md_hero", ui.Box { w: ui.Sizing.fill(), style: hero_st, gap: 14.0 }) { mut v =>
-            // Top bar: localized date/time + refresh icon
+    v.col("match_detail_view", ui.Box { w: ui.Sizing.fill(), gap: density_gap(s) }) { mut v =>
+        v.col("md_hero", ui.Box { w: ui.Sizing.fill(), style: hero_st, gap: 7.0 }) { mut v =>
             v.row("mh_top", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
                 v.row("mhl", ui.Box { w: ui.Sizing.hug(), gap: 8.0, align: .Center }) { mut v =>
                     v.text_box("dt", dt_lbl, ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
                     if !fixture.round_name.is_empty() {
-                        v.text_box("rd", "· ${fixture.round_name}", ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
+                        v.text_box("rd", "· ${fb_stage_label(fixture.round_name, cp.identity)}", ui.Sizing.hug(), ui.Sizing.hug(), stage_st)
                     }
                     if !fixture.stadium.is_empty() {
                         v.text_box("stad", "· ${fixture.stadium}", ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
                     }
                 }
-                v.button_box("md_ref_ic", "↻", ui.Sizing.fixed(34.0), ui.Sizing.fixed(30.0), md_icon_btn_st, Msg.RefreshNow)
+                v.button_box("md_ref_ic", "Обновить", ui.Sizing.hug(), ui.Sizing.fixed(30.0), btn_gho, Msg.RefreshNow)
             }
 
-            // Center scoreboard: [AR] Arsenal     2 : 1     Chelsea [CH]
-            v.row("mh_board", ui.Box { justify: .SpaceBetween, align: .Center, gap: 16.0, pad: ui.Insets.xy(4.0, 6.0) }) { mut v =>
+            v.row("mh_board", ui.Box { align: .Center, gap: 16.0, pad: ui.Insets.xy(4.0, 2.0) }) { mut v =>
                 // Home team + crest
                 v.row("home_side", ui.Box { w: ui.Sizing.fill(), align: .Center, gap: 12.0 }) { mut v =>
-                    v.row("h_click", ui.Box { w: ui.Sizing.hug(), align: .Center, gap: 12.0 }) { mut v =>
+                    v.row("h_click", ui.Box { w: ui.Sizing.fill(), align: .Center, gap: 12.0 }) { mut v =>
                         v.on_click(Msg.SelectClub(.Some(fixture.home.id.clone())))
-                        club_crest_image(mut v, "md_hc", h_name, s.team_image(fixture.home.id, fixture.home.logo_url), 52.0, cp.team_home, cp)
-                        v.text_box("hn", h_name, ui.Sizing.hug(), ui.Sizing.hug(), team_title_st)
+                        club_crest_image(mut v, "md_hc", h_name, s.team_image(fixture.home.id, fixture.home.logo_url), 60.0, cp.team_home, cp)
+                        v.text_box("hn", h_name, ui.Sizing.fill(), ui.Sizing.hug(), team_title_st)
                     }
                     v.button_box(
                         "hf",
@@ -2382,8 +2473,8 @@ pub fn draw_match_detail_view(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                 }
 
                 // Giant tabular score + phase pill + xG
-                v.col("score_mid", ui.Box { w: ui.Sizing.hug(), gap: 6.0, align: .Center }) { mut v =>
-                    v.text_box("sc", score_txt, ui.Sizing.fixed(144.0), ui.Sizing.hug(), big_score_txt_st)
+                v.col("score_mid", ui.Box { w: ui.Sizing.fixed(176.0), gap: 3.0, align: .Center }) { mut v =>
+                    fb_score(mut v, cp, score_txt, 40.0)
                     pill_badge(mut v, "ph", phase_lbl, cp, phase_tone)
                     if hidden {
                         v.text_box("xg", "xG скрыт", ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
@@ -2402,17 +2493,16 @@ pub fn draw_match_detail_view(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                         btn_gho,
                         Msg.ToggleFavoriteTeam { team_id: fixture.away.id.clone(), team_name: a_name.clone() },
                     )
-                    v.row("a_click", ui.Box { w: ui.Sizing.hug(), align: .Center, gap: 12.0 }) { mut v =>
+                    v.row("a_click", ui.Box { w: ui.Sizing.fill(), align: .Center, gap: 12.0 }) { mut v =>
                         v.on_click(Msg.SelectClub(.Some(fixture.away.id.clone())))
-                        v.text_box("an", a_name, ui.Sizing.hug(), ui.Sizing.hug(), team_title_st)
-                        club_crest_image(mut v, "md_ac", a_name, s.team_image(fixture.away.id, fixture.away.logo_url), 52.0, cp.team_away, cp)
+                        v.text_box("an", a_name, ui.Sizing.fill(), ui.Sizing.hug(), away_title_st)
+                        club_crest_image(mut v, "md_ac", a_name, s.team_image(fixture.away.id, fixture.away.logo_url), 60.0, cp.team_away, cp)
                     }
                 }
             }
 
-            // Action bar matching match-dark.png: Смотреть | Просмотрено | Без спойлеров | Обновить
             v.row("mh_actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                v.button_box("act_watch", "▷  Смотреть", ui.Sizing.hug(), ui.Sizing.hug(), act_btn_st, Msg.WatchLiveMatch { title: matchup_title.clone() })
+                v.button_box("act_watch", "▷  Смотреть", ui.Sizing.hug(), ui.Sizing.hug(), watch_st, Msg.WatchLiveMatch { title: matchup_title.clone() })
                 if s.modules.diary {
                     v.button_box(
                         "act_diary",
@@ -2429,7 +2519,6 @@ pub fn draw_match_detail_view(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                 }
                 let sp_lbl = if hidden { "Показать счёт" } else { "Без спойлеров" }
                 v.button_box("act_sp", sp_lbl, ui.Sizing.hug(), ui.Sizing.hug(), if hidden { sp_active_st } else { act_btn_st }, Msg.ToggleFootballSpoiler(fixture.id.clone()))
-                v.button_box("act_ref", "Обновить", ui.Sizing.hug(), ui.Sizing.hug(), btn_gho, Msg.RefreshNow)
             }
         }
 

@@ -73,10 +73,87 @@ priv fn shell_active_channel_title(s: AppState) -> str {
     "Прямой эфир"
 }
 
+/// Draw small rail icons on a common 20pt grid so missing Unicode glyphs
+/// cannot change alignment or turn navigation into empty boxes.
+priv fn rail_icon(mut v: ui.View<Msg>, key: str, ink: ui.Color) {
+    v.canvas_static("symbol", ui.Size { w: 20.0, h: 20.0 }) { mut c =>
+        let pen = motif_ink(ink, 1.0, 1.55)
+        let center = ui.canvas.Pt.new(10.0, 10.0)
+        match key {
+            "nav_home" => {
+                c.line(ui.canvas.Pt.new(2.0, 9.0), ui.canvas.Pt.new(10.0, 2.0), pen)
+                c.line(ui.canvas.Pt.new(10.0, 2.0), ui.canvas.Pt.new(18.0, 9.0), pen)
+                c.line(ui.canvas.Pt.new(4.0, 8.0), ui.canvas.Pt.new(4.0, 17.0), pen)
+                c.line(ui.canvas.Pt.new(16.0, 8.0), ui.canvas.Pt.new(16.0, 17.0), pen)
+                c.line(ui.canvas.Pt.new(4.0, 17.0), ui.canvas.Pt.new(16.0, 17.0), pen)
+                c.line(ui.canvas.Pt.new(10.0, 13.0), ui.canvas.Pt.new(10.0, 17.0), pen)
+            }
+            "nav_today" => {
+                for i in 0u64..2u64 {
+                    let x = 3.0 + 14.0 * i.to_f32()
+                    let y = 4.0 + 13.0 * i.to_f32()
+                    c.line(ui.canvas.Pt.new(x, 4.0), ui.canvas.Pt.new(x, 17.0), pen)
+                    c.line(ui.canvas.Pt.new(3.0, y), ui.canvas.Pt.new(17.0, y), pen)
+                    let tab = 7.0 + 6.0 * i.to_f32()
+                    c.line(ui.canvas.Pt.new(tab, 2.0), ui.canvas.Pt.new(tab, 6.0), pen)
+                }
+                c.line(ui.canvas.Pt.new(3.0, 9.0), ui.canvas.Pt.new(17.0, 9.0), pen)
+                c.line(ui.canvas.Pt.new(7.0, 13.0), ui.canvas.Pt.new(10.0, 13.0), pen)
+            }
+            "nav_football" => {
+                c.arc(center, 8.0, 0.0, std.f32.TAU, pen)
+                for i in 0u64..5u64 {
+                    let a = std.f32.TAU * (i.to_f32() / 5.0 - 0.25)
+                    let b = a + std.f32.TAU / 5.0
+                    let pt = ui.canvas.Pt.new(10.0 + 3.4 * std.f32.cos(a), 10.0 + 3.4 * std.f32.sin(a))
+                    c.line(pt, ui.canvas.Pt.new(10.0 + 3.4 * std.f32.cos(b), 10.0 + 3.4 * std.f32.sin(b)), pen)
+                    c.line(pt, ui.canvas.Pt.new(10.0 + 7.7 * std.f32.cos(a), 10.0 + 7.7 * std.f32.sin(a)), pen)
+                }
+            }
+            "nav_f1" => {
+                c.line(ui.canvas.Pt.new(4.0, 2.0), ui.canvas.Pt.new(4.0, 18.0), pen)
+                for i in 0u64..2u64 {
+                    let y = 4.0 + 7.0 * i.to_f32()
+                    c.quad_bezier(ui.canvas.Pt.new(4.0, y), ui.canvas.Pt.new(7.0, y - 2.0), ui.canvas.Pt.new(10.0, y), pen)
+                    c.quad_bezier(ui.canvas.Pt.new(10.0, y), ui.canvas.Pt.new(14.0, y + 2.0), ui.canvas.Pt.new(17.0, y), pen)
+                }
+                c.line(ui.canvas.Pt.new(17.0, 4.0), ui.canvas.Pt.new(17.0, 11.0), pen)
+                c.line(ui.canvas.Pt.new(10.0, 5.0), ui.canvas.Pt.new(10.0, 10.0), pen)
+            }
+            "nav_watch" => {
+                c.arc(center, 8.0, 0.0, std.f32.TAU, pen)
+                c.line(ui.canvas.Pt.new(8.0, 6.5), ui.canvas.Pt.new(8.0, 13.5), pen)
+                c.line(ui.canvas.Pt.new(8.0, 6.5), ui.canvas.Pt.new(13.5, 10.0), pen)
+                c.line(ui.canvas.Pt.new(8.0, 13.5), ui.canvas.Pt.new(13.5, 10.0), pen)
+            }
+            "nav_my" => {
+                c.arc(ui.canvas.Pt.new(10.0, 6.0), 3.5, 0.0, std.f32.TAU, pen)
+                c.quad_bezier(ui.canvas.Pt.new(3.0, 17.0), ui.canvas.Pt.new(4.0, 12.0), ui.canvas.Pt.new(10.0, 12.0), pen)
+                c.quad_bezier(ui.canvas.Pt.new(10.0, 12.0), ui.canvas.Pt.new(16.0, 12.0), ui.canvas.Pt.new(17.0, 17.0), pen)
+                c.line(ui.canvas.Pt.new(3.0, 17.0), ui.canvas.Pt.new(17.0, 17.0), pen)
+            }
+            "nav_events" => {
+                c.quad_bezier(ui.canvas.Pt.new(3.0, 14.0), ui.canvas.Pt.new(5.0, 3.0), ui.canvas.Pt.new(10.0, 3.0), pen)
+                c.quad_bezier(ui.canvas.Pt.new(10.0, 3.0), ui.canvas.Pt.new(15.0, 3.0), ui.canvas.Pt.new(17.0, 14.0), pen)
+                c.line(ui.canvas.Pt.new(3.0, 14.0), ui.canvas.Pt.new(17.0, 14.0), pen)
+                c.line(ui.canvas.Pt.new(8.0, 17.0), ui.canvas.Pt.new(12.0, 17.0), pen)
+            }
+            _ => {
+                c.arc(center, 5.8, 0.0, std.f32.TAU, pen)
+                c.arc(center, 2.0, 0.0, std.f32.TAU, pen)
+                for i in 0u64..8u64 {
+                    let a = i.to_f32() * std.f32.TAU / 8.0
+                    c.line(ui.canvas.Pt.new(10.0 + 6.0 * std.f32.cos(a), 10.0 + 6.0 * std.f32.sin(a)),
+                        ui.canvas.Pt.new(10.0 + 8.0 * std.f32.cos(a), 10.0 + 8.0 * std.f32.sin(a)), pen)
+                }
+            }
+        }
+    }
+}
+
 priv fn draw_rail_item(
     mut v: ui.View<Msg>,
     key: str,
-    glyph: str,
     label: str,
     active: bool,
     badge_count: u64,
@@ -84,38 +161,19 @@ priv fn draw_rail_item(
     p: Palette,
     move msg: Msg,
 ) {
-    let active_border = if p.scheme is .Dark {
-        ui.Color.over_srgb(p.text, p.accent, 0.20)
-    } else {
-        p.accent
-    }
-    let item_st = if active {
-        v.style(ui.Style {
-            bg: .Some(p.surface2)
-            hover_bg: .Some(ui.Color.over_srgb(p.surface2, p.text, 0.05))
-            border: .Some(active_border)
-            border_w: 1.5
-            radius: 12.0
-            squircle: true
-            pad: ui.Insets.xy(4.0, 5.0)
-        })
-    } else {
-        v.style(ui.Style {
-            bg: .Some(ui.Color.clear())
-            hover_bg: .Some(ui.Color.over_srgb(p.surface1, p.text, 0.06))
-            pressed_bg: .Some(ui.Color.over_srgb(p.surface1, p.text, 0.12))
-            radius: 12.0
-            squircle: true
-            pad: ui.Insets.xy(4.0, 5.0)
-        })
-    }
-    let glyph_st = v.style(ui.Style {
-        color: .Some(if active { p.text } else { p.text_secondary })
-        font: ui.Font.aligned(15.0, if active { ui.FACE_BOLD } else { ui.FACE_MEDIUM }, ui.TextAlign.Center)
+    let marker = if p.identity is .F1 { p.racing_red } else { p.accent }
+    let bar_st = v.style(ui.Style { bg: .Some(if active { marker } else { ui.Color.clear() }), radius: 1.5 })
+    let item_st = v.style(ui.Style {
+        bg: .Some(if active { p.accent_soft } else { ui.Color.clear() })
+        hover_bg: .Some(if active { p.accent_soft } else { p.surface2 })
+        pressed_bg: .Some(p.surface3)
+        radius: 10.0
+        squircle: true
     })
+    let icon = if active { p.accent } else { p.text_secondary }
     let lbl_st = v.style(ui.Style {
-        color: .Some(if active { p.text } else { p.text_secondary })
-        font: ui.Font.aligned(10.0, if active { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }, ui.TextAlign.Center)
+        color: .Some(icon)
+        font: ui.Font.aligned(10.5, if active { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }, ui.TextAlign.Center)
     })
 
     let badge_bg = if badge_is_live { p.live } else { p.accent }
@@ -132,47 +190,44 @@ priv fn draw_rail_item(
     })
     let badge_txt_st = v.style(ui.Style {
         color: .Some(badge_fg)
-        font: ui.Font.sized(9.0, ui.FACE_TABULAR_MONO)
+        font: ui.Font.sized(11.0, ui.FACE_TABULAR_MONO)
     })
     let badge_lbl = if badge_count > 99u64 { "99+" } else { "$badge_count" }
 
-    v.col(key, ui.Box {
-        w: ui.Sizing.fixed(62.0)
-        h: ui.Sizing.fixed(52.0)
-        style: item_st
-        align: .Center
-        justify: .Center
-        gap: 3.0
-    }) { mut v =>
+    v.row(key, ui.Box { w: ui.Sizing.fixed(78.0), h: ui.Sizing.fixed(52.0), style: item_st, align: .Center }) { mut v =>
         v.on_click(move msg)
-        v.row("icon_row", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), align: .Center, justify: .Center, gap: 3.0 }) { mut v =>
-            v.text_box("glyph", glyph, ui.Sizing.hug(), ui.Sizing.hug(), glyph_st)
-            if badge_count > 0u64 {
-                v.row("cnt_pill", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), align: .Center, justify: .Center, style: badge_box_st }) { mut v =>
-                    v.text_box("cnt_txt", badge_lbl, ui.Sizing.hug(), ui.Sizing.hug(), badge_txt_st)
+        v.rect("active", ui.Box { w: ui.Sizing.fixed(3.0), h: ui.Sizing.fixed(30.0), style: bar_st })
+        v.col("content", ui.Box { w: ui.Sizing.fill(), align: .Center, justify: .Center, gap: 3.0 }) { mut v =>
+            v.row("icon_row", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), align: .Center, justify: .Center, gap: 3.0 }) { mut v =>
+                rail_icon(mut v, key, icon)
+                if badge_count > 0u64 {
+                    v.row("cnt_pill", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), align: .Center, justify: .Center, style: badge_box_st }) { mut v =>
+                        v.text_box("cnt_txt", badge_lbl, ui.Sizing.hug(), ui.Sizing.hug(), badge_txt_st)
+                    }
                 }
             }
+            v.text_box("lbl", label, ui.Sizing.fill(), ui.Sizing.hug(), lbl_st)
         }
-        v.text_box("lbl", label, ui.Sizing.fill(), ui.Sizing.hug(), lbl_st)
+        v.spacer("balance", ui.Sizing.fixed(3.0), ui.Sizing.fixed(1.0))
     }
 }
 
 priv fn draw_nav_rail(s: AppState, p: Palette, mut v: ui.View<Msg>) {
     let rail_st = v.style(ui.Style {
         bg: .Some(p.surface1)
-        pad: ui.Insets.xy(8.0, 12.0)
+        pad: ui.Insets.xy(5.0, 12.0)
     })
     let sd_box_st = v.style(ui.Style {
-        bg: .Some(p.surface1)
+        bg: .Some(p.surface_tint)
         hover_bg: .Some(p.surface2)
         pressed_bg: .Some(p.surface3)
-        border: .Some(p.border_strong)
+        border: .Some(p.border_tint)
         border_w: 1.0
         radius: 10.0
         squircle: true
     })
     let sd_txt_st = v.style(ui.Style {
-        color: .Some(p.text)
+        color: .Some(p.accent)
         font: ui.Font.aligned(13.0, ui.FACE_BOLD, ui.TextAlign.Center)
     })
     let div_st = st_divider(mut v, p)
@@ -204,11 +259,11 @@ priv fn draw_nav_rail(s: AppState, p: Palette, mut v: ui.View<Msg>) {
     })
     let status_txt_st = v.style(ui.Style {
         color: .Some(if has_live { p.live } else { p.text_tertiary })
-        font: ui.Font.sized(9.5, ui.FACE_TABULAR_MONO)
+        font: ui.Font.sized(11.0, ui.FACE_TABULAR_MONO)
     })
 
     v.col("nav_rail", ui.Box {
-        w: ui.Sizing.fixed(78.0)
+        w: ui.Sizing.fixed(88.0)
         h: ui.Sizing.fill()
         style: rail_st
         align: .Center
@@ -230,28 +285,28 @@ priv fn draw_nav_rail(s: AppState, p: Palette, mut v: ui.View<Msg>) {
 
         // Primary Navigation Stack
         if s.modules.home {
-            draw_rail_item(mut v, "nav_home", "◎", "Главное", s.section is .Home, 0u64, false, p, Msg.GoSection(.Home))
+            draw_rail_item(mut v, "nav_home", "Главное", s.section is .Home, 0u64, false, p, Msg.GoSection(.Home))
         }
-        draw_rail_item(mut v, "nav_today", "▦", "Сегодня", s.section is .Today, live_cnt, true, p, Msg.GoSection(.Today))
+        draw_rail_item(mut v, "nav_today", "Сегодня", s.section is .Today, live_cnt, true, p, Msg.GoSection(.Today))
         if s.modules.football {
-            draw_rail_item(mut v, "nav_football", "◉", "Футбол", s.section is .Football, 0u64, false, p, Msg.GoSection(.Football))
+            draw_rail_item(mut v, "nav_football", "Футбол", s.section is .Football, 0u64, false, p, Msg.GoSection(.Football))
         }
         if s.modules.f1 {
-            draw_rail_item(mut v, "nav_f1", "⚑", "Формула 1", s.section is .F1, 0u64, false, p, Msg.GoSection(.F1))
+            draw_rail_item(mut v, "nav_f1", "Формула 1", s.section is .F1, 0u64, false, p, Msg.GoSection(.F1))
         }
         if s.modules.watch {
-            draw_rail_item(mut v, "nav_watch", "▷", "Смотреть", s.section is .Watch, 0u64, false, p, Msg.GoSection(.Watch))
+            draw_rail_item(mut v, "nav_watch", "Смотреть", s.section is .Watch, 0u64, false, p, Msg.GoSection(.Watch))
         }
-        draw_rail_item(mut v, "nav_my", "◯", "Моё", s.section is .My, 0u64, false, p, Msg.GoSection(.My))
+        draw_rail_item(mut v, "nav_my", "Моё", s.section is .My, 0u64, false, p, Msg.GoSection(.My))
 
         v.space()
 
         // Bottom Pinned Controls: Events + Settings + Live Status Dot
-        v.rect("bot_div", ui.Box { w: ui.Sizing.fixed(56.0), h: ui.Sizing.fixed(1.0), style: div_st })
+        v.rect("bot_div", ui.Box { w: ui.Sizing.fixed(64.0), h: ui.Sizing.fixed(1.0), style: div_st })
         v.spacer("nav_bot_sp", ui.Sizing.fill(), ui.Sizing.fixed(2.0))
 
-        draw_rail_item(mut v, "nav_events", "✦", "События", s.events_open, unread, false, p, Msg.ToggleEventsDrawer)
-        draw_rail_item(mut v, "nav_settings", "⚙", "Настройки", s.section is .Settings, 0u64, false, p, Msg.GoSection(.Settings))
+        draw_rail_item(mut v, "nav_events", "События", s.events_open, unread, false, p, Msg.ToggleEventsDrawer)
+        draw_rail_item(mut v, "nav_settings", "Настройки", s.section is .Settings, 0u64, false, p, Msg.GoSection(.Settings))
 
         v.row("rail_status", ui.Box {
             w: ui.Sizing.hug()
@@ -273,7 +328,7 @@ priv fn draw_nav_rail(s: AppState, p: Palette, mut v: ui.View<Msg>) {
 priv fn draw_page_header(s: AppState, p: Palette, mut v: ui.View<Msg>) {
     let hdr_st = v.style(ui.Style {
         bg: .Some(p.bg)
-        pad: ui.Insets.xy(18.0, 0.0)
+        pad: ui.Insets.xy(density_pad(s) + 6.0, 0.0)
     })
     let back_st = v.style(ui.Style {
         bg: .Some(ui.Color.clear())
@@ -288,11 +343,11 @@ priv fn draw_page_header(s: AppState, p: Palette, mut v: ui.View<Msg>) {
     })
     let title_st = v.style(ui.Style {
         color: .Some(p.text)
-        font: ui.Font.sized(18.0, ui.FACE_BOLD)
+        font: ui.Font.sized(20.0, ui.FACE_BOLD)
     })
     let suffix_st = v.style(ui.Style {
         color: .Some(p.text_tertiary)
-        font: ui.Font.sized(17.0, ui.FACE_MEDIUM)
+        font: ui.Font.sized(15.0, ui.FACE_MEDIUM)
     })
     let search_btn_st = v.style(ui.Style {
         bg: .Some(p.surface1)
@@ -310,8 +365,8 @@ priv fn draw_page_header(s: AppState, p: Palette, mut v: ui.View<Msg>) {
     let mini_btn_st = if s.mini_open {
         v.style(ui.Style {
             bg: .Some(p.accent_soft)
-            hover_bg: .Some(ui.Color.over_srgb(p.accent_soft, p.accent, 0.12))
-            border: .Some(p.accent)
+            hover_border: .Some(p.accent)
+            border: .Some(p.border_tint)
             border_w: 1.0
             color: .Some(p.accent)
             font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD)
@@ -382,8 +437,8 @@ priv fn draw_catchup_banner(s: AppState, summary: sportsdesk.domain.CatchUpSumma
         pad: ui.Insets { left: 22.0, right: 22.0, top: 10.0, bottom: 0.0, specified: true }
     })
     let card_st = v.style(ui.Style {
-        bg: .Some(ui.Color.over_srgb(p.surface1, p.accent, 0.08))
-        border: .Some(ui.Color.with_alpha(p.accent, 0.30))
+        bg: .Some(p.surface_tint)
+        border: .Some(p.border_tint)
         border_w: 1.0
         radius: 14.0
         squircle: true
@@ -811,7 +866,7 @@ pub fn draw_main_window(s: AppState, mut v: ui.View<Msg>) {
                     h: ui.Sizing.fill()
                     pad: ui.Insets.xy(pad_v + 6.0, pad_v)
                 }) { mut v =>
-                    v.col("route_wrap", ui.Box { w: ui.Sizing.fill(), gap: 22.0 }) { mut v =>
+                    v.col("route_wrap", ui.Box { w: ui.Sizing.fill(), gap: density_gap(s) }) { mut v =>
                         if s.selected_match_id is .Some(_) {
                             draw_match_detail_view(s, p, mut v)
                         } else {

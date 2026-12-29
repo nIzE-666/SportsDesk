@@ -5,6 +5,12 @@
 /// Every canvas stays strictly within `CTX_STROKES = 256` and `CTX_TRIS = 128` (zero drops).
 namespace sportsdesk.app
 
+/// Keep the painted area (after the 14 × 10 margins) at regulation proportions.
+priv fn field_size(viewport: f32, s: AppState) -> ui.Size {
+    let w = std.f32.min(1024.0, plot_width(viewport, s))
+    ui.Size { w, h: 20.0 + (w - 28.0) * 68.0 / 105.0 }
+}
+
 priv fn pitch_inner_rect(bounds: ui.Rect) -> ui.Rect {
     let pad_x: f32 = 14.0
     let pad_y: f32 = 10.0
@@ -311,7 +317,7 @@ pub fn draw_lineups_pitch<Msg>(
             }
             // 22 starters x <= 3 strokes = <= 66 strokes (<< 256).
             v.canvas_static("xi", ui.Size { w: safe_w, h: safe_h }) { mut c =>
-                let rim = ui.Color.srgb(244u8, 246u8, 251u8, 0.92)
+                let rim = p.pitch_separator
                 let h_lim = if lineups.home_starters.len() > 11u64 { 11u64 } else { lineups.home_starters.len() }
                 for i in 0u64..h_lim {
                     let (nx, ny) = starter_coords(
@@ -324,8 +330,8 @@ pub fn draw_lineups_pitch<Msg>(
                         coord_mode,
                     )
                     let pt = pitch_to_canvas(c.bounds, nx, ny)
-                    let cap_hl: Option<ui.Color> = if lineups.home_starters[i].is_captain { .Some(p.warning) } else { .None }
-                    paint_player_token(mut c, pt, p.team_home, rim, cap_hl)
+                    let cap_hl: Option<ui.Color> = if lineups.home_starters[i].is_captain { .Some(p.pitch_selection) } else { .None }
+                    paint_player_token(mut c, pt, p.pitch_home, rim, cap_hl)
                 }
                 let a_lim = if lineups.away_starters.len() > 11u64 { 11u64 } else { lineups.away_starters.len() }
                 for i in 0u64..a_lim {
@@ -339,8 +345,8 @@ pub fn draw_lineups_pitch<Msg>(
                         coord_mode,
                     )
                     let pt = pitch_to_canvas(c.bounds, nx, ny)
-                    let cap_hl: Option<ui.Color> = if lineups.away_starters[i].is_captain { .Some(p.warning) } else { .None }
-                    paint_player_token(mut c, pt, p.team_away, rim, cap_hl)
+                    let cap_hl: Option<ui.Color> = if lineups.away_starters[i].is_captain { .Some(p.pitch_selection) } else { .None }
+                    paint_player_token(mut c, pt, p.pitch_away, rim, cap_hl)
                 }
             }
         }
@@ -360,8 +366,14 @@ priv fn shot_outcome_ru(outcome: str, is_goal: bool) -> str {
     }
 }
 
-/// Interactive 105x68m shot map scaled by xG (filled circle for goals, ring for non-goals)
-/// plus clickable shot selector strip and selected-shot telemetry inspector below.
+priv fn shot_marker(bounds: ui.Rect, shot: sportsdesk.domain.ShotPoint, flip: bool) -> (ui.canvas.Pt, f32) {
+    let sx = if flip { 1.0 - shot.x } else { shot.x }
+    let sy = if flip { 1.0 - shot.y } else { shot.y }
+    let xg = if std.f64.is_finite(shot.xg) { std.f64.clamp(shot.xg, 0.02, 0.95).to_f32() } else { 0.08 }
+    (pitch_to_canvas(bounds, sx, sy), 4.0 + xg * 9.5)
+}
+
+/// All shot layers, the inspector and pointer input share the same projection.
 pub fn draw_shot_map<Msg>(
     mut v: ui.View<Msg>,
     key: str,
@@ -384,7 +396,7 @@ pub fn draw_shot_map<Msg>(
         squircle: true
         clip_children: true
     })
-    let card_st = st_card(mut v, p)
+    let card_st = st_inset(mut v, p)
     let pill_idle = st_pill(mut v, p)
     let pill_sel = st_pill_active(mut v, p)
     let sub_st = st_subhead(mut v, p)
@@ -423,46 +435,40 @@ pub fn draw_shot_map<Msg>(
             v.canvas_static("base", ui.Size { w: safe_w, h: safe_h }) { mut c =>
                 paint_pitch_base(mut c, p)
             }
-            // Cap at 80 shots -> <= 240 strokes (< 256).
-            v.canvas_static("markers", ui.Size { w: safe_w, h: safe_h }) { mut c =>
-                let lim = if shots.len() > 80u64 { 80u64 } else { shots.len() }
-                let white_rim = ui.Color.srgb(244u8, 246u8, 251u8, 0.92)
-                for i in 0u64..lim {
-                    let is_home = shots[i].team_id == home_id
-                    let sx = if !is_home && mirror_away { 1.0 - shots[i].x } else { shots[i].x }
-                    let sy = if !is_home && mirror_away { 1.0 - shots[i].y } else { shots[i].y }
-                    let pt = pitch_to_canvas(c.bounds, sx, sy)
-                    let col = if is_home { p.team_home } else { p.team_away }
-                    let raw_xg = shots[i].xg
-                    let xg_c = if std.f64.is_finite(raw_xg) { std.f64.clamp(raw_xg, 0.02, 0.95).to_f32() } else { 0.08 }
-                    let rad = 4.0 + xg_c * 9.5
-                    let is_sel = if selected_idx is .Some(si) { si == i } else { false }
-                    if is_sel {
-                        c.arc(pt, rad + 4.0, 0.0, std.f32.TAU, ui.canvas.StrokeStyle { width: 2.2, ink: p.warning })
+            // Two arcs per marker, 160 strokes maximum per layer.
+            for batch in 0u64..((shots.len() + 79u64) / 80u64) {
+                let first = batch * 80u64
+                let end = std.num.min(first + 80u64, shots.len())
+                v.canvas_static("markers_$batch", ui.Size { w: safe_w, h: safe_h }) { mut c =>
+                    for i in first..end {
+                        let home = shots[i].team_id == home_id
+                        let (pt, rad) = shot_marker(c.bounds, shots[i], !home && mirror_away)
+                        let col = if home { p.pitch_home } else { p.pitch_away }
+                        c.arc(pt, rad, 0.0, std.f32.TAU, ui.canvas.StrokeStyle { width: 4.6, ink: p.pitch_separator })
+                        if shots[i].is_goal {
+                            c.arc(pt, rad * 0.5, 0.0, std.f32.TAU, ui.canvas.StrokeStyle { width: rad, ink: col })
+                        } else {
+                            c.arc(pt, rad, 0.0, std.f32.TAU, ui.canvas.StrokeStyle { width: 2.2, ink: col })
+                        }
                     }
-                    if shots[i].is_goal {
-                        c.arc(pt, rad * 0.5, 0.0, std.f32.TAU, ui.canvas.StrokeStyle { width: rad, ink: col })
-                        c.arc(pt, rad, 0.0, std.f32.TAU, ui.canvas.StrokeStyle { width: 1.8, ink: white_rim })
-                    } else {
-                        c.arc(pt, rad, 0.0, std.f32.TAU, ui.canvas.StrokeStyle { width: 2.2, ink: col })
-                    }
+                }
+            }
+            if selected_idx is .Some(si) && si < shots.len() {
+                v.canvas_static("selection", ui.Size { w: safe_w, h: safe_h }) { mut c =>
+                    let (pt, rad) = shot_marker(c.bounds, shots[si], shots[si].team_id != home_id && mirror_away)
+                    c.arc(pt, rad + 4.0, 0.0, std.f32.TAU, ui.canvas.StrokeStyle { width: 4.0, ink: p.pitch_separator })
+                    c.arc(pt, rad + 4.0, 0.0, std.f32.TAU, ui.canvas.StrokeStyle { width: 2.2, ink: p.pitch_selection })
                 }
             }
         }
         v.on_input { move ev =>
             match ev.kind {
                 ui.InputKind.Down { button: .Left, .. } => {
-                    let lim = if shots.len() > 80u64 { 80u64 } else { shots.len() }
                     let best_idx: Option<u64> = .None
                     let best_d2: f32 = 1.0e9
-                    for i in 0u64..lim {
-                        let is_home = shots[i].team_id == home_id
-                        let sx = if !is_home && mirror_away { 1.0 - shots[i].x } else { shots[i].x }
-                        let sy = if !is_home && mirror_away { 1.0 - shots[i].y } else { shots[i].y }
-                        let pt = pitch_to_canvas(ev.rect, sx, sy)
-                        let raw_xg = shots[i].xg
-                        let xg_c = if std.f64.is_finite(raw_xg) { std.f64.clamp(raw_xg, 0.02, 0.95).to_f32() } else { 0.08 }
-                        let hit_r = std.f32.max(4.0 + xg_c * 9.5 + 10.0, 22.0)
+                    for i in 0u64..shots.len() {
+                        let (pt, radius) = shot_marker(ev.rect, shots[i], shots[i].team_id != home_id && mirror_away)
+                        let hit_r = std.f32.max(radius + 10.0, 22.0)
                         let dx = ev.x - pt.x
                         let dy = ev.y - pt.y
                         let d2 = dx * dx + dy * dy
@@ -498,10 +504,13 @@ pub fn draw_shot_map<Msg>(
                     v.text_box("xy", "${mx}м × ${my}м", ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
                 }
             }
+        } else {
+            v.row("shot_info", ui.Box { style: card_st, h: ui.Sizing.fixed(48.0), align: .Center }) { mut v =>
+                v.text("hint", "Выберите удар на поле или в списке, чтобы увидеть игрока, минуту, исход и xG.", muted_st)
+            }
         }
 
-        // Interactive shot selector grid (4 readable chips per row, up to 16 + active >16; all <=80 clickable on pitch)
-        let chip_lim = if shots.len() > 16u64 { 16u64 } else { shots.len() }
+        // The route scroll contains every shot, including coincident markers.
         let four_cols: [ui.GridTrack; 4] = [
             ui.GridTrack.Fr { n: 1.0 }
             ui.GridTrack.Fr { n: 1.0 }
@@ -509,7 +518,7 @@ pub fn draw_shot_map<Msg>(
             ui.GridTrack.Fr { n: 1.0 }
         ]
         v.grid("shot_strip", ui.Box { w: ui.Sizing.fixed(safe_w), gap: 6.0 }, four_cols) { mut v =>
-            for i in 0u64..chip_lim {
+            for i in 0u64..shots.len() {
                 let is_sel = if selected_idx is .Some(si) { si == i } else { false }
                 let st = if is_sel { pill_sel } else { pill_idle }
                 let tag = if shots[i].is_goal {
@@ -519,22 +528,6 @@ pub fn draw_shot_map<Msg>(
                 }
                 v.button_box("sh$i", tag, ui.Sizing.fill(), ui.Sizing.hug(), st, on_select(i))
             }
-            if selected_idx is .Some(si) && si >= chip_lim && si < shots.len() {
-                let tag = if shots[si].is_goal {
-                    "★ ${shots[si].minute}′ ${shots[si].player_name}"
-                } else {
-                    "${shots[si].minute}′ ${shots[si].player_name}"
-                }
-                v.button_box("sh_sel_$si", tag, ui.Sizing.fill(), ui.Sizing.hug(), pill_sel, on_select(si))
-            }
-        }
-        if shots.len() > chip_lim {
-            let plotted = if shots.len() > 80u64 { 80u64 } else { shots.len() }
-            v.text(
-                "shot_pitch_hint",
-                "В списке показаны первые $chip_lim из ${shots.len()} ударов — нажмите на любой из $plotted маркеров на поле для просмотра.",
-                muted_st,
-            )
         }
     }
 }
@@ -625,13 +618,13 @@ pub fn draw_tactics_board(
                 for i in 0u64..alim {
                     let fpt = pitch_to_canvas(c.bounds, scheme.arrows[i].from.x, scheme.arrows[i].from.y)
                     let tpt = pitch_to_canvas(c.bounds, scheme.arrows[i].to.x, scheme.arrows[i].to.y)
-                    paint_tactic_arrow(mut c, fpt, tpt, p.warning)
+                    paint_tactic_arrow(mut c, fpt, tpt, p.pitch_selection)
                 }
                 if arrow_mode && arrow_from is .Some(af) {
                     let spt = pitch_to_canvas(c.bounds, af.x, af.y)
                     let ring_st = ui.canvas.StrokeStyle {
                         width: 2.2
-                        ink: p.warning
+                        ink: p.pitch_selection
                         dash_period: 5.0
                         dash_duty: 0.55
                         caps: ui.CAP_DASH
@@ -641,12 +634,12 @@ pub fn draw_tactics_board(
                         let ept = pitch_to_canvas(c.bounds, at.x, at.y)
                         let glow_st = ui.canvas.StrokeStyle {
                             width: 6.0
-                            ink: ui.Color.with_alpha(p.warning, 0.24)
+                            ink: ui.Color.with_alpha(p.pitch_selection, 0.24)
                             caps: ui.CAP_ROUND
                         }
                         let dash_st = ui.canvas.StrokeStyle {
                             width: 2.4
-                            ink: p.warning
+                            ink: p.pitch_selection
                             dash_period: 8.0
                             dash_duty: 0.55
                             caps: ui.CAP_DASH
@@ -660,15 +653,15 @@ pub fn draw_tactics_board(
 
             // Player tokens layer: up to 30 positioned players x <= 3 strokes = <= 90 strokes (< 256).
             v.canvas_static("tokens", ui.Size { w: safe_w, h: safe_h }) { mut c =>
-                let rim = ui.Color.srgb(244u8, 246u8, 251u8, 0.92)
+                let rim = p.pitch_separator
                 let drawn: u64 = 0u64
                 for pl in scheme.players {
                     if drawn >= 30u64 { break }
                     let .Some(pos) = pl.position else { continue }
                     let pt = pitch_to_canvas(c.bounds, pos.x, pos.y)
-                    let fill = if pl.team_id == home_tid { p.team_home } else { p.team_away }
+                    let fill = if pl.team_id == home_tid { p.pitch_home } else { p.pitch_away }
                     let is_sel = if selected_player is .Some(sk) { sk == pl.key } else { false }
-                    let hl: Option<ui.Color> = if is_sel { .Some(p.warning) } else { .None }
+                    let hl: Option<ui.Color> = if is_sel { .Some(p.pitch_selection) } else { .None }
                     paint_player_token(mut c, pt, fill, rim, hl)
                     drawn += 1u64
                 }

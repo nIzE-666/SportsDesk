@@ -284,16 +284,9 @@ priv fn ht_pick_featured_match(s: AppState, pool: [sportsdesk.domain.Match]) -> 
 }
 
 priv fn ht_next_f1_weekend(s: AppState) -> Option<sportsdesk.domain.F1RaceWeekend> {
-    for i in 0u64..s.f1_calendar.len() {
-        if s.f1_calendar[i].race_start_ms >= s.now_ms {
-            return .Some(s.f1_calendar[i].clone())
-        }
-    }
-    if !s.f1_calendar.is_empty() {
-        .Some(s.f1_calendar[s.f1_calendar.len() - 1u64].clone())
-    } else {
-        .None
-    }
+    if f1_find_next_weekend_idx(s.f1_calendar.view_of(), s.now_ms) is .Some(i) {
+        .Some(s.f1_calendar[i].clone())
+    } else { .None }
 }
 
 priv fn ht_latest_finished_f1(s: AppState) -> Option<sportsdesk.domain.F1RaceWeekend> {
@@ -461,155 +454,15 @@ priv fn ht_empty_shelf_box(mut v: ui.View<Msg>, key: str, msg: str, p: Palette) 
 
 priv fn ht_draw_home_hero_f1(s: AppState, mut v: ui.View<Msg>) {
     let f1_p = palette(s.current_scheme(), .F1)
-    let tz = s.settings.timezone
-    let gp_opt = ht_next_f1_weekend(s)
-
-    let hero_bg = if f1_p.scheme is .Dark {
-        color_hex(0x161113u32, 1.0)
+    if s.modules.f1 && ht_next_f1_weekend(s) is .Some(gp) {
+        f1_weekend_hero(s, gp, f1_p, mut v, true)
     } else {
-        color_hex(0xfaf2f2u32, 1.0)
-    }
-    let hero_box_st = v.style(ui.Style {
-        bg: .Some(hero_bg)
-        border: .Some(ui.Color.with_alpha(f1_p.accent, 0.38))
-        border_w: 1.0
-        radius: 18.0
-        squircle: true
-        clip_children: true
-        shadow_blur: 24.0
-        shadow_dy: 8.0
-        shadow_alpha: if f1_p.scheme is .Dark { 0.34 } else { 0.10 }
-    })
-    let pill_box_st = v.style(ui.Style {
-        bg: .Some(f1_p.accent)
-        radius: 999.0
-        corners: ui.CornerShape.Capsule
-        pad: ui.Insets.xy(11.0, 4.0)
-    })
-    let pill_txt_st = v.style(ui.Style {
-        color: .Some(f1_p.on_accent)
-        font: ui.Font.sized(11.5, ui.FACE_BOLD)
-    })
-    let slash_st = v.style(ui.Style {
-        color: .Some(f1_p.accent)
-        font: ui.Font.sized(15.0, ui.FACE_BOLD)
-    })
-    let big_title_st = v.style(ui.Style {
-        color: .Some(f1_p.text)
-        font: ui.Font.sized(28.0, ui.FACE_BOLD)
-    })
-    let sub_st = v.style(ui.Style {
-        color: .Some(f1_p.text_secondary)
-        font: ui.Font.sized(13.5, ui.FACE_REGULAR)
-    })
-    let big_mono_st = v.style(ui.Style {
-        color: .Some(f1_p.text)
-        font: ui.Font.sized(24.0, ui.FACE_TABULAR_MONO)
-    })
-    let act_btn_st = v.style(ui.Style {
-        bg: .Some(ui.Color.with_alpha(f1_p.surface2, 0.90))
-        hover_bg: .Some(ui.Color.over_srgb(f1_p.surface2, f1_p.accent, 0.18))
-        border: .Some(ui.Color.with_alpha(f1_p.border_strong, 0.90))
-        border_w: 1.0
-        color: .Some(f1_p.text)
-        font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
-        radius: 10.0
-        squircle: true
-        pad: ui.Insets.xy(14.0, 8.0)
-    })
-    let round_badge_st = v.style(ui.Style {
-        bg: .Some(ui.Color.over_srgb(f1_p.surface1, f1_p.accent, 0.22))
-        border: .Some(ui.Color.with_alpha(f1_p.accent, 0.72))
-        border_w: 1.5
-        radius: 999.0
-        corners: ui.CornerShape.Circle
-    })
-    let round_num_st = v.style(ui.Style {
-        color: .Some(f1_p.text)
-        font: ui.Font.aligned(22.0, ui.FACE_BOLD, ui.TextAlign.Center)
-    })
-    let ov_pass = v.style(ui.Style { blocks_input: false })
-
-    let .Some(gp) = gp_opt else {
-        empty_card(mut v, "hero_f1_empty", "Календарь Формулы 1 загружается", "Этапы сезона появятся после синхронизации с Jolpica F1.", f1_p)
-        return
-    }
-    let gp_title = if !gp.title_ru.is_empty() {
-        gp.title_ru.clone()
-    } else {
-        sportsdesk.domain.translate_gp_name(gp.race_name)
-    }
-    let race_dt = ht_local_day_time(gp.race_start_ms, tz)
-    let cd_txt = ht_countdown_ru(gp.race_start_ms, s.now_ms)
-    let right_w: f32 = if v.vp().w < 1240.0 { 300.0 } else { 400.0 }
-
-    v.row("hero_f1_card", ui.Box {
-        w: ui.Sizing.fill()
-        h: ui.Sizing.fixed(256.0)
-        style: hero_box_st
-        gap: 0.0
-    }) { mut v =>
-        // Left editorial column (~58%)
-        v.col("hero_f1_left", ui.Box {
-            w: ui.Sizing.fill()
-            h: ui.Sizing.fill()
-            pad: ui.Insets.xy(28.0, 22.0)
-            justify: .SpaceBetween
-        }) { mut v =>
-            v.row("f1_top_badge", ui.Box { w: ui.Sizing.hug(), align: .Center, gap: 8.0 }) { mut v =>
-                v.row("badge_pill", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), style: pill_box_st }) { mut v =>
-                    v.text_box("bt", "• Формула 1 · Этап ${gp.round}", ui.Sizing.hug(), ui.Sizing.hug(), pill_txt_st)
-                }
-                v.text_box("bsl", "//", ui.Sizing.hug(), ui.Sizing.hug(), slash_st)
-            }
-
-            v.col("f1_mid_titles", ui.Box { gap: 6.0 }) { mut v =>
-                v.text("gp_t", gp_title, big_title_st)
-                v.text("gp_s", "${gp.circuit_name} · $race_dt", sub_st)
-            }
-
-            v.col("f1_bot_col", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.hug(), gap: 10.0 }) { mut v =>
-                v.text_box("cd", cd_txt, ui.Sizing.hug(), ui.Sizing.hug(), big_mono_st)
-                v.row("f1_bot_row", ui.Box { w: ui.Sizing.hug(), align: .Center, gap: 10.0 }) { mut v =>
-                    v.button_box("watch_f1", "▷  Смотреть", ui.Sizing.hug(), ui.Sizing.hug(), act_btn_st, Msg.WatchLiveMatch { title: gp_title.clone() })
-                    v.button_box("open_f1", "Открыть уик-энд", ui.Sizing.hug(), ui.Sizing.hug(), act_btn_st, Msg.GoSection(.F1))
-                }
-            }
-        }
-
-        // Right visual atmosphere panel (~42%, adaptive at 1100pt)
-        v.stack("hero_f1_right", ui.Box { w: ui.Sizing.fixed(right_w), h: ui.Sizing.fixed(256.0) }) { mut v =>
-            v.on_click(Msg.GoSection(.F1))
-            draw_showcase_hero_canvas(mut v, "hero_f1_canvas", .F1, true, right_w, 256.0, f1_p)
-            v.col("f1_emblem_wrap", ui.Box {
-                w: ui.Sizing.fill()
-                h: ui.Sizing.fill()
-                align: .Center
-                justify: .Center
-                gap: 10.0
-                style: ov_pass
-            }) { mut v =>
-                v.row("rnd_circle", ui.Box {
-                    w: ui.Sizing.fixed(76.0)
-                    h: ui.Sizing.fixed(76.0)
-                    align: .Center
-                    justify: .Center
-                    style: round_badge_st
-                }) { mut v =>
-                    v.text_box("rn", "R${gp.round}", ui.Sizing.hug(), ui.Sizing.hug(), round_num_st)
-                }
-                pill_badge(mut v, "f1_seas_tag", "Сезон ${gp.season} · ${gp.locality}", f1_p, .Neutral)
-            }
-        }
+        empty_card(mut v, "hero_empty", "Нет доступных этапов", "Расписание появится после загрузки календаря Формулы 1.", f1_p)
     }
 }
 
-priv fn ht_draw_home_hero_match(s: AppState, pool: [sportsdesk.domain.Match], p: Palette, mut v: ui.View<Msg>) {
+priv fn ht_draw_home_hero_match(s: AppState, hero: sportsdesk.domain.Match, mut v: ui.View<Msg>) {
     let tz = s.settings.timezone
-    let .Some(hero) = ht_pick_featured_match(s, pool) else {
-        empty_card(mut v, "hero_empty", "Нет активных матчей", "Включите футбольные турниры в настройках или нажмите «Обновить».", p)
-        return
-    }
 
     let hero_theme = accent_for_competition(hero.competition_id)
     let hp = palette(s.current_scheme(), hero_theme)
@@ -620,142 +473,52 @@ priv fn ht_draw_home_hero_match(s: AppState, pool: [sportsdesk.domain.Match], p:
     let score_txt = ht_match_score_text(hero, hidden, tz)
     let is_fav = ht_is_favorite_match(s, hero)
 
-    let badge_lbl = match hero.phase {
-        .Live => "• Главный матч · идёт"
-        .Scheduled => "• Главный матч · скоро"
-        .Finished => "• Главный матч недели"
-        _ => "• Главный матч"
-    }
-    let meta_sub = match hero.phase {
-        .Live => {
-            let min_s = if hero.minute.is_empty() { "Идёт" } else { hero.minute.clone() }
-            "$comp_name · $min_s"
-        }
-        .Scheduled => "$comp_name · ${ht_local_day_time(hero.kickoff_ms, tz)}"
-        .Finished => {
-            if hidden {
-                "$comp_name · счёт скрыт"
-            } else {
-                "$comp_name · ${ht_local_short_date(hero.kickoff_ms, tz)}"
+    let compact = s.settings.density == "compact"
+    let narrow = v.vp().w < 1240.0
+    let height: f32 = if compact { 208.0 } else { 232.0 }
+    let width = std.f32.clamp(route_width(v.vp().w, s) * 0.34, 300.0, 440.0)
+    let crest: f32 = if narrow || compact { 64.0 } else { 76.0 }
+    let frame = st_hero_card(mut v, hp)
+    let title_st = v.style(ui.Style { color: .Some(hp.text), font: ui.Font.sized(if narrow { 26.0 } else { 30.0 }, ui.FACE_BOLD) })
+    let sub_st = st_body(mut v, hp)
+    let league = v.style(ui.Style { color: .Some(hp.accent), font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD) })
+    let primary = st_btn_primary(mut v, hp)
+    let secondary = st_btn_ghost(mut v, hp)
+    let status = if hero.phase is .Live {
+        if hero.minute.is_empty() { "LIVE" } else { "LIVE  ·  ${hero.minute}" }
+    } else { sportsdesk.domain.match_phase_label_ru(hero.phase) }
+    let venue: Vec<str> = []
+    if !hero.round_name.is_empty() { venue.push(fb_stage_label(hero.round_name, hero_theme)) }
+    if !hero.stadium.is_empty() { venue.push(hero.stadium.clone()) }
+    if !(hero.phase is .Live) && hero.kickoff_ms > 0 { venue.push(ht_local_short_date(hero.kickoff_ms, tz)) }
+    let limit = if narrow { 16u64 } else { 20u64 }
+    let headline = "${short_label(h_name, limit)} — ${short_label(a_name, limit)}"
+    v.row("hero_match", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.fixed(height), style: frame, gap: 16.0, align: .Center }) { mut v =>
+        v.col("editorial", ui.Box { w: ui.Sizing.fill(), gap: if compact { 8.0 } else { 13.0 } }) { mut v =>
+            v.row("headline", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+                v.text_box("comp", comp_name, ui.Sizing.hug(), ui.Sizing.hug(), league)
+                pill_badge(mut v, "status", status, hp, if hero.phase is .Live { .Live } else { .Neutral })
+                if is_fav { pill_badge(mut v, "fav", "★ Избранное", hp, .Warn) }
+                if hidden { pill_badge(mut v, "masked", "Без спойлеров", hp, .Warn) }
             }
-        }
-        _ => comp_name.clone()
-    }
-
-    let hero_bg = if hp.scheme is .Dark {
-        color_hex(0x0c1411u32, 1.0)
-    } else {
-        color_hex(0xf0f6f3u32, 1.0)
-    }
-    let hero_box_st = v.style(ui.Style {
-        bg: .Some(hero_bg)
-        border: .Some(ui.Color.with_alpha(hp.accent, 0.35))
-        border_w: 1.0
-        radius: 18.0
-        squircle: true
-        clip_children: true
-        shadow_blur: 24.0
-        shadow_dy: 8.0
-        shadow_alpha: if hp.scheme is .Dark { 0.34 } else { 0.10 }
-    })
-    let pill_box_st = v.style(ui.Style {
-        bg: .Some(hp.accent)
-        radius: 999.0
-        corners: ui.CornerShape.Capsule
-        pad: ui.Insets.xy(11.0, 4.0)
-    })
-    let pill_txt_st = v.style(ui.Style {
-        color: .Some(hp.on_accent)
-        font: ui.Font.sized(11.5, ui.FACE_BOLD)
-    })
-    let slash_st = v.style(ui.Style {
-        color: .Some(hp.accent)
-        font: ui.Font.sized(15.0, ui.FACE_BOLD)
-    })
-    let big_title_st = v.style(ui.Style {
-        color: .Some(hp.text)
-        font: ui.Font.sized(28.0, ui.FACE_BOLD)
-    })
-    let sub_st = v.style(ui.Style {
-        color: .Some(hp.text_secondary)
-        font: ui.Font.sized(13.5, ui.FACE_REGULAR)
-    })
-    let big_score_st = v.style(ui.Style {
-        color: .Some(hp.text)
-        font: ui.Font.sized(30.0, ui.FACE_TABULAR_MONO)
-    })
-    let act_btn_st = v.style(ui.Style {
-        bg: .Some(ui.Color.with_alpha(hp.surface2, 0.88))
-        hover_bg: .Some(ui.Color.over_srgb(hp.surface2, hp.accent, 0.16))
-        border: .Some(ui.Color.with_alpha(hp.border_strong, 0.90))
-        border_w: 1.0
-        color: .Some(hp.text)
-        font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
-        radius: 10.0
-        squircle: true
-        pad: ui.Insets.xy(14.0, 8.0)
-    })
-    let ghost_btn_st = st_btn_ghost(mut v, hp)
-    let ov_pass = v.style(ui.Style { blocks_input: false })
-    let right_w: f32 = if v.vp().w < 1240.0 { 320.0 } else { 400.0 }
-    let crest_gap: f32 = if right_w < 360.0 { 24.0 } else { 36.0 }
-
-    v.row("hero_match_card", ui.Box {
-        w: ui.Sizing.fill()
-        h: ui.Sizing.fixed(256.0)
-        style: hero_box_st
-        gap: 0.0
-    }) { mut v =>
-        // Left 58% Editorial Content
-        v.col("hero_left", ui.Box {
-            w: ui.Sizing.fill()
-            h: ui.Sizing.fill()
-            pad: ui.Insets.xy(28.0, 22.0)
-            justify: .SpaceBetween
-        }) { mut v =>
-            v.row("hero_top_row", ui.Box { w: ui.Sizing.hug(), align: .Center, gap: 8.0 }) { mut v =>
-                v.row("hero_pill", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), style: pill_box_st }) { mut v =>
-                    v.text_box("hp_txt", badge_lbl, ui.Sizing.hug(), ui.Sizing.hug(), pill_txt_st)
-                }
-                v.text_box("hero_sl", "//", ui.Sizing.hug(), ui.Sizing.hug(), slash_st)
-                if is_fav {
-                    pill_badge(mut v, "hero_fav", "★ Избранное", hp, .Warn)
-                }
-                if hidden {
-                    pill_badge(mut v, "hero_sp", "Без спойлеров", hp, .Warn)
-                }
-            }
-
-            v.col("hero_titles", ui.Box { gap: 6.0 }) { mut v =>
-                v.text("hero_teams", "$h_name — $a_name", big_title_st)
-                v.text("hero_sub", meta_sub, sub_st)
-            }
-
-            v.row("hero_bottom", ui.Box { w: ui.Sizing.hug(), align: .Center, gap: 14.0 }) { mut v =>
-                v.text_box("hero_score", score_txt, ui.Sizing.hug(), ui.Sizing.hug(), big_score_st)
-                v.button_box("hero_watch", "▷  Смотреть", ui.Sizing.hug(), ui.Sizing.hug(), act_btn_st, Msg.WatchLiveMatch { title: "$h_name — $a_name" })
-                v.button_box("hero_open", "Открыть", ui.Sizing.hug(), ui.Sizing.hug(), act_btn_st, Msg.OpenMatch(hero.id.clone()))
+            v.text("teams", headline, title_st)
+            if !venue.is_empty() { v.text("where", std.text.join(venue, "  ·  "), sub_st) }
+            v.row("actions", ui.Box { align: .Center, gap: if narrow { 6.0 } else { 12.0 } }) { mut v =>
+                fb_score(mut v, hp, score_txt, 36.0)
+                v.button_box("hero_watch", "Смотреть", ui.Sizing.hug(), ui.Sizing.hug(), primary, Msg.WatchLiveMatch { title: "$h_name — $a_name" })
+                v.button_box("hero_open", "Открыть", ui.Sizing.hug(), ui.Sizing.hug(), secondary, Msg.OpenMatch(hero.id.clone()))
                 if !(hero.phase is .Scheduled) {
-                    let sp_lbl = if hidden { "Показать" } else { "Скрыть" }
-                    v.button_box("hero_sp_btn", sp_lbl, ui.Sizing.hug(), ui.Sizing.hug(), ghost_btn_st, Msg.ToggleFootballSpoiler(hero.id.clone()))
+                    let sp_lbl = if hidden { "Показать счёт" } else { "Без спойлеров" }
+                    v.button_box("hero_sp_btn", sp_lbl, ui.Sizing.hug(), ui.Sizing.hug(), secondary, Msg.ToggleFootballSpoiler(hero.id.clone()))
                 }
             }
         }
-
-        // Right 42% Showcase Canvas + Glowing Club Crests (zero text overlap!)
-        v.stack("hero_right", ui.Box { w: ui.Sizing.fixed(right_w), h: ui.Sizing.fixed(256.0) }) { mut v =>
+        v.col("artwork", ui.Box { w: ui.Sizing.fixed(width), gap: 8.0, align: .Center }) { mut v =>
             v.on_click(Msg.OpenMatch(hero.id.clone()))
-            draw_showcase_hero_canvas(mut v, "hero_fb_canvas", hero_theme, false, right_w, 256.0, hp)
-            v.row("hero_crests", ui.Box {
-                w: ui.Sizing.fill()
-                h: ui.Sizing.fill()
-                align: .Center
-                justify: .Center
-                gap: crest_gap
-                style: ov_pass
-            }) { mut v =>
-                club_crest_image(mut v, "hc_home", h_name, s.team_image(hero.home.id, hero.home.logo_url), 76.0, hp.accent, hp)
-                club_crest_image(mut v, "hc_away", a_name, s.team_image(hero.away.id, hero.away.logo_url), 76.0, hp.accent, hp)
+            draw_showcase_hero_canvas(mut v, "motif", hero_theme, false, width, height - crest - 50.0, hp)
+            v.row("shields", ui.Box { justify: .Center, align: .Center, gap: if narrow { 28.0 } else { 44.0 } }) { mut v =>
+                club_crest_image(mut v, "home", h_name, s.team_image(hero.home.id, hero.home.logo_url), crest, hp.accent, hp)
+                club_crest_image(mut v, "away", a_name, s.team_image(hero.away.id, hero.away.logo_url), crest, hp.accent, hp)
             }
         }
     }
@@ -825,15 +588,17 @@ priv fn ht_draw_week_track(
     today_mon0: i64,
     now_h: i64,
     now_m: i64,
-    track_accent: ui.Color,
+    context: Palette,
     p: Palette,
     mut v: ui.View<Msg>,
 ) {
     let tz = s.settings.timezone
-    let amber = if p.scheme is .Dark { color_hex(0xf0a848u32, 1.0) } else { p.warning }
+    let amber = p.warning
+    let selected_day = v.style(ui.Style { bg: .Some(context.accent_soft), radius: 8.0, pad: ui.Insets.xy(4.0, 3.0) })
+    let count_st = v.style(ui.Style { color: .Some(p.text_tertiary), font: ui.Font.sized(11.5, ui.FACE_MEDIUM) })
     let range_st = v.style(ui.Style {
         color: .Some(p.text_tertiary)
-        font: ui.Font.sized(10.5, ui.FACE_SEMIBOLD)
+        font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD)
     })
     let day_past_st = v.style(ui.Style {
         color: .Some(p.text_tertiary)
@@ -854,7 +619,7 @@ priv fn ht_draw_week_track(
         pad: ui.Insets.xy(4.0, 3.0)
     })
     let sel_bar_st = v.style(ui.Style {
-        bg: .Some(track_accent)
+        bg: .Some(context.accent)
         radius: 999.0
     })
     let arrow_btn_st = v.style(ui.Style {
@@ -891,17 +656,7 @@ priv fn ht_draw_week_track(
         ui.clamp01((today_mon0.to_f32() + frac_day) / 7.0)
     }
 
-    let fb_flags: Vec<bool> = []
-    let f1_flags: Vec<bool> = []
-    for i in 0u64..slots.len() {
-        fb_flags.push(slots[i].fb_count > 0u64)
-        f1_flags.push(slots[i].f1_count > 0u64)
-    }
-    let show_orb = s.home_week_offset == 0
-    let past_col = p.border_strong
-    let kerb_alt = ui.Color.with_alpha(p.text, 0.78)
-    let f1_red = color_hex(0xff453au32, 1.0)
-    let track_w = std.f32.max(360.0, v.vp().w - 79.0 - (density_pad(s) + 6.0) * 2.0 - 8.0 - 72.0)
+    let track_w = route_width(v.vp().w, s) - 80.0
     let seven_cols: [ui.GridTrack; 7] = [
         ui.GridTrack.Fr { n: 1.0 }
         ui.GridTrack.Fr { n: 1.0 }
@@ -913,7 +668,7 @@ priv fn ht_draw_week_track(
     ]
 
     v.col("week_track_wrap", ui.Box {
-        w: ui.Sizing.fill()
+        w: ui.Sizing.fixed(track_w + 80.0)
         h: ui.Sizing.hug()
         gap: 4.0
         pad: ui.Insets.xy(4.0, 2.0)
@@ -924,7 +679,7 @@ priv fn ht_draw_week_track(
         // 7 clickable weekday headers aligned above timeline
         v.row("wt_days_row", ui.Box { w: ui.Sizing.fill(), align: .Center, gap: 8.0 }) { mut v =>
             v.spacer("wt_l_pad", ui.Sizing.fixed(28.0), ui.Sizing.fixed(1.0))
-            v.grid("wt_days", ui.Box { w: ui.Sizing.fill(), gap: 4.0 }, seven_cols) { mut v =>
+            v.grid("wt_days", ui.Box { w: ui.Sizing.fixed(track_w), gap: 0.0 }, seven_cols) { mut v =>
                 for i in 0u64..slots.len() {
                     let lbl = "${slots[i].weekday_lbl} ${slots[i].day_num}"
                     let txt_st = if slots[i].is_today {
@@ -935,9 +690,12 @@ priv fn ht_draw_week_track(
                         day_future_st
                     }
                     let off = slots[i].day_offset
-                    v.col_ix(i, ui.Box { align: .Center, gap: 3.0, style: day_btn_st }) { mut v =>
+                    v.col_ix(i, ui.Box { align: .Center, gap: 3.0, style: if slots[i].is_selected { selected_day } else { day_btn_st } }) { mut v =>
                         v.on_click(Msg.SelectHomeDay(off))
                         v.text_box("dl", lbl, ui.Sizing.hug(), ui.Sizing.hug(), txt_st)
+                    let total = slots[i].fb_count + slots[i].f1_count
+                    let count = if total == 0u64 { "—" } else { sportsdesk.domain.count_ru(total, "событие", "события", "событий") }
+                    v.text_box("count", count, ui.Sizing.hug(), ui.Sizing.hug(), count_st)
                         if slots[i].is_selected {
                             v.rect("sel_u", ui.Box { w: ui.Sizing.fixed(26.0), h: ui.Sizing.fixed(2.0), style: sel_bar_st })
                         } else {
@@ -952,74 +710,36 @@ priv fn ht_draw_week_track(
         // Middle row: < | D3D12 Canvas Timeline | >
         v.row("wt_mid", ui.Box { w: ui.Sizing.fill(), align: .Center, justify: .SpaceBetween, gap: 8.0 }) { mut v =>
             v.button_box("wt_prev", "‹", ui.Sizing.fixed(28.0), ui.Sizing.fixed(28.0), arrow_btn_st, Msg.ShiftHomeWeek(-1))
-            v.row("wt_cv_wrap", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.fixed(36.0), align: .Center, justify: .Center }) { mut v =>
+            v.row("wt_cv_wrap", ui.Box { w: ui.Sizing.fixed(track_w), h: ui.Sizing.fixed(36.0), align: .Center, justify: .Center }) { mut v =>
                 v.canvas_static("wt_canvas", ui.Size { w: track_w, h: 36.0 }) { mut c =>
-                    let x0: f32 = 12.0
-                    let x1: f32 = c.bounds.w - 12.0
-                    let span = std.f32.max(20.0, x1 - x0)
-                    let cy: f32 = c.bounds.h * 0.5
-                    let now_x = x0 + now_t * span
-
-                    // Past segment (1 stroke)
-                    if now_x > x0 + 1.0 {
-                        c.line(
-                            ui.canvas.Pt.new(x0, cy),
-                            ui.canvas.Pt.new(now_x, cy),
-                            ui.canvas.StrokeStyle { width: 1.5, ink: past_col },
-                        )
+                    // 28 kerb segments + 7 ticks + two cursor strokes at most.
+                    let cell = c.bounds.w / 7.0
+                    let cy = c.bounds.h * 0.5
+                    if s.home_filter is .F1 {
+                        let step = c.bounds.w / 28.0
+                        for i in 0u64..28u64 {
+                            let x = i.to_f32() * step
+                            let ink = if i % 2u64 == 0u64 { p.racing_red } else { p.control_edge }
+                            c.line(ui.canvas.Pt.new(x, cy), ui.canvas.Pt.new(x + step - 2.0, cy), ui.canvas.StrokeStyle { width: 3.0, ink })
+                        }
+                    } else {
+                        let ink = if s.home_filter is .Football { context.accent } else { p.control_edge }
+                        c.line(ui.canvas.Pt.new(0.0, cy), ui.canvas.Pt.new(c.bounds.w, cy), ui.canvas.StrokeStyle { width: 1.6, ink })
                     }
-
-                    // Upcoming segmented racing kerb strip (<= 28 strokes)
-                    if x1 > now_x + 2.0 {
-                        let rem = x1 - now_x
-                        let seg_count: u64 = 24u64
-                        let seg_w = rem / seg_count.to_f32()
-                        for si in 0u64..seg_count {
-                            let sx0 = now_x + si.to_f32() * seg_w
-                            let sx1 = std.f32.min(x1, sx0 + seg_w - 1.0)
-                            let col = if si % 2u64 == 0u64 { track_accent } else { kerb_alt }
-                            if sx1 > sx0 {
-                                c.line(
-                                    ui.canvas.Pt.new(sx0, cy),
-                                    ui.canvas.Pt.new(sx1, cy),
-                                    ui.canvas.StrokeStyle { width: 4.0, ink: col },
-                                )
-                            }
+                    for i in 0u64..std.num.min(7u64, slots.len()) {
+                        let x = (i.to_f32() + 0.5) * cell
+                        if slots[i].fb_count > 0u64 && !(s.home_filter is .F1) {
+                            let y = if s.home_filter is .All { cy - 6.0 } else { cy }
+                            c.arc(ui.canvas.Pt.new(x, y), 2.5, 0.0, std.f32.TAU, ui.canvas.StrokeStyle { width: 4.0, ink: context.accent })
+                        }
+                        if slots[i].f1_count > 0u64 && !(s.home_filter is .Football) {
+                            c.line(ui.canvas.Pt.new(x - 2.0, cy + 12.0), ui.canvas.Pt.new(x + 2.0, cy + 4.0), motif_ink(p.racing_red, 1.0, 3.0))
                         }
                     }
-
-                    // Daily event pips (<= 14 strokes)
-                    let step_x = span / 7.0
-                    for di in 0u64..7u64 {
-                        let dx = x0 + (di.to_f32() + 0.5) * step_x
-                        let has_fb = di < fb_flags.len() && fb_flags[di]
-                        let has_f1 = di < f1_flags.len() && f1_flags[di]
-                        if has_fb {
-                            c.arc(
-                                ui.canvas.Pt.new(dx, cy - 9.0),
-                                2.4,
-                                0.0,
-                                std.f32.TAU,
-                                ui.canvas.StrokeStyle { width: 4.0, ink: track_accent },
-                            )
-                        }
-                        if has_f1 {
-                            c.arc(
-                                ui.canvas.Pt.new(dx, cy + 9.0),
-                                2.4,
-                                0.0,
-                                std.f32.TAU,
-                                ui.canvas.StrokeStyle { width: 4.0, ink: f1_red },
-                            )
-                        }
-                    }
-
-                    // Glowing amber `сейчас` orb (3 strokes)
-                    if show_orb {
-                        let orb = ui.canvas.Pt.new(now_x, cy)
-                        c.arc(orb, 10.5, 0.0, std.f32.TAU, ui.canvas.StrokeStyle { width: 4.0, ink: ui.Color.with_alpha(amber, 0.24) })
-                        c.arc(orb, 6.5, 0.0, std.f32.TAU, ui.canvas.StrokeStyle { width: 2.0, ink: amber })
-                        c.arc(orb, 2.5, 0.0, std.f32.TAU, ui.canvas.StrokeStyle { width: 5.0, ink: amber })
+                    if s.home_week_offset == 0 {
+                        let x = std.f32.clamp(now_t * c.bounds.w, 4.0, c.bounds.w - 4.0)
+                        c.line(ui.canvas.Pt.new(x, 3.0), ui.canvas.Pt.new(x, 33.0), motif_ink(amber, 1.0, 1.8))
+                        c.arc(ui.canvas.Pt.new(x, cy), 2.0, 0.0, std.f32.TAU, ui.canvas.StrokeStyle { width: 4.0, ink: amber })
                     }
                 }
             }
@@ -1037,7 +757,7 @@ priv fn ht_draw_week_track(
                     "${s.home_week_offset} нед."
                 }
                 v.text_box("wt_sh", shift_lbl, ui.Sizing.hug(), ui.Sizing.hug(), range_st)
-                v.button_box("wt_back_now", "К текущей неделе", ui.Sizing.hug(), ui.Sizing.hug(), back_now_st, Msg.ShiftHomeWeek(-s.home_week_offset))
+                v.button_box("wt_back_now", "К текущей неделе", ui.Sizing.hug(), ui.Sizing.hug(), back_now_st, Msg.ShiftHomeWeek(0))
             }
         }
     }
@@ -1093,8 +813,8 @@ priv fn ht_draw_selected_day_strip(
     let btn_gho = st_btn_ghost(mut v, p)
     let f1_p = palette(s.current_scheme(), .F1)
     let chip_st = v.style(ui.Style {
-        bg: .Some(p.bg)
-        hover_bg: .Some(p.surface2)
+        bg: .Some(p.surface2)
+        hover_bg: .Some(p.surface3)
         border: .Some(p.border)
         border_w: 1.0
         radius: 10.0
@@ -1118,8 +838,7 @@ priv fn ht_draw_selected_day_strip(
             v.text("sd_empty", "На выбранный день событий не запланировано.", muted_st)
         } else {
             v.grid("sd_grid", ui.Box { w: ui.Sizing.fill(), gap: 8.0 }, two_cols) { mut v =>
-                let m_lim = if day_matches.len() > 6u64 { 6u64 } else { day_matches.len() }
-                for i in 0u64..m_lim {
+                for i in 0u64..day_matches.len() {
                     let mi = day_matches[i]
                     let hidden = s.spoilers.is_hidden(sportsdesk.domain.football_spoiler_key(pool[mi].id), s.now_ms)
                     let h_name = ht_team_name(s, pool[mi].home)
@@ -1138,8 +857,7 @@ priv fn ht_draw_selected_day_strip(
                         v.text_box("sc", sc_or_tm, ui.Sizing.hug(), ui.Sizing.hug(), mono_st)
                     }
                 }
-                let f_lim = if day_f1.len() > 4u64 { 4u64 } else { day_f1.len() }
-                for fi in 0u64..f_lim {
+                for fi in 0u64..day_f1.len() {
                     let gi = day_f1[fi].gi
                     let ssi = day_f1[fi].si
                     let gp_title = if !s.f1_calendar[gi].title_ru.is_empty() {
@@ -1149,9 +867,9 @@ priv fn ht_draw_selected_day_strip(
                     }
                     let ses_tm = ht_local_hm(s.f1_calendar[gi].sessions[ssi].start_ms, tz)
                     v.row("sdf_$fi", ui.Box { style: chip_st, justify: .SpaceBetween, align: .Center, gap: 8.0 }) { mut v =>
-                        v.on_click(Msg.GoSection(.F1))
+                        v.on_click(Msg.SelectF1Round(s.f1_calendar[gi].round))
                         v.row("l", ui.Box { w: ui.Sizing.fill(), align: .Center, gap: 6.0 }) { mut v =>
-                            pill_badge(mut v, "f1b", "Ф1", f1_p, .Live)
+                            pill_badge(mut v, "f1b", "Ф1", f1_p, .Accent)
                             v.text_box("nm", "$gp_title · ${s.f1_calendar[gi].sessions[ssi].label_ru}", ui.Sizing.fill(), ui.Sizing.hug(), sub_st)
                         }
                         v.text_box("tm", ses_tm, ui.Sizing.hug(), ui.Sizing.hug(), mono_st)
@@ -1166,9 +884,7 @@ priv fn ht_draw_selected_day_strip(
 // Exported View 1: «Главное» (Home Showcase)
 // ---------------------------------------------------------------------------
 
-/// Renders the «Главное» showcase view matching SportsDesk 2.3.0:
-/// top-right sport filter capsule, Hero Showcase Card with D3D12 canvas atmosphere,
-/// horizontal Monday..Sunday WeekTrack timeline, and editorial `//` shelves.
+/// Mixed Home uses a neutral shell and local palettes for individual sporting features.
 pub fn draw_home_view(s: AppState, p: Palette, mut v: ui.View<Msg>) {
     let tz = s.settings.timezone
     let gap = density_gap(s)
@@ -1191,7 +907,11 @@ pub fn draw_home_view(s: AppState, p: Palette, mut v: ui.View<Msg>) {
         font: ui.Font.aligned(19.0, ui.FACE_TABULAR_MONO, ui.TextAlign.Center)
     })
 
-    // Filter capsule styles
+    let featured = ht_pick_featured_match(s, pool)
+    let show_f1 = s.home_filter is .F1 || (s.home_filter is .All && featured.is_none() && s.modules.f1 && !s.f1_calendar.is_empty())
+    let context = if show_f1 { palette(s.current_scheme(), .F1) } else if featured is .Some(fm) {
+        palette(s.current_scheme(), accent_for_competition(fm.competition_id))
+    } else { p }
     let seg_wrap_st = v.style(ui.Style {
         bg: .Some(if p.scheme is .Dark { p.surface1 } else { p.surface2 })
         border: .Some(p.border)
@@ -1200,16 +920,7 @@ pub fn draw_home_view(s: AppState, p: Palette, mut v: ui.View<Msg>) {
         squircle: true
         pad: ui.Insets.all(3.0)
     })
-    let seg_active_st = v.style(ui.Style {
-        bg: .Some(if p.scheme is .Dark { p.surface3 } else { p.surface1 })
-        border: .Some(p.border_strong)
-        border_w: 1.0
-        color: .Some(p.text)
-        font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD)
-        radius: 8.0
-        squircle: true
-        pad: ui.Insets.xy(12.0, 5.0)
-    })
+    let seg_active_st = st_selection(mut v, context)
     let seg_idle_st = v.style(ui.Style {
         bg: .Some(ui.Color.clear())
         hover_bg: .Some(if p.scheme is .Dark { p.surface2 } else { p.surface3 })
@@ -1224,18 +935,12 @@ pub fn draw_home_view(s: AppState, p: Palette, mut v: ui.View<Msg>) {
     let (week_slots, week_range_lbl, week_start_ymd, week_end_ymd, today_mon0, now_h, now_m) =
         ht_build_week_slots(s, pool, tz)
 
-    let f1_red = color_hex(0xff453au32, 1.0)
-    let track_accent = if s.home_filter is .F1 {
-        f1_red
-    } else if ht_pick_featured_match(s, pool) is .Some(fm) {
-        palette(s.current_scheme(), accent_for_competition(fm.competition_id)).accent
-    } else {
-        p.accent
-    }
+    let f1_red = p.racing_red
+    let track_accent = context.accent
 
     let two_cols: [ui.GridTrack; 2] = [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }]
 
-    v.col("home_view", ui.Box { w: ui.Sizing.fill(), gap: gap + 6.0 }) { mut v =>
+    v.col("home_view", ui.Box { w: ui.Sizing.fill(), gap }) { mut v =>
         // 1. Top-Right Filter Segmented Capsule: [ Всё | Футбол | Формула 1 ]
         v.row("home_filter_row", ui.Box { w: ui.Sizing.fill(), justify: .End, align: .Center }) { mut v =>
             v.row("home_filter_seg", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), style: seg_wrap_st, gap: 2.0 }) { mut v =>
@@ -1249,14 +954,16 @@ pub fn draw_home_view(s: AppState, p: Palette, mut v: ui.View<Msg>) {
         }
 
         // 2. Hero Showcase Card
-        if s.home_filter is .F1 {
+        if show_f1 {
             ht_draw_home_hero_f1(s, mut v)
+        } else if featured is .Some(hero) {
+            ht_draw_home_hero_match(s, hero, mut v)
         } else {
-            ht_draw_home_hero_match(s, pool, p, mut v)
+            empty_card(mut v, "hero_empty", "Нет доступных матчей", "Включите футбольные турниры в настройках или нажмите «Обновить».", p)
         }
 
         // 3. Horizontal WeekTrack Timeline + Selected Day Strip
-        ht_draw_week_track(s, week_slots.view_of(), week_range_lbl, today_mon0, now_h, now_m, track_accent, p, mut v)
+        ht_draw_week_track(s, week_slots.view_of(), week_range_lbl, today_mon0, now_h, now_m, context, p, mut v)
         ht_draw_selected_day_strip(s, pool, week_slots.view_of(), p, mut v)
 
         // 4. Shelf: «Сейчас идут //» (when live matches exist and filter != F1)
@@ -1448,9 +1155,9 @@ pub fn draw_home_view(s: AppState, p: Palette, mut v: ui.View<Msg>) {
             let next_gp_opt = ht_next_f1_weekend(s)
             let last_gp_opt = ht_latest_finished_f1(s)
             let f1_card_st = v.style(ui.Style {
-                bg: .Some(ui.Color.over_srgb(p.surface1, f1_red, 0.04))
-                hover_bg: .Some(ui.Color.over_srgb(p.surface1, f1_red, 0.09))
-                border: .Some(ui.Color.with_alpha(f1_red, 0.30))
+                bg: .Some(f1_p.surface_tint)
+                hover_bg: .Some(f1_p.accent_soft)
+                border: .Some(f1_p.border_tint)
                 border_w: 1.0
                 radius: 14.0
                 squircle: true
@@ -1470,8 +1177,9 @@ pub fn draw_home_view(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                                 sportsdesk.domain.translate_gp_name(gp.race_name)
                             }
                             v.row("gp_tags", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
-                                pill_badge(mut v, "rnd", "Этап ${gp.round} · ${gp.season}", f1_p, .Live)
-                                pill_badge(mut v, "cd", ht_countdown_ru(gp.race_start_ms, s.now_ms), f1_p, .Neutral)
+                                pill_badge(mut v, "rnd", "Этап ${gp.round} · ${gp.season}", f1_p, .Accent)
+                                let timing = if gp.race_start_ms > 0 && gp.race_start_ms < s.now_ms { "Прошедший этап" } else { ht_countdown_ru(gp.race_start_ms, s.now_ms) }
+                                pill_badge(mut v, "cd", timing, f1_p, .Neutral)
                             }
                             v.text("gt", gp_title, heading_st)
                             v.text("gl", "${gp.circuit_name} · ${gp.locality}", muted_st)
@@ -2034,7 +1742,7 @@ priv fn ht_draw_today_tab(s: AppState, pool: [sportsdesk.domain.Match], p: Palet
                             v.row("f1t_${gi}_${si}", ui.Box { style: row_inner_st, justify: .SpaceBetween, align: .Center }) { mut v =>
                                 v.on_click(Msg.GoSection(.F1))
                                 v.row("l", ui.Box { w: ui.Sizing.hug(), gap: 8.0, align: .Center }) { mut v =>
-                                    pill_badge(mut v, "b", "Ф1 · Этап ${s.f1_calendar[gi].round}", f1_p, .Live)
+                                    pill_badge(mut v, "b", "Ф1 · Этап ${s.f1_calendar[gi].round}", f1_p, .Accent)
                                     v.text_box("t", "$gp_title · ${s.f1_calendar[gi].sessions[si].label_ru}", ui.Sizing.hug(), ui.Sizing.hug(), body_st)
                                 }
                                 v.text_box("tm", hm, ui.Sizing.hug(), ui.Sizing.hug(), mono_st)
@@ -2160,7 +1868,7 @@ priv fn ht_draw_week_tab(s: AppState, pool: [sportsdesk.domain.Match], p: Palett
                             v.row("wfl", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
                                 v.on_click(Msg.GoSection(.F1))
                                 v.text_box("tm", ht_local_hm(s.f1_calendar[gi].sessions[si].start_ms, tz), ui.Sizing.fixed(52.0), ui.Sizing.hug(), mono_st)
-                                pill_badge(mut v, "cp", "Ф1", f1_p, .Live)
+                                pill_badge(mut v, "cp", "Ф1", f1_p, .Accent)
                                 v.text_box("nm", "$gp_t · ${s.f1_calendar[gi].sessions[si].label_ru}", ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
                             }
                             v.button_box(

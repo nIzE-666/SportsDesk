@@ -455,7 +455,7 @@ priv fn draw_settings_favorites(s: AppState, p: Palette, mut v: ui.View<Msg>) {
         })
         let qchip_act = v.style(ui.Style {
             bg: .Some(p.accent_soft)
-            hover_bg: .Some(ui.Color.over_srgb(p.accent_soft, p.accent, 0.10))
+            hover_border: .Some(p.accent)
             border: .Some(p.accent)
             border_w: 1.0
             radius: 12.0
@@ -756,9 +756,10 @@ priv fn draw_settings_appearance(s: AppState, p: Palette, mut v: ui.View<Msg>) {
     let sub_st = st_subhead(mut v, p)
     let muted_st = st_muted(mut v, p)
     let is_dark = s.current_scheme() is .Dark
-
+    let dark = palette(.Dark, .Neutral)
+    let light = palette(.Light, .Neutral)
     let dark_card_st = v.style(ui.Style {
-        bg: .Some(color_hex(0x18191cu32, 1.0))
+        bg: .Some(dark.surface1)
         border: .Some(if is_dark { p.accent } else { p.border_strong })
         border_w: if is_dark { 2.0 } else { 1.0 }
         radius: 14.0
@@ -766,30 +767,30 @@ priv fn draw_settings_appearance(s: AppState, p: Palette, mut v: ui.View<Msg>) {
         pad: ui.Insets.all(14.0)
     })
     let light_card_st = v.style(ui.Style {
-        bg: .Some(color_hex(0xf4f6f9u32, 1.0))
+        bg: .Some(light.surface1)
         border: .Some(if !is_dark { p.accent } else { p.border_strong })
         border_w: if !is_dark { 2.0 } else { 1.0 }
         radius: 14.0
         squircle: true
         pad: ui.Insets.all(14.0)
     })
-    let dark_txt = v.style(ui.Style { color: .Some(color_hex(0xf4f6fbu32, 1.0)), font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD) })
-    let dark_sub = v.style(ui.Style { color: .Some(color_hex(0xb4bac5u32, 1.0)), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
-    let light_txt = v.style(ui.Style { color: .Some(color_hex(0x111827u32, 1.0)), font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD) })
-    let light_sub = v.style(ui.Style { color: .Some(color_hex(0x4c596du32, 1.0)), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+    let dark_txt = st_subhead(mut v, dark)
+    let dark_sub = st_muted(mut v, dark)
+    let light_txt = st_subhead(mut v, light)
+    let light_sub = st_muted(mut v, light)
 
     v.col("app_scheme_card", ui.Box { w: ui.Sizing.fill(), style: card_st, gap: 12.0 }) { mut v =>
-        section_header(mut v, "ap_hdr", "Цветовая схема", "SportsDesk автоматически подбирает акцент под активную лигу, Еврокубки и красную тему Формулы 1.", p)
+        section_header(mut v, "ap_hdr", "Цветовая схема", "Цвета и оформление меняются вместе с выбранным турниром.", p)
         v.row("scheme_cards", ui.Box { w: ui.Sizing.fill(), gap: 12.0 }) { mut v =>
             v.col("scheme_dark", ui.Box { w: ui.Sizing.fill(), style: dark_card_st, gap: 6.0 }) { mut v =>
                 v.on_click(Msg.SetScheme(.Dark))
                 v.text("t", "Тёмная", dark_txt)
-                v.text("d", "Глубокий графитовый фон #0F0F11 и мягкие Liquid Glass акценты.", dark_sub)
+                v.text("d", "Графитовые панели и светлые акценты.", dark_sub)
             }
             v.col("scheme_light", ui.Box { w: ui.Sizing.fill(), style: light_card_st, gap: 6.0 }) { mut v =>
                 v.on_click(Msg.SetScheme(.Light))
                 v.text("t", "Светлая", light_txt)
-                v.text("d", "Чистая дневная палитра с высокой контрастностью таблиц.", light_sub)
+                v.text("d", "Светлые панели и контрастные таблицы.", light_sub)
             }
         }
     }
@@ -857,7 +858,7 @@ priv fn draw_settings_modules(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                 let cid = comps[i].id.clone()
                 let enabled = !s.settings.disabled_leagues.contains(cid)
                 let lbl = if enabled { "✓ ${comps[i].name_ru} (${comps[i].short_ru})" } else { "○ ${comps[i].name_ru} (${comps[i].short_ru})" }
-                let st = if enabled { st_pill_active(mut v, p) } else { st_pill(mut v, p) }
+                let st = if enabled { st_selection(mut v, palette(p.scheme, accent_for_competition(cid))) } else { st_pill(mut v, p) }
                 v.button_box("lg_t_$i", lbl, ui.Sizing.fill(), ui.Sizing.hug(), st, Msg.ToggleLeagueDisabled(cid))
             }
         }
@@ -958,7 +959,7 @@ priv fn draw_settings_watch(s: AppState, p: Palette, mut v: ui.View<Msg>) {
         section_header(mut v, "wa_hdr", "Авторизация устройства (Device Auth)", "Получите код и подтвердите устройство в личном кабинете KinoPub.", p)
         if !s.kino_auth_error.is_empty() {
             let err_wrap_st = v.style(ui.Style {
-                bg: .Some(ui.Color.over_srgb(p.surface2, p.loss, 0.16))
+                bg: .Some(p.surface2)
                 border: .Some(ui.Color.with_alpha(p.loss, 0.45))
                 border_w: 1.0
                 radius: 10.0
@@ -1140,7 +1141,7 @@ priv fn draw_settings_data(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                 for i in 0u64..comps.len() {
                     let cid = comps[i].id.clone()
                     let is_sel = s.offline_comp_picker == cid
-                    let st = if is_sel { st_pill_active(mut v, p) } else { st_pill(mut v, p) }
+                    let st = if is_sel { st_pill_active(mut v, palette(p.scheme, accent_for_competition(cid))) } else { st_pill(mut v, p) }
                     v.button_box("oc_$i", comps[i].short_ru, ui.Sizing.fill(), ui.Sizing.hug(), st, Msg.SetOfflineCompPicker(cid))
                 }
             }
@@ -1407,10 +1408,10 @@ pub fn draw_settings_view(s: AppState, p: Palette, mut v: ui.View<Msg>) {
         .Sources
         .About
     ]
-    let rail_card_st = st_card(mut v, p)
+    let rail_card_st = st_inset(mut v, p)
     let gap = density_gap(s)
 
-    v.row("settings_root", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.hug(), gap: 18.0, align: .Start }) { mut v =>
+    v.row("settings_root", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.hug(), gap, align: .Start }) { mut v =>
         // Left 9-category rail
         v.col("settings_cat_rail", ui.Box { w: ui.Sizing.fixed(210.0), h: ui.Sizing.hug(), style: rail_card_st, gap: 4.0 }) { mut v =>
             for i in 0u64..cats.len() {
@@ -1453,7 +1454,7 @@ priv fn search_kind_badge(kind: str) -> (str, BadgeTone) {
     match kind {
         "section" => ("Раздел", .Accent)
         "competition" => ("Турнир", .Win)
-        "match" => ("Матч", .Live)
+        "match" => ("Матч", .Neutral)
         "club" => ("Клуб", .Neutral)
         "player" => ("Игрок", .Neutral)
         "f1_driver" => ("Ф1", .Warn)
@@ -1483,9 +1484,9 @@ pub fn draw_global_search_overlay(s: AppState, p: Palette, mut v: ui.View<Msg>) 
         radius: 16.0
         squircle: true
         pad: ui.Insets.all(16.0)
-        shadow_blur: 32.0
-        shadow_dy: 12.0
-        shadow_alpha: 0.45
+        shadow_blur: 22.0
+        shadow_dy: 7.0
+        shadow_alpha: if p.scheme is .Dark { 0.28 } else { 0.10 }
         overlay: true
         blocks_input: true
     })
@@ -1624,12 +1625,12 @@ pub fn draw_onboarding_wizard(s: AppState, p: Palette, mut v: ui.View<Msg>) {
         bg: .Some(p.glass_surface)
         border: .Some(p.border_strong)
         border_w: 1.0
-        radius: 18.0
+        radius: 16.0
         squircle: true
         pad: ui.Insets.all(22.0)
-        shadow_blur: 32.0
-        shadow_dy: 12.0
-        shadow_alpha: 0.45
+        shadow_blur: 22.0
+        shadow_dy: 7.0
+        shadow_alpha: if p.scheme is .Dark { 0.28 } else { 0.10 }
         overlay: true
         blocks_input: true
     })

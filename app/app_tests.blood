@@ -1509,3 +1509,160 @@ test "Wave A3-A: StartLights monotonic clock, Escape z-order, modules, planner I
     assert(pre.settings.theme_scheme == "light")
     assert(pre.drain_pending_actions().contains(PendingIoAction.SaveProfile))
 }
+
+// ui.Color stores linear components, so no second sRGB conversion is needed.
+priv fn contrast_ratio(a: ui.Color, b: ui.Color) -> f32 {
+    let x = a.r * 0.2126 + a.g * 0.7152 + a.b * 0.0722
+    let y = b.r * 0.2126 + b.g * 0.7152 + b.b * 0.0722
+    (std.f32.max(x, y) + 0.05) / (std.f32.min(x, y) + 0.05)
+}
+
+priv fn check_palette_contrast(p: Palette) {
+    for bg in [p.bg, p.surface1, p.surface2, p.surface3, p.surface_tint, p.hero_top, p.hero_bottom, p.accent_soft] {
+        for fg in [p.text, p.text_secondary, p.text_tertiary, p.text_disabled, p.accent] {
+            assert(contrast_ratio(fg, bg) >= 5.0)
+        }
+        assert(contrast_ratio(p.control_edge, bg) >= 3.0)
+        if p.identity is .F1 { assert(contrast_ratio(p.racing_red, bg) >= 3.0) }
+    }
+    for fill in [p.accent, ui.Color.over_srgb(p.accent, p.on_accent, 0.04), ui.Color.over_srgb(p.accent, p.on_accent, 0.08)] {
+        assert(contrast_ratio(p.on_accent, fill) >= 5.0)
+    }
+    for tone in [BadgeTone.Neutral, BadgeTone.Accent, BadgeTone.Live, BadgeTone.Win, BadgeTone.Warn, BadgeTone.Loss] {
+        let (bg, fg, _) = badge_inks(p, tone)
+        assert(contrast_ratio(fg, bg) >= 5.0)
+    }
+    for label in [p.tyre_soft, p.tyre_medium, p.tyre_hard, p.tyre_inter, p.tyre_wet, p.tyre_unknown, p.fastest] {
+        assert(contrast_ratio(label, p.surface2) >= 5.0)
+    }
+    for i in 0u64..8u64 {
+        assert(contrast_ratio(chart_color(p, i), p.surface1) >= 5.0)
+        assert(contrast_ratio(chart_color(p, i), p.surface2) >= 5.0)
+    }
+}
+
+test "all eleven sports identities resolve independently with readable dark and light tokens" {
+    let ids: Vec<str> = ["l_4WFCIZ", "l_0ErfuF", "l_0ALvwF", "l_1Isor4", "l_3FJFUl", "l_0eg6C9", "l_0bfbkO", "l_38d9HA", "l_2WZ2tt", "l_1XLtP0", "f1"]
+    let themes: [AccentTheme; 11] = [AccentTheme.Epl, AccentTheme.LaLiga, AccentTheme.SerieA, AccentTheme.Bundesliga, AccentTheme.Ligue1, AccentTheme.Mls, AccentTheme.Ucl, AccentTheme.Uel, AccentTheme.Uecl, AccentTheme.WorldCup, AccentTheme.F1]
+    let dark: [u32; 11] = [0xD4ADFFu32, 0xFFA385u32, 0x82C3FFu32, 0xFF899Cu32, 0xD4E884u32, 0x73DFDCu32, 0xACB7FFu32, 0xFFB763u32, 0x7CDEA0u32, 0xF0CD83u32, 0xFF7469u32]
+    let light: [u32; 11] = [0x632E8Cu32, 0x913618u32, 0x0C4E88u32, 0x9D1537u32, 0x485D0Du32, 0x005B62u32, 0x333E98u32, 0x844007u32, 0x105D37u32, 0x74500Cu32, 0xAC1B15u32]
+    assert(accent_for_competition("unlisted") is .Neutral)
+    for scheme in [Scheme.Dark, Scheme.Light] {
+        check_palette_contrast(palette(scheme, .Neutral))
+        for i in 0u64..ids.len() {
+            let t = accent_for_competition(ids[i])
+            let p = palette(scheme, t)
+            assert(t == themes[i] && p.identity == t && p.scheme == scheme)
+            assert(p.accent == color_hex(if scheme is .Dark { dark[i] } else { light[i] }, 1.0))
+            check_palette_contrast(p)
+            for j in 0u64..i {
+                let q = palette(scheme, themes[j])
+                assert(p.accent != q.accent && p.accent_soft != q.accent_soft)
+                assert(p.hero_top != q.hero_top && p.hero_bottom != q.hero_bottom)
+                assert(p.surface_tint != q.surface_tint && p.border_tint != q.border_tint)
+            }
+        }
+    }
+}
+
+test "each sports illustration fits in one native canvas without dropped geometry" {
+    let motifs: [AccentTheme; 11] = [AccentTheme.Epl, AccentTheme.LaLiga, AccentTheme.SerieA, AccentTheme.Bundesliga, AccentTheme.Ligue1, AccentTheme.Mls, AccentTheme.Ucl, AccentTheme.Uel, AccentTheme.Uecl, AccentTheme.WorldCup, AccentTheme.F1]
+    let strokes: [u64; 11] = [22u64, 15u64, 17u64, 6u64, 20u64, 12u64, 96u64, 25u64, 12u64, 18u64, 12u64]
+    let triangles: [u64; 11] = [0u64, 0u64, 0u64, 10u64, 2u64, 0u64, 0u64, 0u64, 0u64, 0u64, 20u64]
+    let c = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 300.0, 110.0), 0u64)
+    for scheme in [Scheme.Dark, Scheme.Light] {
+        for i in 0u64..11u64 {
+            c.begin()
+            paint_motif(mut c, motifs[i], palette(scheme, motifs[i]))
+            assert(c.len() == strokes[i] && c.tri_len() == triangles[i])
+            assert(c.len() < 256u64 && c.tri_len() < 128u64 && c.dropped() == 0u64)
+        }
+    }
+    c.begin()
+    c.bounds = ui.Rect.new(0.0, 0.0, 260.0, 58.0)
+    paint_motif(mut c, .F1, palette(.Light, .F1))
+    assert(c.len() == 27u64 && c.tri_len() == 0u64 && c.dropped() == 0u64)
+}
+
+test "dense telemetry and 121 goal events stay inside per-layer budgets and include both endpoints" {
+    let p = palette(.Dark, .F1)
+    let area = ui.Rect.new(0.0, 0.0, 900.0, 224.0)
+    let c = ui.canvas.Ctx.new(area, 0u64)
+    let points: Vec<f32> = []
+    for i in 0u64..401u64 { points.push(i.to_f32()) }
+    assert(sampled_index(0u64, 201u64, 401u64) == 0u64)
+    assert(sampled_index(200u64, 201u64, 401u64) == 400u64)
+    for i in 0u64..8u64 {
+        c.begin()
+        paint_series(mut c, points.view_of(), points.view_of(), 0.0, 400.0, 0.0, 400.0, area, chart_color(p, i), i)
+        assert(c.len() >= 200u64 && c.len() < 256u64 && c.tri_len() < 128u64 && c.dropped() == 0u64)
+    }
+    let steps: Vec<XgStep> = []
+    for i in 1u64..=121u64 { steps.push(XgStep { minute: i.to_f32(), cum_xg: i.to_f32(), is_goal: true }) }
+    let total = 0u64
+    for start in [0u64, 60u64, 120u64] {
+        c.begin()
+        paint_xg_steps(mut c, steps.view_of(), start, p.chart1, p.text, 125.0, 130.0, 0.0, 0.0, area.w, area.h)
+        assert(c.len() < 256u64 && c.tri_len() == 0u64 && c.dropped() == 0u64)
+        total += c.len()
+    }
+    assert(total == 121u64 * 4u64 + 1u64)
+}
+
+test "responsive stats, lap spans and Unicode labels preserve zeros, gaps and whole characters" {
+    let (empty_l, empty_r) = stat_widths(0.0, 0.0, 800.0)
+    assert(empty_l == 0.0 && empty_r == 0.0)
+    let (left, right) = stat_widths(0.0, 9.0, 800.0)
+    assert(left == 0.0 && right == 800.0)
+    let (start, end) = stint_extent(1u64, 1u64, 100u64, 200.0)
+    assert(start == 0.0 && end == 2.0)
+    let (last, clipped) = stint_extent(51u64, 120u64, 100u64, 200.0)
+    assert(last == 100.0 && clipped == 200.0)
+    let s = AppState.initial_demo()
+    assert(field_size(1100.0, s).w <= plot_width(1100.0, s))
+    assert(field_size(1440.0, s).w > field_size(1100.0, s).w)
+    assert(short_label("Сан-Паулу", 3u64) == "Сан…")
+    assert(short_label("Łódź", 4u64) == "Łódź")
+    assert(team_monogram("Динамо Москва") == "ДМ")
+}
+
+test "the Home weekend opens Calendar and sector comparisons use one valid lap per driver" {
+    let s = AppState.initial_demo()
+    s.section = .Home
+    s.f1_tab = .Analysis
+    apply_msg(mut s, Msg.SelectF1Round(3u64))
+    assert(s.section is .F1 && s.f1_tab is .Calendar && s.selected_f1_round == 3u64)
+    let laps: Vec<sportsdesk.domain.F1LapPoint> = [
+        sportsdesk.domain.F1LapPoint { driver_number: 4u64, lap_number: 1u64, duration_s: 0.0 }
+        sportsdesk.domain.F1LapPoint { driver_number: 4u64, lap_number: 2u64, duration_s: 82.0, sector1_s: 24.0 }
+        sportsdesk.domain.F1LapPoint { driver_number: 1u64, lap_number: 1u64, duration_s: 76.0 }
+        sportsdesk.domain.F1LapPoint { driver_number: 4u64, lap_number: 3u64, duration_s: 81.0, sector1_s: 25.0 }
+    ]
+    assert(quickest_lap(laps.view_of(), 4u64) == .Some(3u64))
+    assert(quickest_lap(laps.view_of(), 16u64).is_none())
+    assert(lap_sector(laps[3u64], 0u64) == 25.0 && lap_sector(laps[3u64], 1u64) == 0.0)
+}
+
+test "all football mastheads, compact Home and guarded MiniWindow render in both schemes" {
+    let s = AppState.initial_demo()
+    let w = ui.Scene.open<Msg>(1024, 1100.0, 720.0)
+    let mini = ui.Scene.open<Msg>(256, 330.0, 460.0)
+    apply_msg(mut s, Msg.ToggleFootballSpoiler("m_epl_ars_liv"))
+    for scheme in [Scheme.Dark, Scheme.Light] {
+        apply_msg(mut s, Msg.SetScheme(scheme))
+        s.section = .Home
+        step_headless(s, mut w, draw_main_window)
+        s.section = .Football
+        for comp in sportsdesk.domain.all_competitions() {
+            s.selected_comp_id = comp.id.clone()
+            s.football_tab = .Matches
+            step_headless(s, mut w, draw_main_window)
+            assert(w.slab.v.decl.len() > 20u64)
+        }
+        for favorites in [true, false] {
+            s.mini_only_favorites = favorites
+            step_headless(s, mut mini, draw_mini_window)
+            assert(mini.slab.v.decl.len() > 10u64)
+        }
+    }
+}
