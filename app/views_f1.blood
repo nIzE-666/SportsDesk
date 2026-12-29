@@ -211,12 +211,148 @@ priv fn f1_find_next_weekend_idx(calendar: [sportsdesk.domain.F1RaceWeekend], no
     .Some(calendar.len() - 1u64)
 }
 
+priv fn f1_srgb_lin(ch: u32) -> f64 {
+    let c = ch.to_f64() / 255.0
+    if c <= 0.03928 { c / 12.92 } else { std.f64.pow((c + 0.055) / 1.055, 2.4) }
+}
+
+priv fn f1_rel_luminance(rgb: u32) -> f64 {
+    let r = f1_srgb_lin((rgb >> 16u32) & 0xffu32)
+    let g = f1_srgb_lin((rgb >> 8u32) & 0xffu32)
+    let b = f1_srgb_lin(rgb & 0xffu32)
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+priv fn f1_contrast_ratio(rgb_a: u32, rgb_b: u32) -> f64 {
+    let la = f1_rel_luminance(rgb_a)
+    let lb = f1_rel_luminance(rgb_b)
+    let hi = if la > lb { la } else { lb }
+    let lo = if la > lb { lb } else { la }
+    (hi + 0.05) / (lo + 0.05)
+}
+
+priv fn f1_rgb_close(a: u32, b: u32) -> bool {
+    let ar = ((a >> 16u32) & 0xffu32).to_i64()
+    let ag = ((a >> 8u32) & 0xffu32).to_i64()
+    let ab = (a & 0xffu32).to_i64()
+    let br = ((b >> 16u32) & 0xffu32).to_i64()
+    let bg = ((b >> 8u32) & 0xffu32).to_i64()
+    let bb = (b & 0xffu32).to_i64()
+    let dr = if ar >= br { ar - br } else { br - ar }
+    let dg = if ag >= bg { ag - bg } else { bg - ag }
+    let db = if ab >= bb { ab - bb } else { bb - ab }
+    dr + dg + db < 72
+}
+
+priv fn f1_chart_slot_hex(scheme: Scheme, slot: u64) -> u32 {
+    match scheme {
+        .Dark => match slot % 8u64 {
+            0u64 => 0x6aabffu32
+            1u64 => 0xff7a59u32
+            2u64 => 0xb8ef70u32
+            3u64 => 0xb1a6ffu32
+            4u64 => 0x54c7f0u32
+            5u64 => 0xe9c477u32
+            6u64 => 0xff615bu32
+            _ => 0x7ce2cdu32
+        }
+        .Light => match slot % 8u64 {
+            0u64 => 0x1e58a3u32
+            1u64 => 0xb33f1bu32
+            2u64 => 0x356e12u32
+            3u64 => 0x4a3fa8u32
+            4u64 => 0x136196u32
+            5u64 => 0x855600u32
+            6u64 => 0xc22b24u32
+            _ => 0x0b7361u32
+        }
+    }
+}
+
+priv fn f1_driver_rgb_by_number(
+    num: u64,
+    openf1: [sportsdesk.domain.F1OpenF1Driver],
+    drivers: [sportsdesk.domain.F1DriverStanding],
+    season: str,
+) -> Option<u32> {
+    for od in openf1 {
+        if od.driver_number == num {
+            if f1_parse_hex_rgb(od.team_colour) is .Some(rgb) {
+                return .Some(rgb)
+            }
+            break
+        }
+    }
+    for d in drivers {
+        let did = sportsdesk.domain.ascii_lower(d.driver_id.trim())
+        let is_norris_4 = num == 4u64 && (did == "norris" || did == "lando_norris")
+        if f1_fallback_driver_number_for_season(d.driver_id, season) == num || is_norris_4 {
+            if !d.constructor_id.is_empty() {
+                return .Some(sportsdesk.domain.f1_team_color_hex(d.constructor_id))
+            }
+            break
+        }
+    }
+    let is_pre2026 = season == "2024" || season == "2025"
+    match num {
+        4u64 => .Some(sportsdesk.domain.f1_team_color_hex("mclaren"))
+        1u64 => .Some(sportsdesk.domain.f1_team_color_hex(if is_pre2026 { "red_bull" } else { "mclaren" }))
+        3u64 => .Some(sportsdesk.domain.f1_team_color_hex("red_bull"))
+        16u64 | 44u64 => .Some(sportsdesk.domain.f1_team_color_hex("ferrari"))
+        63u64 | 12u64 => .Some(sportsdesk.domain.f1_team_color_hex("mercedes"))
+        81u64 => .Some(sportsdesk.domain.f1_team_color_hex("mclaren"))
+        14u64 => .Some(sportsdesk.domain.f1_team_color_hex("aston_martin"))
+        55u64 => .Some(sportsdesk.domain.f1_team_color_hex("williams"))
+        _ => .None
+    }
+}
+
+priv fn f1_pick_pace_curve_color(
+    raw_rgb: Option<u32>,
+    fp: Palette,
+    mut used_hexes: Vec<u32>,
+    fallback_idx: u64,
+) -> ui.Color {
+    let surface2_hex: u32 = match fp.scheme {
+        .Dark => 0x23252au32
+        .Light => 0xebeef4u32
+    }
+    if raw_rgb is .Some(rgb) {
+        let already_used = for u in used_hexes {
+            if f1_rgb_close(u, rgb) { break true }
+        } else {
+            false
+        }
+        let good_contrast = f1_contrast_ratio(rgb, surface2_hex) >= 3.0
+        if !already_used && good_contrast {
+            used_hexes.push(rgb)
+            return color_hex(rgb, 1.0)
+        }
+    }
+    for off in 0u64..8u64 {
+        let slot = (fallback_idx + off) % 8u64
+        let cand_hex = f1_chart_slot_hex(fp.scheme, slot)
+        let taken = for u in used_hexes {
+            if f1_rgb_close(u, cand_hex) { break true }
+        } else {
+            false
+        }
+        if !taken {
+            used_hexes.push(cand_hex)
+            return chart_color(fp, slot)
+        }
+    }
+    let fb_slot = fallback_idx % 8u64
+    used_hexes.push(f1_chart_slot_hex(fp.scheme, fb_slot))
+    chart_color(fp, fb_slot)
+}
+
 priv fn f1_find_weekend_by_round(calendar: [sportsdesk.domain.F1RaceWeekend], round: u64) -> Option<u64> {
-    if calendar.is_empty() { return .None }
+    if calendar.is_empty() || round == 0u64 { return .None }
     for i in 0u64..calendar.len() {
         if calendar[i].round == round { return .Some(i) }
     }
-    .Some(0u64)
+    .None
 }
 
 priv fn f1_is_favorite_id(favs: [str], id: str) -> bool {
@@ -454,20 +590,24 @@ priv fn draw_f1_overview(s: AppState, fp: Palette, mut v: ui.View<Msg>) {
     } else if s.selected_f1_round > 0u64 {
         s.selected_f1_round
     } else {
-        1u64
+        0u64
     }
     let pod_season = s.selected_f1_season.clone()
     let pod_skey = sportsdesk.domain.f1_spoiler_key(pod_season, pod_round)
-    let pod_hidden = s.spoilers.is_hidden(pod_skey, s.now_ms)
+    let pod_hidden = pod_round > 0u64 && s.spoilers.is_hidden(pod_skey, s.now_ms)
     let pod_gp_title = if f1_find_weekend_by_round(s.f1_calendar.view_of(), pod_round) is .Some(widx) {
         f1_gp_title_ru(s.f1_calendar[widx])
-    } else {
+    } else if pod_round > 0u64 {
         "Этап $pod_round"
+    } else {
+        "Последняя гонка"
     }
     let pod_loc = if f1_find_weekend_by_round(s.f1_calendar.view_of(), pod_round) is .Some(widx) {
         "${s.f1_calendar[widx].circuit_name} · ${s.f1_calendar[widx].country} · Этап ${s.f1_calendar[widx].round}"
-    } else {
+    } else if pod_round > 0u64 {
         "Сезон $pod_season · Этап $pod_round"
+    } else {
+        "Сезон $pod_season"
     }
     let pod_date_txt = if f1_find_weekend_by_round(s.f1_calendar.view_of(), pod_round) is .Some(widx) {
         f1_format_session_local(s.f1_calendar[widx].race_start_ms, s.f1_calendar[widx].date, s.f1_calendar[widx].time_utc, tz)
@@ -524,15 +664,17 @@ priv fn draw_f1_overview(s: AppState, fp: Palette, mut v: ui.View<Msg>) {
             v.row("hdr", ui.Box { justify: .SpaceBetween, align: .Center, gap: 8.0 }) { mut v =>
                 v.text_box("t", "Последняя гонка", ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
                 v.row("r_acts", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 8.0, align: .Center }) { mut v =>
-                    v.button_box(
-                        "pod_sp_btn",
-                        if pod_hidden { "Показать итоги" } else { "Без спойлеров" },
-                        ui.Sizing.hug(),
-                        ui.Sizing.hug(),
-                        if pod_hidden { prim_st } else { ghost_st },
-                        Msg.ToggleF1Spoiler { season: pod_season.clone(), round: pod_round },
-                    )
-                    pill_badge(mut v, "prnd", "Этап $pod_round", fp, .Neutral)
+                    if pod_round > 0u64 {
+                        v.button_box(
+                            "pod_sp_btn",
+                            if pod_hidden { "Показать итоги" } else { "Без спойлеров" },
+                            ui.Sizing.hug(),
+                            ui.Sizing.hug(),
+                            if pod_hidden { prim_st } else { ghost_st },
+                            Msg.ToggleF1Spoiler { season: pod_season.clone(), round: pod_round },
+                        )
+                        pill_badge(mut v, "prnd", "Этап $pod_round", fp, .Neutral)
+                    }
                 }
             }
 
@@ -618,7 +760,15 @@ priv fn draw_f1_overview(s: AppState, fp: Palette, mut v: ui.View<Msg>) {
                 v.col("top3_drv_mask", ui.Box { style: mask_box_st, gap: 6.0, align: .Center }) { mut v =>
                     pill_badge(mut v, "sp_d", "Без спойлеров", fp, .Warn)
                     v.text("m1", "Позиции, победы и очки пилотов скрыты", sub_st)
-                    v.text("m2", "Снимите защиту от спойлеров со скрытого этапа, чтобы увидеть топ-3 личного зачёта.", muted_st)
+                    v.text("m2", "Снимите защиту от спойлеров со скрытых этапов, чтобы увидеть топ-3 личного зачёта.", muted_st)
+                    v.button_box(
+                        "rev_top3_d",
+                        "Показать зачёт",
+                        ui.Sizing.hug(),
+                        ui.Sizing.hug(),
+                        ghost_st,
+                        Msg.RevealAllF1SeasonSpoilers(s.selected_f1_season.clone()),
+                    )
                 }
             } else if s.f1_drivers.is_empty() {
                 v.text("empty", "Нет данных о зачёте пилотов", muted_st)
@@ -658,7 +808,15 @@ priv fn draw_f1_overview(s: AppState, fp: Palette, mut v: ui.View<Msg>) {
                 v.col("top3_con_mask", ui.Box { style: mask_box_st, gap: 6.0, align: .Center }) { mut v =>
                     pill_badge(mut v, "sp_c", "Без спойлеров", fp, .Warn)
                     v.text("m1", "Позиции, победы и очки команд скрыты", sub_st)
-                    v.text("m2", "Снимите защиту от спойлеров со скрытого этапа, чтобы увидеть Кубок конструкторов.", muted_st)
+                    v.text("m2", "Снимите защиту от спойлеров со скрытых этапов, чтобы увидеть Кубок конструкторов.", muted_st)
+                    v.button_box(
+                        "rev_top3_c",
+                        "Показать зачёт",
+                        ui.Sizing.hug(),
+                        ui.Sizing.hug(),
+                        ghost_st,
+                        Msg.RevealAllF1SeasonSpoilers(s.selected_f1_season.clone()),
+                    )
                 }
             } else if s.f1_constructors.is_empty() {
                 v.text("empty", "Нет данных о зачёте команд", muted_st)
@@ -913,13 +1071,31 @@ priv fn draw_f1_calendar(s: AppState, fp: Palette, mut v: ui.View<Msg>) {
     }
 
     // 2. Selected Weekend Detail Panel (Race | Qualifying | Sprint)
-    let .Some(widx) = f1_find_weekend_by_round(s.f1_calendar.view_of(), s.selected_f1_round) else { return }
+    let widx_opt: Option<u64> = if s.selected_f1_round == 0u64 {
+        if s.f1_latest_round > 0u64 {
+            let lr = f1_find_weekend_by_round(s.f1_calendar.view_of(), s.f1_latest_round)
+            if lr.is_some() { lr } else { .Some(0u64) }
+        } else {
+            .Some(0u64)
+        }
+    } else {
+        f1_find_weekend_by_round(s.f1_calendar.view_of(), s.selected_f1_round)
+    }
+    let .Some(widx) = widx_opt else {
+        empty_card(mut v, "wk_not_found", "Этап ${s.selected_f1_round} не найден в календаре", "Выберите Гран-при из сетки выше, чтобы загрузить протоколы уик-энда.", fp)
+        return
+    }
     let w_round = s.f1_calendar[widx].round
     let w_season = s.f1_calendar[widx].season.clone()
     let w_title = f1_gp_title_ru(s.f1_calendar[widx])
     let w_skey = sportsdesk.domain.f1_spoiler_key(w_season, w_round)
     let w_hidden = s.spoilers.is_hidden(w_skey, s.now_ms)
-    let fl_drv_num = f1_fastest_lap_driver_number(s.f1_laps.view_of())
+    let round_results_ready = s.f1_results_loaded_round == w_round
+    let fl_drv_num: Option<u64> = if s.f1_session_loaded_round == w_round {
+        f1_fastest_lap_driver_number(s.f1_laps.view_of())
+    } else {
+        .None
+    }
 
     let w_date_lbl = if s.f1_calendar[widx].race_start_ms > 0 {
         sportsdesk.domain.format_local_short_date(s.f1_calendar[widx].race_start_ms, tz)
@@ -998,22 +1174,39 @@ priv fn draw_f1_calendar(s: AppState, fp: Palette, mut v: ui.View<Msg>) {
         } else {
             match s.f1_round_tab {
                 .Race => {
-                    if s.f1_results.is_empty() {
+                    if !round_results_ready {
+                        let msg = if s.f1_loading_round {
+                            "Загружаем протокол гонки этапа $w_round..."
+                        } else {
+                            "Протокол гонки этапа $w_round ещё не загружен."
+                        }
+                        v.text("no_res", msg, muted_st)
+                    } else if s.f1_results.is_empty() {
                         v.text("no_res", "Протокол гонки этого этапа пока недоступен.", muted_st)
                     } else {
                         draw_f1_race_result_table(s, "wk_race_tbl", s.f1_results.view_of(), fl_drv_num, s.f1_openf1_drivers.view_of(), fp, mut v)
                     }
                 }
                 .Qualifying => {
-                    if s.f1_qualifying.is_empty() {
-                        v.text("no_quali", "Протокол квалификации (Q1/Q2/Q3) для этого этапа пока не загружен.", muted_st)
+                    if !round_results_ready || s.f1_qualifying.is_empty() {
+                        let msg = if !round_results_ready && s.f1_loading_round {
+                            "Загружаем протокол квалификации этапа $w_round..."
+                        } else {
+                            "Протокол квалификации (Q1/Q2/Q3) для этого этапа пока не загружен."
+                        }
+                        v.text("no_quali", msg, muted_st)
                     } else {
                         draw_f1_qualifying_table(s, s.f1_qualifying.view_of(), fp, mut v)
                     }
                 }
                 .Sprint => {
-                    if s.f1_sprint.is_empty() {
-                        v.text("no_spr", "На этом этапе спринт не проводится или результаты ещё не опубликованы.", muted_st)
+                    if !round_results_ready || s.f1_sprint.is_empty() {
+                        let msg = if !round_results_ready && s.f1_loading_round {
+                            "Загружаем протокол спринта этапа $w_round..."
+                        } else {
+                            "На этом этапе спринт не проводится или результаты ещё не опубликованы."
+                        }
+                        v.text("no_spr", msg, muted_st)
                     } else {
                         draw_f1_race_result_table(s, "wk_sprint_tbl", s.f1_sprint.view_of(), .None, s.f1_openf1_drivers.view_of(), fp, mut v)
                     }
@@ -1081,13 +1274,18 @@ priv fn draw_f1_standings(s: AppState, fp: Palette, mut v: ui.View<Msg>) {
             )
         }
         v.row("rt", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 8.0, align: .Center }) { mut v =>
+            let sp_btn_msg = if sp_hidden {
+                Msg.RevealAllF1SeasonSpoilers(s.selected_f1_season.clone())
+            } else {
+                Msg.ToggleF1Spoiler { season: s.selected_f1_season.clone(), round: sp_round }
+            }
             v.button_box(
                 "st_sp",
                 if sp_hidden { "Показать зачёт" } else { "Без спойлеров" },
                 ui.Sizing.hug(),
                 ui.Sizing.hug(),
                 if sp_hidden { prim_st } else { star_off_st },
-                Msg.ToggleF1Spoiler { season: s.selected_f1_season.clone(), round: sp_round },
+                move sp_btn_msg,
             )
             v.text_box("season_lbl", "Сезон ${s.selected_f1_season}", ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
         }
@@ -1096,14 +1294,14 @@ priv fn draw_f1_standings(s: AppState, fp: Palette, mut v: ui.View<Msg>) {
     if sp_hidden {
         v.col("st_masked_card", ui.Box { style: card_st, gap: 10.0, align: .Center }) { mut v =>
             v.text("h", "Зачёт чемпионата скрыт защитой от спойлеров", head_st)
-            v.text("d", "Очки и позиции пилотов/команд раскрывают итоги скрытого этапа $sp_round.", muted_st)
+            v.text("d", "Очки и позиции пилотов/команд раскрывают итоги скрытых этапов сезона ${s.selected_f1_season}.", muted_st)
             v.button_box(
                 "unmask_st",
                 "Показать таблицу зачёта",
                 ui.Sizing.hug(),
                 ui.Sizing.hug(),
                 prim_st,
-                Msg.ToggleF1Spoiler { season: s.selected_f1_season.clone(), round: sp_round },
+                Msg.RevealAllF1SeasonSpoilers(s.selected_f1_season.clone()),
             )
         }
         return
@@ -1294,8 +1492,7 @@ priv fn draw_f1_driver_chips(s: AppState, fp: Palette, mut v: ui.View<Msg>, key:
     v.col(key, ui.Box { gap: 6.0 }) { mut v =>
         v.text("hint", "Выберите до 4 пилотов для сравнения:", muted_st)
         v.grid("chips", ui.Box { w: ui.Sizing.fill(), gap: 6.0 }, five_cols) { mut v =>
-            let lim = if s.f1_drivers.len() > 8u64 { 8u64 } else { s.f1_drivers.len() }
-            for i in 0u64..lim {
+            for i in 0u64..s.f1_drivers.len() {
                 let dnum = f1_resolve_driver_number(
                     s.f1_drivers[i].driver_id,
                     s.f1_drivers[i].code,
@@ -1357,6 +1554,18 @@ priv fn draw_f1_analysis_compare(s: AppState, fp: Palette, mut v: ui.View<Msg>) 
             )
             let eff_num = if dnum > 0u64 { dnum } else { 100u64 + i }
             if s.selected_f1_drivers.contains(eff_num) {
+                selected_ids.push(s.f1_drivers[i].driver_id.clone())
+                let lbl = if !s.f1_drivers[i].code.is_empty() {
+                    s.f1_drivers[i].code.clone()
+                } else {
+                    s.f1_drivers[i].full_name.clone()
+                }
+                selected_labels.push(lbl)
+            }
+        }
+        if selected_ids.is_empty() && !s.f1_drivers.is_empty() {
+            let auto_lim = if s.f1_drivers.len() > 3u64 { 3u64 } else { s.f1_drivers.len() }
+            for i in 0u64..auto_lim {
                 selected_ids.push(s.f1_drivers[i].driver_id.clone())
                 let lbl = if !s.f1_drivers[i].code.is_empty() {
                     s.f1_drivers[i].code.clone()
@@ -1545,26 +1754,36 @@ priv fn draw_f1_analysis_pace(s: AppState, fp: Palette, mut v: ui.View<Msg>) {
             }
 
             let series: Vec<ChartSeries> = []
+            let used_hexes: Vec<u32> = []
             let y_lo: f32 = 1.0e9
             let y_hi: f32 = 0.0
             let best_lap_s: f64 = 1.0e9
 
             for pi in 0u64..plot_nums.len() {
                 let dnum = plot_nums[pi]
-                let xs: Vec<f32> = []
-                let vals: Vec<f32> = []
+                let drv_laps: Vec<(u64, f64)> = []
                 for l in active_laps {
                     if l.driver_number == dnum && std.f64.is_finite(l.duration_s) && l.duration_s > 0.0 {
-                        let df = l.duration_s.to_f32()
-                        xs.push(l.lap_number.to_f32())
-                        vals.push(df)
-                        if df < y_lo { y_lo = df }
-                        if df > y_hi { y_hi = df }
-                        if l.duration_s < best_lap_s { best_lap_s = l.duration_s }
+                        drv_laps.push((l.lap_number, l.duration_s))
                     }
                 }
+                drv_laps.sort_by { a, b =>
+                    if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal }
+                }
+                let xs: Vec<f32> = []
+                let vals: Vec<f32> = []
+                for pair in drv_laps {
+                    let df = pair.1.to_f32()
+                    xs.push(pair.0.to_f32())
+                    vals.push(df)
+                    if df < y_lo { y_lo = df }
+                    if df > y_hi { y_hi = df }
+                    if pair.1 < best_lap_s { best_lap_s = pair.1 }
+                }
                 if !vals.is_empty() {
-                    let (lbl, col) = f1_driver_meta_by_number(dnum, s.f1_openf1_drivers.view_of(), s.f1_drivers.view_of(), s.selected_f1_season, fp, pi)
+                    let (lbl, _) = f1_driver_meta_by_number(dnum, s.f1_openf1_drivers.view_of(), s.f1_drivers.view_of(), s.selected_f1_season, fp, pi)
+                    let raw_rgb = f1_driver_rgb_by_number(dnum, s.f1_openf1_drivers.view_of(), s.f1_drivers.view_of(), s.selected_f1_season)
+                    let col = f1_pick_pace_curve_color(raw_rgb, fp, mut used_hexes, pi)
                     series.push(ChartSeries { label: lbl, color: col, values: vals, xs })
                 }
             }
@@ -1672,6 +1891,95 @@ priv fn draw_f1_analysis_session(s: AppState, fp: Palette, mut v: ui.View<Msg>) 
     }
 }
 
+priv fn draw_f1_analysis_round_bar(s: AppState, fp: Palette, mut v: ui.View<Msg>) {
+    let card_st = st_card(mut v, fp)
+    let sub_st = st_subhead(mut v, fp)
+    let muted_st = st_muted(mut v, fp)
+    let pill_idle = st_pill(mut v, fp)
+    let pill_act = st_pill_active(mut v, fp)
+    let ghost_st = st_btn_ghost(mut v, fp)
+
+    let completed: Vec<u64> = []
+    for i in 0u64..s.f1_calendar.len() {
+        let is_done = (s.f1_calendar[i].race_start_ms > 0 && s.f1_calendar[i].race_start_ms <= s.now_ms)
+            || (s.f1_latest_round > 0u64 && s.f1_calendar[i].round <= s.f1_latest_round)
+        if is_done {
+            completed.push(i)
+        }
+    }
+
+    let active_idx = f1_find_weekend_by_round(s.f1_calendar.view_of(), s.selected_f1_round)
+    let active_title = if active_idx is .Some(widx) {
+        "Этап ${s.f1_calendar[widx].round} · ${f1_gp_title_ru(s.f1_calendar[widx])}"
+    } else if s.selected_f1_round > 0u64 {
+        "Этап ${s.selected_f1_round}"
+    } else {
+        "Этап не выбран"
+    }
+    let is_future_sel = if active_idx is .Some(widx) {
+        s.f1_calendar[widx].race_start_ms > s.now_ms
+    } else {
+        false
+    }
+    let latest_done_round: u64 = if !completed.is_empty() {
+        s.f1_calendar[completed[completed.len() - 1u64]].round
+    } else {
+        s.f1_latest_round
+    }
+
+    v.col("an_round_bar", ui.Box { style: card_st, gap: 10.0 }) { mut v =>
+        v.row("an_rb_hdr", ui.Box { justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
+            v.row("an_rb_l", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 8.0, align: .Center }) { mut v =>
+                v.text_box("t", "Телеметрия OpenF1: $active_title", ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
+                if s.f1_loading_round {
+                    pill_badge(mut v, "ld", "Загрузка...", fp, .Warn)
+                } else if is_future_sel {
+                    pill_badge(mut v, "fut", "Предстоящий этап", fp, .Warn)
+                }
+            }
+            if is_future_sel && latest_done_round > 0u64 && latest_done_round != s.selected_f1_round {
+                v.button_box(
+                    "go_latest_done",
+                    "К завершённому (Этап $latest_done_round)",
+                    ui.Sizing.hug(),
+                    ui.Sizing.hug(),
+                    ghost_st,
+                    Msg.SelectF1Round(latest_done_round),
+                )
+            }
+        }
+
+        if !completed.is_empty() {
+            let six_cols: [ui.GridTrack; 6] = [
+                ui.GridTrack.Fr { n: 1.0 }
+                ui.GridTrack.Fr { n: 1.0 }
+                ui.GridTrack.Fr { n: 1.0 }
+                ui.GridTrack.Fr { n: 1.0 }
+                ui.GridTrack.Fr { n: 1.0 }
+                ui.GridTrack.Fr { n: 1.0 }
+            ]
+            v.grid("an_done_rounds", ui.Box { w: ui.Sizing.fill(), gap: 6.0 }, six_cols) { mut v =>
+                for ci in 0u64..completed.len() {
+                    let widx = completed[ci]
+                    let r = s.f1_calendar[widx].round
+                    let cc = f1_country_badge_code(s.f1_calendar[widx])
+                    let active = r == s.selected_f1_round
+                    v.button_box(
+                        "ar_$r",
+                        "R$r · $cc",
+                        ui.Sizing.fill(),
+                        ui.Sizing.hug(),
+                        if active { pill_act } else { pill_idle },
+                        Msg.SelectF1Round(r),
+                    )
+                }
+            }
+        } else {
+            v.text("an_no_done", "В сезоне ${s.selected_f1_season} ещё нет завершённых этапов — данные OpenF1 появятся после первой гонки.", muted_st)
+        }
+    }
+}
+
 priv fn draw_f1_analysis(s: AppState, fp: Palette, mut v: ui.View<Msg>) {
     let div_st = st_divider(mut v, fp)
     let card_st = st_card(mut v, fp)
@@ -1691,18 +1999,17 @@ priv fn draw_f1_analysis(s: AppState, fp: Palette, mut v: ui.View<Msg>) {
     match s.f1_analysis_tab {
         .Compare => {
             if s.f1_any_round_hidden_in_season(s.selected_f1_season) {
-                let sp_round = f1_first_hidden_round_in_season(s, s.selected_f1_season)
                 v.col("an_cmp_masked", ui.Box { style: card_st, gap: 10.0, align: .Center }) { mut v =>
                     pill_badge(mut v, "sp_b", "Без спойлеров", fp, .Warn)
                     v.text("h", "Сравнение очков скрыто защитой от спойлеров", head_st)
-                    v.text("d", "График динамики чемпионата и таблица пилотов раскрывают итоги скрытого этапа $sp_round.", muted_st)
+                    v.text("d", "График динамики чемпионата и таблица пилотов раскрывают итоги скрытых этапов сезона ${s.selected_f1_season}.", muted_st)
                     v.button_box(
                         "unmask_cmp",
-                        "Открыть этап $sp_round",
+                        "Открыть этапы сезона",
                         ui.Sizing.hug(),
                         ui.Sizing.hug(),
                         prim_st,
-                        Msg.ToggleF1Spoiler { season: s.selected_f1_season.clone(), round: sp_round },
+                        Msg.RevealAllF1SeasonSpoilers(s.selected_f1_season.clone()),
                     )
                 }
             } else {
@@ -1710,7 +2017,9 @@ priv fn draw_f1_analysis(s: AppState, fp: Palette, mut v: ui.View<Msg>) {
             }
         }
         .Pace => {
-            if s.spoilers.is_hidden(sportsdesk.domain.f1_spoiler_key(s.selected_f1_season, s.selected_f1_round), s.now_ms) {
+            draw_f1_analysis_round_bar(s, fp, mut v)
+            if s.selected_f1_round > 0u64
+                && s.spoilers.is_hidden(sportsdesk.domain.f1_spoiler_key(s.selected_f1_season, s.selected_f1_round), s.now_ms) {
                 v.col("an_pace_masked", ui.Box { style: card_st, gap: 10.0, align: .Center }) { mut v =>
                     pill_badge(mut v, "sp_b", "Без спойлеров", fp, .Warn)
                     v.text("h", "Гоночный темп скрыт защитой от спойлеров", head_st)
@@ -1729,7 +2038,9 @@ priv fn draw_f1_analysis(s: AppState, fp: Palette, mut v: ui.View<Msg>) {
             }
         }
         .Session => {
-            if s.spoilers.is_hidden(sportsdesk.domain.f1_spoiler_key(s.selected_f1_season, s.selected_f1_round), s.now_ms) {
+            draw_f1_analysis_round_bar(s, fp, mut v)
+            if s.selected_f1_round > 0u64
+                && s.spoilers.is_hidden(sportsdesk.domain.f1_spoiler_key(s.selected_f1_season, s.selected_f1_round), s.now_ms) {
                 v.col("an_sess_masked", ui.Box { style: card_st, gap: 10.0, align: .Center }) { mut v =>
                     pill_badge(mut v, "sp_b", "Без спойлеров", fp, .Warn)
                     v.text("h", "Данные сессии скрыты защитой от спойлеров", head_st)

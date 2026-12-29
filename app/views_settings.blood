@@ -119,6 +119,134 @@ priv fn settings_team_notif_enabled(policy: sportsdesk.domain.NotificationPolicy
     true
 }
 
+priv fn settings_resolve_known_team_name_by_id(s: AppState, team_id: str) -> str {
+    let tid = team_id.trim()
+    if tid.is_empty() { return "" }
+    for t in s.settings.team_catalogue {
+        if t.id == tid && !t.name.trim().is_empty() { return t.name.trim() }
+    }
+    for m in s.all_matches {
+        if m.home.id == tid && !m.home.name.trim().is_empty() { return m.home.name.trim() }
+        if m.away.id == tid && !m.away.name.trim().is_empty() { return m.away.name.trim() }
+    }
+    for m in s.matches {
+        if m.home.id == tid && !m.home.name.trim().is_empty() { return m.home.name.trim() }
+        if m.away.id == tid && !m.away.name.trim().is_empty() { return m.away.name.trim() }
+    }
+    for r in s.standings {
+        if r.team_id == tid && !r.team_name.trim().is_empty() { return r.team_name.trim() }
+    }
+    ""
+}
+
+priv fn settings_resolve_known_team_id_by_name(s: AppState, team_name: str) -> str {
+    let tnm = team_name.trim()
+    if tnm.is_empty() { return "" }
+    for t in s.settings.team_catalogue {
+        if !t.id.trim().is_empty() && sportsdesk.domain.team_matches_favorite(t.name, tnm) {
+            return t.id.trim()
+        }
+    }
+    for m in s.all_matches {
+        if !m.home.id.trim().is_empty() && sportsdesk.domain.team_matches_favorite(m.home.name, tnm) {
+            return m.home.id.trim()
+        }
+        if !m.away.id.trim().is_empty() && sportsdesk.domain.team_matches_favorite(m.away.name, tnm) {
+            return m.away.id.trim()
+        }
+    }
+    for m in s.matches {
+        if !m.home.id.trim().is_empty() && sportsdesk.domain.team_matches_favorite(m.home.name, tnm) {
+            return m.home.id.trim()
+        }
+        if !m.away.id.trim().is_empty() && sportsdesk.domain.team_matches_favorite(m.away.name, tnm) {
+            return m.away.id.trim()
+        }
+    }
+    for r in s.standings {
+        if !r.team_id.trim().is_empty() && sportsdesk.domain.team_matches_favorite(r.team_name, tnm) {
+            return r.team_id.trim()
+        }
+    }
+    ""
+}
+
+priv fn settings_resolve_quick_team_id(s: AppState, fallback_id: str, club_name: str) -> str {
+    let live_id = settings_resolve_known_team_id_by_name(s, club_name)
+    if !live_id.is_empty() { return live_id }
+    if s.is_live_mode { "" } else { fallback_id.clone() }
+}
+
+priv fn settings_collect_favorite_clubs(s: AppState) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let used_names: Vec<bool> = Vec.filled<bool>(s.settings.favorite_team_names.len(), false)
+    let same_len = s.settings.favorite_team_ids.len() == s.settings.favorite_team_names.len()
+
+    for i in 0u64..s.settings.favorite_team_ids.len() {
+        let tid = s.settings.favorite_team_ids[i].trim()
+        if tid.is_empty() { continue }
+        let known_nm = settings_resolve_known_team_name_by_id(s, tid)
+        let matched_nm = ""
+        let norm_tid = sportsdesk.domain.normalize_club_key(tid)
+
+        for j in 0u64..s.settings.favorite_team_names.len() {
+            if used_names[j] { continue }
+            let cand = s.settings.favorite_team_names[j].trim()
+            if cand.is_empty() { continue }
+            let by_known = !known_nm.is_empty() && sportsdesk.domain.team_matches_favorite(cand, known_nm)
+            let norm_c = sportsdesk.domain.normalize_club_key(cand)
+            let by_id = !norm_c.is_empty() && norm_c == norm_tid
+            if by_known || by_id {
+                matched_nm = cand
+                used_names[j] = true
+                break
+            }
+        }
+        if matched_nm.is_empty() && same_len && i < s.settings.favorite_team_names.len() && !used_names[i] {
+            let cand = s.settings.favorite_team_names[i].trim()
+            if !cand.is_empty() {
+                matched_nm = cand
+                used_names[i] = true
+            }
+        }
+        let eff_nm = if !known_nm.is_empty() {
+            known_nm
+        } else if !matched_nm.is_empty() {
+            matched_nm
+        } else {
+            tid.clone()
+        }
+        let dup = for pair in out {
+            if pair.0 == tid || sportsdesk.domain.team_matches_favorite(pair.1, eff_nm) {
+                break true
+            }
+        } else {
+            false
+        }
+        if !dup {
+            out.push((tid, eff_nm))
+        }
+    }
+
+    for j in 0u64..s.settings.favorite_team_names.len() {
+        if used_names[j] { continue }
+        let nm = s.settings.favorite_team_names[j].trim()
+        if nm.is_empty() { continue }
+        let dup = for pair in out {
+            if sportsdesk.domain.team_matches_favorite(pair.1, nm) {
+                break true
+            }
+        } else {
+            false
+        }
+        if !dup {
+            let resolved_id = settings_resolve_known_team_id_by_name(s, nm)
+            out.push((resolved_id, nm))
+        }
+    }
+    out
+}
+
 priv fn settings_known_quick_clubs(s: AppState) -> Vec<(str, str)> {
     let out: Vec<(str, str)> = []
     let seen: Set<str> = Set.new()
@@ -150,8 +278,10 @@ priv fn settings_known_quick_clubs(s: AppState) -> Vec<(str, str)> {
     ]
     for pair in move defaults {
         if out.len() >= 10u64 { break }
-        if seen.insert(pair.0.clone()) {
-            out.push(move pair)
+        let cid = settings_resolve_quick_team_id(s, pair.0, pair.1)
+        let dedup_key = if !cid.is_empty() { cid.clone() } else { sportsdesk.domain.normalize_club_key(pair.1) }
+        if seen.insert(dedup_key) {
+            out.push((cid, pair.1))
         }
     }
     out
@@ -253,21 +383,7 @@ priv fn draw_settings_general(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                 let entry_key = s.spoilers.entries[i].key.clone()
                 v.row_ix(i, ui.Box { w: ui.Sizing.fill(), style: row_st, justify: .SpaceBetween, align: .Center, gap: 8.0 }) { mut v =>
                     v.text_box("sp_key", entry_key, ui.Sizing.fill(), ui.Sizing.hug(), mono_st)
-                    if entry_key.starts_with("football:") {
-                        let mid_v: view str = entry_key[9..]
-                        let mid = mid_v.to_owned()
-                        v.button_box("sp_rm", "Снять", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.ToggleFootballSpoiler(mid))
-                    } else if entry_key.starts_with("f1:") {
-                        let norm_key = sportsdesk.domain.normalize_spoiler_key(entry_key)
-                        let rest_v: view str = norm_key[3..]
-                        let rest = rest_v.to_owned()
-                        let parts = rest.split("|")
-                        if parts.len() >= 2u64 {
-                            let f1_season = parts[0u64].clone()
-                            let f1_round = (try std.num.parse_u64(parts[1u64])).ok() ?? 1u64
-                            v.button_box("sp_rm", "Снять", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.ToggleF1Spoiler { season: f1_season, round: f1_round })
-                        }
-                    }
+                    v.button_box("sp_rm", "Снять", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.RemoveSpoilerKey(entry_key.clone()))
                 }
             }
         }
@@ -310,28 +426,13 @@ priv fn draw_settings_favorites(s: AppState, p: Palette, mut v: ui.View<Msg>) {
             v.button_box("fc_add_btn", "Добавить", ui.Sizing.hug(), ui.Sizing.hug(), pri_st, Msg.AddFavoriteTeamFromInput)
         }
 
-        if s.settings.favorite_team_ids.is_empty() && s.settings.favorite_team_names.is_empty() {
+        let fav_clubs = settings_collect_favorite_clubs(s)
+        if fav_clubs.is_empty() {
             v.text("fc_none", "Избранные клубы пока не выбраны.", muted_st)
         } else {
-            let count = if !s.settings.favorite_team_ids.is_empty() {
-                s.settings.favorite_team_ids.len()
-            } else {
-                s.settings.favorite_team_names.len()
-            }
-            for i in 0u64..count {
-                let tid = if i < s.settings.favorite_team_ids.len() {
-                    s.settings.favorite_team_ids[i].clone()
-                } else {
-                    sportsdesk.domain.normalize_club_key(s.settings.favorite_team_names[i])
-                }
-                let resolved = s.resolve_team_name(tid)
-                let nm = if !resolved.is_empty() && resolved != tid {
-                    resolved
-                } else if i < s.settings.favorite_team_names.len() && !s.settings.favorite_team_names[i].is_empty() {
-                    s.settings.favorite_team_names[i].clone()
-                } else {
-                    resolved
-                }
+            for i in 0u64..fav_clubs.len() {
+                let tid = fav_clubs[i].0.clone()
+                let nm = fav_clubs[i].1.clone()
                 v.row_ix(i, ui.Box { w: ui.Sizing.fill(), style: row_st, justify: .SpaceBetween, align: .Center, gap: 8.0 }) { mut v =>
                     v.row("l", ui.Box { w: ui.Sizing.hug(), align: .Center, gap: 8.0 }) { mut v =>
                         club_crest_image(mut v, "cr", nm, s.team_image(tid, ""), 24.0, p.accent, p)
@@ -549,44 +650,64 @@ priv fn draw_settings_notifications(s: AppState, p: Palette, mut v: ui.View<Msg>
     }
 
     // Quiet Hours
+    let q_start_invalid = sportsdesk.domain.normalize_hhmm(s.input_quiet_start).is_none()
+    let q_end_invalid = sportsdesk.domain.normalize_hhmm(s.input_quiet_end).is_none()
+    let err_input_st = v.style(ui.Style {
+        bg: .Some(p.surface2)
+        border: .Some(p.error)
+        hover_border: .Some(p.error)
+        border_w: 1.5
+        color: .Some(p.text)
+        caret_ink: .Some(p.error)
+        font: ui.Font.sized(13.0, ui.FACE_REGULAR)
+        radius: 10.0
+        squircle: true
+        pad: ui.Insets.xy(10.0, 7.0)
+    })
+    let err_hint_st = v.style(ui.Style {
+        color: .Some(p.error)
+        font: ui.Font.sized(12.0, ui.FACE_MEDIUM)
+    })
     v.col("not_quiet_card", ui.Box { w: ui.Sizing.fill(), style: card_st, gap: 10.0 }) { mut v =>
         section_header(mut v, "nq_hdr", "Тихие часы", "Подавляет всплывающие уведомления в заданный интервал (поддерживается переход через полночь).", p)
         settings_switch_row(mut v, "sw_quiet", "Включить тихие часы", "Ночные матчи сохранятся в сводке «Пока вас не было».", s.policy.quiet_enabled, p, Msg.ToggleQuietHours)
         v.row("nq_times", ui.Box { w: ui.Sizing.fill(), align: .Center, gap: 12.0 }) { mut v =>
             v.col("nq_s_col", ui.Box { w: ui.Sizing.fixed(150.0), gap: 4.0 }) { mut v =>
                 v.text("nq_sl", "Начало (ЧЧ:ММ)", muted_st)
-                v.field("nq_start", "23:00", s.policy.quiet_start, ui.FieldSpec {
+                v.field("nq_start", "23:00", s.input_quiet_start, ui.FieldSpec {
                     w: ui.Sizing.fill()
                     h: ui.Sizing.fixed(34.0)
-                    style: input_st
+                    style: if q_start_invalid { err_input_st } else { input_st }
                 }) { move next => Msg.SetQuietStart(move next) }
             }
             v.col("nq_e_col", ui.Box { w: ui.Sizing.fixed(150.0), gap: 4.0 }) { mut v =>
                 v.text("nq_el", "Конец (ЧЧ:ММ)", muted_st)
-                v.field("nq_end", "08:00", s.policy.quiet_end, ui.FieldSpec {
+                v.field("nq_end", "08:00", s.input_quiet_end, ui.FieldSpec {
                     w: ui.Sizing.fill()
                     h: ui.Sizing.fixed(34.0)
-                    style: input_st
+                    style: if q_end_invalid { err_input_st } else { input_st }
                 }) { move next => Msg.SetQuietEnd(move next) }
             }
+        }
+        if q_start_invalid || q_end_invalid {
+            v.text("nq_fmt_hint", "Формат ЧЧ:ММ, например 23:00", err_hint_st)
         }
     }
 
     // Per-Club Notification Overrides
+    let notif_clubs = settings_collect_favorite_clubs(s)
     v.col("not_clubs_card", ui.Box { w: ui.Sizing.fill(), style: card_st, gap: 8.0 }) { mut v =>
         section_header(mut v, "nc_hdr", "Уведомления по клубам", "Отключите или включите оповещения индивидуально для каждого избранного клуба.", p)
-        if s.settings.favorite_team_ids.is_empty() {
+        if notif_clubs.is_empty() {
             v.text("nc_empty", "Добавьте избранные клубы в категории «Избранное», чтобы настроить индивидуальные уведомления.", muted_st)
         } else {
-            for i in 0u64..s.settings.favorite_team_ids.len() {
-                let tid = s.settings.favorite_team_ids[i].clone()
-                let resolved = s.resolve_team_name(tid)
-                let tnm = if !resolved.is_empty() && resolved != tid {
-                    resolved
-                } else if i < s.settings.favorite_team_names.len() && !s.settings.favorite_team_names[i].is_empty() {
-                    s.settings.favorite_team_names[i].clone()
+            for i in 0u64..notif_clubs.len() {
+                let raw_tid = notif_clubs[i].0.clone()
+                let tnm = notif_clubs[i].1.clone()
+                let tid = if !raw_tid.is_empty() {
+                    raw_tid
                 } else {
-                    resolved
+                    sportsdesk.domain.normalize_club_key(tnm)
                 }
                 let club_on = settings_team_notif_enabled(s.policy, tid)
                 settings_switch_row(
@@ -782,7 +903,6 @@ priv fn draw_settings_watch(s: AppState, p: Palette, mut v: ui.View<Msg>) {
     let card_st = st_card(mut v, p)
     let sub_st = st_subhead(mut v, p)
     let muted_st = st_muted(mut v, p)
-    let mono_st = st_mono_stat(mut v, p)
     let input_st = st_input_box(mut v, p)
     let pri_st = st_btn_primary(mut v, p)
     let ghost_st = st_btn_ghost(mut v, p)
@@ -836,6 +956,30 @@ priv fn draw_settings_watch(s: AppState, p: Palette, mut v: ui.View<Msg>) {
     // Device Auth Flow with Auto-Poll Countdown
     v.col("watch_auth_card", ui.Box { w: ui.Sizing.fill(), style: card_st, gap: 10.0 }) { mut v =>
         section_header(mut v, "wa_hdr", "Авторизация устройства (Device Auth)", "Получите код и подтвердите устройство в личном кабинете KinoPub.", p)
+        if !s.kino_auth_error.is_empty() {
+            let err_wrap_st = v.style(ui.Style {
+                bg: .Some(ui.Color.over_srgb(p.surface2, p.loss, 0.16))
+                border: .Some(ui.Color.with_alpha(p.loss, 0.45))
+                border_w: 1.0
+                radius: 10.0
+                pad: ui.Insets.xy(12.0, 8.0)
+            })
+            let err_txt_st = v.style(ui.Style {
+                color: .Some(p.loss)
+                font: ui.Font.sized(12.5, ui.FACE_MEDIUM)
+            })
+            v.row("kp_auth_err", ui.Box {
+                w: ui.Sizing.fill()
+                h: ui.Sizing.hug()
+                justify: .SpaceBetween
+                align: .Center
+                gap: 10.0
+                style: err_wrap_st
+            }) { mut v =>
+                v.text_box("err_txt", "Ошибка авторизации: ${s.kino_auth_error}", ui.Sizing.fill(), ui.Sizing.hug(), err_txt_st)
+                v.button_box("btn_dev_retry", "Запросить новый код", ui.Sizing.hug(), ui.Sizing.hug(), pri_st, Msg.KinoStartAuth)
+            }
+        }
         if !s.kino_user_code.is_empty() {
             let code_box_st = v.style(ui.Style {
                 bg: .Some(p.accent_soft)
@@ -845,7 +989,12 @@ priv fn draw_settings_watch(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                 pad: ui.Insets.all(12.0)
             })
             let code_score_st = st_mono_score(mut v, p)
-            v.col("kp_code_box", ui.Box { w: ui.Sizing.fill(), style: code_box_st, gap: 4.0 }) { mut v =>
+            let verify_url = if !s.kino_verify_uri.trim().is_empty() {
+                s.kino_verify_uri.trim()
+            } else {
+                "https://kino.pub/device"
+            }
+            v.col("kp_code_box", ui.Box { w: ui.Sizing.fill(), style: code_box_st, gap: 6.0 }) { mut v =>
                 v.row("cd_top", ui.Box { w: ui.Sizing.fill(), justify: .SpaceBetween, align: .Center }) { mut v =>
                     v.text("lbl", "Код активации устройства:", muted_st)
                     if s.kino_auth_poll_countdown_s > 0u64 {
@@ -853,15 +1002,19 @@ priv fn draw_settings_watch(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                     }
                 }
                 v.text("code", s.kino_user_code, code_score_st)
-                if !s.kino_verify_uri.is_empty() {
-                    v.text("uri", "Откройте: ${s.kino_verify_uri}", mono_st)
+                v.row("uri_row", ui.Box { w: ui.Sizing.hug(), align: .Center, gap: 8.0 }) { mut v =>
+                    v.button_box("open_uri", "Открыть $verify_url", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.OpenExternalUrl(verify_url))
                 }
             }
         }
+        let auth_in_progress = s.kino_auth_pending || !s.kino_user_code.is_empty()
         v.row("wa_btns", ui.Box { w: ui.Sizing.hug(), gap: 8.0 }) { mut v =>
             v.button_box("btn_dev_start", "Начать авторизацию", ui.Sizing.hug(), ui.Sizing.hug(), pri_st, Msg.KinoStartAuth)
-            if s.kino_auth_pending || !s.kino_user_code.is_empty() {
+            if auth_in_progress {
                 v.button_box("btn_dev_poll", "Проверить сейчас", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.KinoPollAuth)
+                if !s.secret_kino {
+                    v.button_box("btn_dev_cancel", "Отмена", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.KinoCancelAuth)
+                }
             }
             if s.secret_kino {
                 v.button_box("btn_kp_out", "Выйти из KinoPub", ui.Sizing.hug(), ui.Sizing.hug(), danger_st, Msg.KinoLogout)
@@ -971,7 +1124,12 @@ priv fn draw_settings_data(s: AppState, p: Palette, mut v: ui.View<Msg>) {
 
     // Offline Seasons Section (Competition Picker + Season Picker + Save + Pin/Unpin + Delete)
     let comps = sportsdesk.domain.all_competitions()
-    let season_opts: Vec<str> = ["2026/2027", "2025/2026", "2024/2025"]
+    let is_cal_year = s.offline_comp_picker == "l_0eg6C9" || s.offline_comp_picker == "l_1XLtP0"
+    let season_opts: Vec<str> = if is_cal_year {
+        ["2026", "2025", "2024"]
+    } else {
+        ["2026/2027", "2025/2026", "2024/2025"]
+    }
     v.col("data_offline_card", ui.Box { w: ui.Sizing.fill(), style: card_st, gap: 12.0 }) { mut v =>
         section_header(mut v, "do_t", "Офлайн-сезоны", "Выберите турнир и сезон для локального архива. Закреплённые сезоны защищены от очистки.", p)
 
@@ -1208,9 +1366,9 @@ priv fn draw_settings_about(s: AppState, p: Palette, mut v: ui.View<Msg>) {
 
     // Updates Manifest Checker
     v.col("about_upd_card", ui.Box { w: ui.Sizing.fill(), style: card_st, gap: 10.0 }) { mut v =>
-        section_header(mut v, "au_hdr", "Проверка обновлений", "Укажите URL JSON-манифеста обновлений или используйте канал по умолчанию.", p)
+        section_header(mut v, "au_hdr", "Проверка обновлений", "Укажите HTTPS URL JSON-манифеста релизов для проверки новых версий.", p)
         v.row("au_row", ui.Box { w: ui.Sizing.fill(), align: .Center, gap: 8.0 }) { mut v =>
-            v.field("f_upd", "https://example.com/sportsdesk-latest.json", s.input_update_endpoint, ui.FieldSpec {
+            v.field("f_upd", "https://.../sportsdesk-latest.json (HTTPS JSON-манифест)", s.input_update_endpoint, ui.FieldSpec {
                 w: ui.Sizing.fill()
                 h: ui.Sizing.fixed(34.0)
                 style: input_st
@@ -1219,6 +1377,15 @@ priv fn draw_settings_about(s: AppState, p: Palette, mut v: ui.View<Msg>) {
         }
         if !s.update_status.is_empty() {
             v.text("upd_st", s.update_status, mono_st)
+        }
+        if !s.update_download_url.is_empty() {
+            let ghost_st = st_btn_ghost(mut v, p)
+            if !s.update_notes.is_empty() {
+                v.text("upd_notes", s.update_notes, muted_st)
+            }
+            v.row("upd_dl_row", ui.Box { w: ui.Sizing.hug(), align: .Center, gap: 8.0 }) { mut v =>
+                v.button_box("btn_open_rel", "Открыть релиз", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.OpenExternalUrl(s.update_download_url.clone()))
+            }
         }
     }
 }
@@ -1357,7 +1524,7 @@ pub fn draw_global_search_overlay(s: AppState, p: Palette, mut v: ui.View<Msg>) 
             h: ui.Sizing.fill()
             align: .Center
             justify: .Start
-            pad: ui.Insets { left: 24.0, right: 24.0, top: 68.0, bottom: 24.0 }
+            pad: ui.Insets { left: 24.0, right: 24.0, top: 68.0, bottom: 24.0, specified: true }
             style: ov_pass
         }) { mut v =>
             v.col("search_modal", ui.Box {
@@ -1532,17 +1699,25 @@ pub fn draw_onboarding_wizard(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                         }
                         1u64 => {
                             v.text("w1_d", "Отметьте клубы, за которыми следите — их матчи появятся первыми в «Сегодня» и мини-окне.", muted_st)
+                            let id_ars = settings_resolve_quick_team_id(s, "t_ars", "Arsenal")
+                            let id_liv = settings_resolve_quick_team_id(s, "t_liv", "Liverpool")
+                            let id_mci = settings_resolve_quick_team_id(s, "t_mci", "Manchester City")
+                            let id_che = settings_resolve_quick_team_id(s, "t_che", "Chelsea")
+                            let id_bar = settings_resolve_quick_team_id(s, "t_bar", "Barcelona")
+                            let id_rma = settings_resolve_quick_team_id(s, "t_rma", "Real Madrid")
+                            let id_int = settings_resolve_quick_team_id(s, "t_int", "Inter")
+                            let id_bay = settings_resolve_quick_team_id(s, "t_bay", "Bayern München")
                             v.row("w1_r1", ui.Box { w: ui.Sizing.hug(), gap: 6.0 }) { mut v =>
-                                settings_choice_pill(mut v, "wc_ars", "Arsenal", settings_is_fav_club(s, "t_ars", "Arsenal"), p, Msg.ToggleFavoriteTeam { team_id: "t_ars", team_name: "Arsenal" })
-                                settings_choice_pill(mut v, "wc_liv", "Liverpool", settings_is_fav_club(s, "t_liv", "Liverpool"), p, Msg.ToggleFavoriteTeam { team_id: "t_liv", team_name: "Liverpool" })
-                                settings_choice_pill(mut v, "wc_mci", "Manchester City", settings_is_fav_club(s, "t_mci", "Manchester City"), p, Msg.ToggleFavoriteTeam { team_id: "t_mci", team_name: "Manchester City" })
-                                settings_choice_pill(mut v, "wc_che", "Chelsea", settings_is_fav_club(s, "t_che", "Chelsea"), p, Msg.ToggleFavoriteTeam { team_id: "t_che", team_name: "Chelsea" })
+                                settings_choice_pill(mut v, "wc_ars", "Arsenal", settings_is_fav_club(s, id_ars, "Arsenal"), p, Msg.ToggleFavoriteTeam { team_id: id_ars, team_name: "Arsenal" })
+                                settings_choice_pill(mut v, "wc_liv", "Liverpool", settings_is_fav_club(s, id_liv, "Liverpool"), p, Msg.ToggleFavoriteTeam { team_id: id_liv, team_name: "Liverpool" })
+                                settings_choice_pill(mut v, "wc_mci", "Manchester City", settings_is_fav_club(s, id_mci, "Manchester City"), p, Msg.ToggleFavoriteTeam { team_id: id_mci, team_name: "Manchester City" })
+                                settings_choice_pill(mut v, "wc_che", "Chelsea", settings_is_fav_club(s, id_che, "Chelsea"), p, Msg.ToggleFavoriteTeam { team_id: id_che, team_name: "Chelsea" })
                             }
                             v.row("w1_r2", ui.Box { w: ui.Sizing.hug(), gap: 6.0 }) { mut v =>
-                                settings_choice_pill(mut v, "wc_bar", "Barcelona", settings_is_fav_club(s, "t_bar", "Barcelona"), p, Msg.ToggleFavoriteTeam { team_id: "t_bar", team_name: "Barcelona" })
-                                settings_choice_pill(mut v, "wc_rma", "Real Madrid", settings_is_fav_club(s, "t_rma", "Real Madrid"), p, Msg.ToggleFavoriteTeam { team_id: "t_rma", team_name: "Real Madrid" })
-                                settings_choice_pill(mut v, "wc_int", "Inter", settings_is_fav_club(s, "t_int", "Inter"), p, Msg.ToggleFavoriteTeam { team_id: "t_int", team_name: "Inter" })
-                                settings_choice_pill(mut v, "wc_bay", "Bayern München", settings_is_fav_club(s, "t_bay", "Bayern München"), p, Msg.ToggleFavoriteTeam { team_id: "t_bay", team_name: "Bayern München" })
+                                settings_choice_pill(mut v, "wc_bar", "Barcelona", settings_is_fav_club(s, id_bar, "Barcelona"), p, Msg.ToggleFavoriteTeam { team_id: id_bar, team_name: "Barcelona" })
+                                settings_choice_pill(mut v, "wc_rma", "Real Madrid", settings_is_fav_club(s, id_rma, "Real Madrid"), p, Msg.ToggleFavoriteTeam { team_id: id_rma, team_name: "Real Madrid" })
+                                settings_choice_pill(mut v, "wc_int", "Inter", settings_is_fav_club(s, id_int, "Inter"), p, Msg.ToggleFavoriteTeam { team_id: id_int, team_name: "Inter" })
+                                settings_choice_pill(mut v, "wc_bay", "Bayern München", settings_is_fav_club(s, id_bay, "Bayern München"), p, Msg.ToggleFavoriteTeam { team_id: id_bay, team_name: "Bayern München" })
                             }
                             v.row("w1_add", ui.Box { w: ui.Sizing.fill(), align: .Center, gap: 8.0 }) { mut v =>
                                 v.field("w1_in", "Или введите свой клуб...", s.input_fav_team, ui.FieldSpec {
@@ -1556,16 +1731,16 @@ pub fn draw_onboarding_wizard(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                         2u64 => {
                             v.text("w2_d", "Выберите любимых пилотов Формулы 1 для быстрого сравнения в телеметрии.", muted_st)
                             v.row("w2_r1", ui.Box { w: ui.Sizing.hug(), gap: 6.0 }) { mut v =>
-                                settings_choice_pill(mut v, "wf_nor", "Ландо Норрис", s.settings.favorite_f1_drivers.contains("norris"), p, Msg.ToggleFavoriteDriver("norris"))
-                                settings_choice_pill(mut v, "wf_lec", "Шарль Леклер", s.settings.favorite_f1_drivers.contains("leclerc"), p, Msg.ToggleFavoriteDriver("leclerc"))
-                                settings_choice_pill(mut v, "wf_ver", "Макс Ферстаппен", s.settings.favorite_f1_drivers.contains("max_verstappen"), p, Msg.ToggleFavoriteDriver("max_verstappen"))
-                                settings_choice_pill(mut v, "wf_ham", "Льюис Хэмилтон", s.settings.favorite_f1_drivers.contains("hamilton"), p, Msg.ToggleFavoriteDriver("hamilton"))
+                                settings_choice_pill(mut v, "wf_nor", "Ландо Норрис", settings_has_id_ci(s.settings.favorite_f1_drivers.view_of(), "norris"), p, Msg.ToggleFavoriteDriver("norris"))
+                                settings_choice_pill(mut v, "wf_lec", "Шарль Леклер", settings_has_id_ci(s.settings.favorite_f1_drivers.view_of(), "leclerc"), p, Msg.ToggleFavoriteDriver("leclerc"))
+                                settings_choice_pill(mut v, "wf_ver", "Макс Ферстаппен", settings_has_id_ci(s.settings.favorite_f1_drivers.view_of(), "max_verstappen"), p, Msg.ToggleFavoriteDriver("max_verstappen"))
+                                settings_choice_pill(mut v, "wf_ham", "Льюис Хэмилтон", settings_has_id_ci(s.settings.favorite_f1_drivers.view_of(), "hamilton"), p, Msg.ToggleFavoriteDriver("hamilton"))
                             }
                             v.row("w2_r2", ui.Box { w: ui.Sizing.hug(), gap: 6.0 }) { mut v =>
-                                settings_choice_pill(mut v, "wf_pia", "Оскар Пиастри", s.settings.favorite_f1_drivers.contains("piastri"), p, Msg.ToggleFavoriteDriver("piastri"))
-                                settings_choice_pill(mut v, "wf_rus", "Джордж Расселл", s.settings.favorite_f1_drivers.contains("russell"), p, Msg.ToggleFavoriteDriver("russell"))
-                                settings_choice_pill(mut v, "wf_alo", "Фернандо Алонсо", s.settings.favorite_f1_drivers.contains("alonso"), p, Msg.ToggleFavoriteDriver("alonso"))
-                                settings_choice_pill(mut v, "wf_sai", "Карлос Сайнс", s.settings.favorite_f1_drivers.contains("sainz"), p, Msg.ToggleFavoriteDriver("sainz"))
+                                settings_choice_pill(mut v, "wf_pia", "Оскар Пиастри", settings_has_id_ci(s.settings.favorite_f1_drivers.view_of(), "piastri"), p, Msg.ToggleFavoriteDriver("piastri"))
+                                settings_choice_pill(mut v, "wf_rus", "Джордж Расселл", settings_has_id_ci(s.settings.favorite_f1_drivers.view_of(), "russell"), p, Msg.ToggleFavoriteDriver("russell"))
+                                settings_choice_pill(mut v, "wf_alo", "Фернандо Алонсо", settings_has_id_ci(s.settings.favorite_f1_drivers.view_of(), "alonso"), p, Msg.ToggleFavoriteDriver("alonso"))
+                                settings_choice_pill(mut v, "wf_sai", "Карлос Сайнс", settings_has_id_ci(s.settings.favorite_f1_drivers.view_of(), "sainz"), p, Msg.ToggleFavoriteDriver("sainz"))
                             }
                         }
                         3u64 => {

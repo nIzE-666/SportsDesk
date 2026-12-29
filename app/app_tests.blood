@@ -438,11 +438,22 @@ test "P0/P1/P2 audit fixes: ambient volume, F1 latest podium isolation + telemet
     assert(vol_acts.contains(PendingIoAction.AudioSetAmbientVolume { volume: 0.4 }))
     assert(!vol_acts.contains(PendingIoAction.AudioStartAmbient { kind: s.atmosphere.ambient_kind.clone(), volume: 0.4 }))
 
-    // 2. OpenMatch queues single LoadMatchDetail without duplicate H2H load
+    // 2. OpenMatch queues single LoadMatchDetail (plus SyncDetailContext) without duplicate H2H load
     apply_msg(mut s, Msg.OpenMatch("m_epl_ars_liv"))
     let om_acts = s.drain_pending_actions()
-    assert(om_acts.len() == 1u64)
-    assert(om_acts[0u64] == PendingIoAction.LoadMatchDetail { match_id: "m_epl_ars_liv" })
+    assert(om_acts.contains(PendingIoAction.LoadMatchDetail { match_id: "m_epl_ars_liv" }))
+    assert(om_acts.contains(PendingIoAction.SyncDetailContext {
+        match_id: "m_epl_ars_liv"
+        is_analysis_tab: false
+        spoiler_hidden: false
+    }))
+    let load_detail_cnt: u64 = 0u64
+    for a in om_acts {
+        if a is .LoadMatchDetail { .. } {
+            load_detail_cnt += 1u64
+        }
+    }
+    assert(load_detail_cnt == 1u64)
     apply_msg(mut s, Msg.CloseMatch)
     let _ = s.drain_pending_actions()
 
@@ -822,4 +833,679 @@ test "EGM wave 2 regressions: favorites, mini filter, tactics cancel, F1 spoiler
     assert(s2.backup_last_file == "sportsdesk-2026-04-15.sdbackup.json")
     apply_msg(mut s2, Msg.HotkeyRegisterResult { ok: false, shortcut: "Ctrl+Shift+L" })
     assert(!s2.toast_text.is_empty())
+}
+
+test "Wave A3-A: stale F1, Players, MatchDetail, and HomeWeek re-merge guards" {
+    let s = AppState.initial_live()
+    s.selected_comp_id = "l_4WFCIZ"
+    s.selected_f1_season = "2026"
+    s.selected_f1_round = 3u64
+    s.f1_loading_round = true
+    s.f1_session_loaded_round = 0u64
+
+    // 1. Stale F1 season & round responses are rejected before mutating state or clearing f1_loading_round
+    apply_msg(mut s, Msg.F1SeasonExtendedLoaded {
+        season: "2025"
+        calendar: [
+            sportsdesk.domain.F1RaceWeekend {
+                season: "2025"
+                round: 1u64
+                race_name: "Australian Grand Prix"
+                title_ru: "Гран-при Австралии"
+                country_code: "AU"
+            }
+        ]
+        drivers: [
+            sportsdesk.domain.F1DriverStanding {
+                position: 1u64
+                driver_id: "norris"
+                code: "NOR"
+                full_name: "Lando Norris"
+                constructor_id: "mclaren"
+                constructor_name: "McLaren"
+                points: 25.0
+                wins: 1u64
+            }
+        ]
+        constructors: []
+        latest_results: []
+        latest_round: 1u64
+        latest_qualifying: []
+        latest_sprint: []
+        compare_points: []
+        stale: false
+    })
+    assert(s.f1_calendar.is_empty())
+    assert(s.f1_loading_round)
+    assert(s.selected_f1_drivers.is_empty())
+
+    // Matching F1 season succeeds and seeds top 2 selected_f1_drivers when empty
+    apply_msg(mut s, Msg.F1SeasonExtendedLoaded {
+        season: "2026"
+        calendar: [
+            sportsdesk.domain.F1RaceWeekend {
+                season: "2026"
+                round: 3u64
+                race_name: "Japanese Grand Prix"
+                title_ru: "Гран-при Японии"
+                country_code: "JP"
+            }
+        ]
+        drivers: [
+            sportsdesk.domain.F1DriverStanding {
+                position: 1u64
+                driver_id: "norris"
+                code: "NOR"
+                full_name: "Lando Norris"
+                constructor_id: "mclaren"
+                constructor_name: "McLaren"
+                points: 50.0
+                wins: 2u64
+            }
+            sportsdesk.domain.F1DriverStanding {
+                position: 2u64
+                driver_id: "leclerc"
+                code: "LEC"
+                full_name: "Charles Leclerc"
+                constructor_id: "ferrari"
+                constructor_name: "Ferrari"
+                points: 40.0
+                wins: 1u64
+            }
+        ]
+        constructors: []
+        latest_results: [
+            sportsdesk.domain.F1RaceResultRow {
+                position: 1u64
+                position_text: "1"
+                driver_id: "norris"
+                driver_name: "Lando Norris"
+                points: 25.0
+            }
+        ]
+        latest_round: 3u64
+        latest_qualifying: []
+        latest_sprint: []
+        compare_points: []
+        stale: false
+    })
+    assert(s.f1_calendar.len() == 1u64)
+    assert(s.f1_results_loaded_round == 3u64)
+    assert(!s.f1_loading_round)
+    assert(s.selected_f1_drivers.len() == 2u64)
+    assert(s.selected_f1_drivers[0u64] == 1u64)
+    assert(s.selected_f1_drivers[1u64] == 16u64)
+
+    // Stale F1RoundLoaded (wrong season or wrong round) rejected without clearing f1_loading_round
+    apply_msg(mut s, Msg.SelectF1Round(4u64))
+    assert(s.f1_loading_round)
+    assert(s.f1_results_loaded_round == 0u64)
+    apply_msg(mut s, Msg.F1RoundLoaded {
+        season: "2026"
+        round: 3u64
+        results: [
+            sportsdesk.domain.F1RaceResultRow { position: 1u64, position_text: "1", driver_id: "norris", driver_name: "Norris" }
+        ]
+        qualifying: []
+        sprint: []
+    })
+    assert(s.f1_results.is_empty())
+    assert(s.f1_loading_round)
+    assert(s.f1_results_loaded_round == 0u64)
+
+    // Stale F1SessionLoaded & F1TelemetryLoaded (wrong round) rejected without stamping f1_session_loaded_round
+    apply_msg(mut s, Msg.F1SessionLoaded {
+        season: "2026"
+        round: 2u64
+        laps: [sportsdesk.domain.F1LapPoint { driver_number: 1u64, lap_number: 1u64, duration_s: 90.0 }]
+        stints: []
+        pits: []
+        drivers: []
+    })
+    assert(s.f1_laps.is_empty())
+    assert(s.f1_session_loaded_round == 0u64)
+    apply_msg(mut s, Msg.F1TelemetryLoaded {
+        season: "2025"
+        round: 4u64
+        laps: [sportsdesk.domain.F1LapPoint { driver_number: 1u64, lap_number: 1u64, duration_s: 90.0 }]
+        stints: []
+        pits: []
+    })
+    assert(s.f1_laps.is_empty())
+    assert(s.f1_session_loaded_round == 0u64)
+
+    // Matching F1SessionLoaded stamps round
+    apply_msg(mut s, Msg.F1SessionLoaded {
+        season: "2026"
+        round: 4u64
+        laps: [sportsdesk.domain.F1LapPoint { driver_number: 1u64, lap_number: 1u64, duration_s: 89.5 }]
+        stints: []
+        pits: []
+        drivers: []
+    })
+    assert(s.f1_laps.len() == 1u64)
+    assert(s.f1_session_loaded_round == 4u64)
+
+    // 2. PlayersLoaded strictly requires comp_id == selected_comp_id even when s.players is empty
+    assert(s.players.is_empty())
+    apply_msg(mut s, Msg.PlayersLoaded {
+        comp_id: "l_0ErfuF"
+        players: [
+            sportsdesk.domain.PlayerSeasonStat {
+                player_id: "p_yamal"
+                name: "Lamine Yamal"
+                team_id: "t_bar"
+                team_name: "Barcelona"
+                appearances: 10u64
+                minutes: 850u64
+                goals: 5u64
+                assists: 7u64
+            }
+        ]
+        form: []
+    })
+    assert(s.players.is_empty())
+
+    // 3. OpenMatch clears stale match_detail from a different match ID; MatchDetailLoaded rejects mismatched ID
+    s.match_detail = .Some(sportsdesk.domain.MatchDetailBundle {
+        fixture: sportsdesk.domain.Match {
+            id: "m_old"
+            competition_id: "l_4WFCIZ"
+            home: sportsdesk.domain.TeamRef { id: "t1", name: "Arsenal" }
+            away: sportsdesk.domain.TeamRef { id: "t2", name: "Chelsea" }
+        }
+    })
+    apply_msg(mut s, Msg.OpenMatch("m_new"))
+    assert(s.match_detail.is_none())
+    apply_msg(mut s, Msg.MatchDetailLoaded(sportsdesk.domain.MatchDetailBundle {
+        fixture: sportsdesk.domain.Match {
+            id: "m_old"
+            competition_id: "l_4WFCIZ"
+            home: sportsdesk.domain.TeamRef { id: "t1", name: "Arsenal" }
+            away: sportsdesk.domain.TeamRef { id: "t2", name: "Chelsea" }
+        }
+    }))
+    assert(s.match_detail.is_none())
+
+    // 4. HomeWeekLoaded re-merges active-league s.matches and fresher live_matches without wiping them
+    let active_match = sportsdesk.domain.Match {
+        id: "m_active_only"
+        competition_id: "l_4WFCIZ"
+        home: sportsdesk.domain.TeamRef { id: "t_ars", name: "Arsenal" }
+        away: sportsdesk.domain.TeamRef { id: "t_che", name: "Chelsea" }
+        phase: .Scheduled
+        kickoff_ms: 1_800_000_000_000
+    }
+    let live_m = sportsdesk.domain.Match {
+        id: "m_live_1"
+        competition_id: "l_4WFCIZ"
+        home: sportsdesk.domain.TeamRef { id: "t_liv", name: "Liverpool" }
+        away: sportsdesk.domain.TeamRef { id: "t_mci", name: "Man City" }
+        phase: .Live
+        minute: "72'"
+        score_home: .Some(2u64)
+        score_away: .Some(1u64)
+        kickoff_ms: 1_790_000_000_000
+    }
+    let stale_hw = sportsdesk.domain.Match {
+        id: "m_live_1"
+        competition_id: "l_4WFCIZ"
+        home: sportsdesk.domain.TeamRef { id: "t_liv", name: "Liverpool" }
+        away: sportsdesk.domain.TeamRef { id: "t_mci", name: "Man City" }
+        phase: .Scheduled
+        kickoff_ms: 1_790_000_000_000
+    }
+    s.matches = [active_match]
+    s.live_matches = [live_m]
+    apply_msg(mut s, Msg.HomeWeekLoaded { matches: [stale_hw], stale: false, fetched_at_ms: 1_790_000_100_000 })
+    assert(s.all_matches.len() == 2u64)
+    let kept_active = false
+    let kept_live_score = false
+    for m in s.all_matches {
+        if m.id == "m_active_only" { kept_active = true }
+        if m.id == "m_live_1" && (m.phase is .Live) && m.score_home == .Some(2u64) && m.score_away == .Some(1u64) {
+            kept_live_score = true
+        }
+    }
+    assert(kept_active)
+    assert(kept_live_score)
+}
+
+test "Wave A3-A: predictions persist on settle, SpoilerGate guards, RemoveSpoilerKey, RevealAll*, Diary spoiler guard" {
+    let s = AppState.initial_live()
+    s.now_ms = 1_776_100_000_000
+    let m_pred = sportsdesk.domain.Match {
+        id: "m_pred_1"
+        competition_id: "l_4WFCIZ"
+        home: sportsdesk.domain.TeamRef { id: "t_ars", name: "Arsenal" }
+        away: sportsdesk.domain.TeamRef { id: "t_liv", name: "Liverpool" }
+        phase: .Scheduled
+        kickoff_ms: 1_776_200_000_000
+    }
+    s.matches = [m_pred.clone()]
+    apply_msg(mut s, Msg.SelectPredictionMatch("m_pred_1"))
+    apply_msg(mut s, Msg.SetPredictionDraft { home: 2u64, away: 1u64 })
+    apply_msg(mut s, Msg.PlacePrediction)
+    assert(s.predictions.entries.len() == 1u64)
+    let _ = s.drain_pending_actions()
+
+    // Settling via MatchDetailLoaded updates prediction AND queues SaveProfile
+    let fin_match = m_pred.clone()
+    fin_match.phase = .Finished
+    fin_match.score_home = .Some(2u64)
+    fin_match.score_away = .Some(1u64)
+    apply_msg(mut s, Msg.MatchDetailLoaded(sportsdesk.domain.MatchDetailBundle { fixture: fin_match }))
+    assert(s.predictions.entries[0u64].actual_home == .Some(2u64))
+    assert(s.predictions.entries[0u64].actual_away == .Some(1u64))
+    let pred_acts = s.drain_pending_actions()
+    assert(pred_acts.contains(PendingIoAction.SaveProfile))
+
+    // Re-applying identical result does NOT spuriously queue SaveProfile
+    let fin_again = m_pred
+    fin_again.phase = .Finished
+    fin_again.score_home = .Some(2u64)
+    fin_again.score_away = .Some(1u64)
+    apply_msg(mut s, Msg.MatchesLoaded([fin_again]))
+    let repeat_acts = s.drain_pending_actions()
+    assert(!repeat_acts.contains(PendingIoAction.SaveProfile))
+
+    // ToggleF1Spoiler rejects round == 0 and f1_any_round_hidden_in_season ignores round 0 keys
+    apply_msg(mut s, Msg.ToggleF1Spoiler { season: "2026", round: 0u64 })
+    assert(s.spoilers.entries.is_empty())
+    s.spoilers.entries.push(sportsdesk.domain.SpoilerEntry { key: "f1:2026|0", hidden_at_ms: s.now_ms })
+    assert(!s.f1_any_round_hidden_in_season("2026"))
+
+    // RemoveSpoilerKey removes raw/malformed keys directly + queues SaveProfile
+    let _ = s.drain_pending_actions()
+    apply_msg(mut s, Msg.RemoveSpoilerKey("f1:2026|0"))
+    assert(s.spoilers.entries.is_empty())
+    assert(s.drain_pending_actions().contains(PendingIoAction.SaveProfile))
+
+    // RevealAllCompetitionSpoilers removes all spoilers in target comp only
+    s.all_matches = [
+        sportsdesk.domain.Match { id: "m_epl_1", competition_id: "l_4WFCIZ", home: sportsdesk.domain.TeamRef { id: "1", name: "A" }, away: sportsdesk.domain.TeamRef { id: "2", name: "B" } }
+        sportsdesk.domain.Match { id: "m_epl_2", competition_id: "l_4WFCIZ", home: sportsdesk.domain.TeamRef { id: "3", name: "C" }, away: sportsdesk.domain.TeamRef { id: "4", name: "D" } }
+        sportsdesk.domain.Match { id: "m_ll_1", competition_id: "l_0ErfuF", home: sportsdesk.domain.TeamRef { id: "5", name: "E" }, away: sportsdesk.domain.TeamRef { id: "6", name: "F" } }
+    ]
+    apply_msg(mut s, Msg.ToggleFootballSpoiler("m_epl_1"))
+    apply_msg(mut s, Msg.ToggleFootballSpoiler("m_epl_2"))
+    apply_msg(mut s, Msg.ToggleFootballSpoiler("m_ll_1"))
+    let _ = s.drain_pending_actions()
+    apply_msg(mut s, Msg.RevealAllCompetitionSpoilers("l_4WFCIZ"))
+    assert(!s.spoilers.is_hidden(sportsdesk.domain.football_spoiler_key("m_epl_1"), s.now_ms))
+    assert(!s.spoilers.is_hidden(sportsdesk.domain.football_spoiler_key("m_epl_2"), s.now_ms))
+    assert(s.spoilers.is_hidden(sportsdesk.domain.football_spoiler_key("m_ll_1"), s.now_ms))
+    assert(s.drain_pending_actions().contains(PendingIoAction.SaveProfile))
+
+    // RevealAllF1SeasonSpoilers clears both pipe and legacy colon keys for season
+    s.spoilers.entries.push(sportsdesk.domain.SpoilerEntry { key: "f1:2026|3", hidden_at_ms: s.now_ms })
+    s.spoilers.entries.push(sportsdesk.domain.SpoilerEntry { key: "f1:2026:4", hidden_at_ms: s.now_ms })
+    s.spoilers.entries.push(sportsdesk.domain.SpoilerEntry { key: "f1:2025|1", hidden_at_ms: s.now_ms })
+    let _ = s.drain_pending_actions()
+    apply_msg(mut s, Msg.RevealAllF1SeasonSpoilers("2026"))
+    assert(!s.f1_any_round_hidden_in_season("2026"))
+    assert(s.f1_any_round_hidden_in_season("2025"))
+    assert(s.drain_pending_actions().contains(PendingIoAction.SaveProfile))
+
+    // OpenDiaryEdit refuses to open editor when entry is spoiler-masked
+    s.diary.entries.push(sportsdesk.domain.DiaryEntry {
+        id: "d_masked"
+        sport: "football"
+        title: "Hidden Match"
+        ref_match_id: "m_ll_1"
+        watched_on: "2026-04-14"
+        note: "Secret 4-3 comeback"
+        rating: .Some(10u64)
+    })
+    s.diary_editor_open = false
+    apply_msg(mut s, Msg.OpenDiaryEdit("d_masked"))
+    assert(!s.diary_editor_open)
+    assert(s.toast_text == "Сначала снимите защиту от спойлеров")
+    assert(s.toast_is_error)
+
+    // DiaryImported rejects read_only forward-version diary without overwriting s.diary
+    let before_len = s.diary.entries.len()
+    let _ = s.drain_pending_actions()
+    apply_msg(mut s, Msg.DiaryImported {
+        diary: sportsdesk.domain.DiaryStore { version: 99u64, entries: [], read_only: true }
+    })
+    assert(s.diary.entries.len() == before_len)
+    assert(!s.diary.read_only)
+    assert(s.drain_pending_actions().is_empty())
+}
+
+test "Wave A3-A: favorites alignment, canonical live IDs, F1 CI dedupe, Watch/KinoPub/PiP/Mute" {
+    let s = AppState.initial_live()
+    s.all_matches = [
+        sportsdesk.domain.Match {
+            id: "m_live_ars"
+            competition_id: "l_4WFCIZ"
+            home: sportsdesk.domain.TeamRef { id: "359", name: "Arsenal" }
+            away: sportsdesk.domain.TeamRef { id: "81", name: "Barcelona" }
+        }
+    ]
+
+    // 1. ToggleFavoriteTeam resolves demo ID ("t_ars") to live canonical ID ("359")
+    apply_msg(mut s, Msg.ToggleFavoriteTeam { team_id: "t_ars", team_name: "Arsenal" })
+    assert(s.settings.favorite_team_ids.len() == 1u64)
+    assert(s.settings.favorite_team_ids[0u64] == "359")
+    assert(s.settings.favorite_team_names[0u64] == "Arsenal")
+
+    // Legacy unaligned arrays are rebuilt cleanly 1-to-1 without erasing other clubs
+    s.settings.favorite_team_ids = ["359"]
+    s.settings.favorite_team_names = ["Barcelona", "Arsenal"]
+    apply_msg(mut s, Msg.ToggleFavoriteTeam { team_id: "81", team_name: "Barcelona" })
+    assert(s.settings.favorite_team_ids.len() == 1u64)
+    assert(s.settings.favorite_team_names.len() == 1u64)
+    assert(s.settings.favorite_team_ids[0u64] == "359")
+    assert(s.settings.favorite_team_names[0u64] == "Arsenal")
+
+    // AddFavoriteTeamFromInput rejects punctuation-only input and clears field
+    apply_msg(mut s, Msg.SetInputFavTeam("!!! ---"))
+    apply_msg(mut s, Msg.AddFavoriteTeamFromInput)
+    assert(s.input_fav_team.is_empty())
+    assert(s.settings.favorite_team_ids.len() == 1u64)
+
+    // F1 driver & constructor CI canonicalization + input always cleared
+    apply_msg(mut s, Msg.ToggleFavoriteDriver("  NORRIS "))
+    assert(s.settings.favorite_f1_drivers.len() == 1u64)
+    assert(s.settings.favorite_f1_drivers[0u64] == "norris")
+    apply_msg(mut s, Msg.SetInputFavDriver("Norris"))
+    apply_msg(mut s, Msg.AddFavoriteDriverFromInput)
+    assert(s.input_fav_driver.is_empty())
+    assert(s.settings.favorite_f1_drivers.len() == 1u64)
+    apply_msg(mut s, Msg.ToggleFavoriteDriver("Norris"))
+    assert(s.settings.favorite_f1_drivers.is_empty())
+    apply_msg(mut s, Msg.ToggleFavoriteF1Team("Ferrari"))
+    assert(s.settings.favorite_f1_teams == ["ferrari"])
+    apply_msg(mut s, Msg.ToggleFavoriteF1Team("FERRARI"))
+    assert(s.settings.favorite_f1_teams.is_empty())
+
+    // 2. VideoTogglePlay rejects empty stream_url without hanging in .Loading
+    s.kino_channels = [
+        sportsdesk.domain.KinoChannel { id: 1u64, title: "Broken TV", stream_url: "   " }
+        sportsdesk.domain.KinoChannel { id: 2u64, title: "Live HD", stream_url: "https://tv.test/live.m3u8" }
+    ]
+    s.active_channel_id = .Some(1u64)
+    let _ = s.drain_pending_actions()
+    apply_msg(mut s, Msg.VideoTogglePlay)
+    assert(!s.video_playing)
+    assert(s.video_state is .Idle)
+    assert(s.toast_is_error)
+    assert(s.drain_pending_actions().is_empty())
+
+    // 3. KinoStartAuth clears client secret immediately; KinoAuthFailed clears codes & sets kino_auth_error; KinoCancelAuth is non-destructive
+    apply_msg(mut s, Msg.SetInputKinoClientId("cid"))
+    apply_msg(mut s, Msg.SetInputKinoClientSecret("super_secret"))
+    apply_msg(mut s, Msg.KinoStartAuth)
+    assert(s.input_kino_client_secret.is_empty())
+    apply_msg(mut s, Msg.KinoAuthCodeReceived {
+        device_code: "dev1"
+        user_code: "USER-1"
+        verify_uri: "https://kino.pub/device"
+    })
+    apply_msg(mut s, Msg.KinoAuthFailed("Код истёк"))
+    assert(s.kino_device_code.is_empty())
+    assert(s.kino_user_code.is_empty())
+    assert(s.kino_verify_uri.is_empty())
+    assert(!s.kino_auth_pending)
+    assert(s.kino_auth_error == "Код истёк")
+
+    s.secret_kino = true
+    apply_msg(mut s, Msg.KinoAuthCodeReceived {
+        device_code: "dev2"
+        user_code: "USER-2"
+        verify_uri: "https://kino.pub/device"
+    })
+    let _ = s.drain_pending_actions()
+    apply_msg(mut s, Msg.KinoCancelAuth)
+    assert(s.kino_device_code.is_empty())
+    assert(!s.kino_auth_pending)
+    assert(s.secret_kino)
+    assert(s.drain_pending_actions().is_empty())
+
+    // 4. ExpandFromPip, GoSection(.Watch) clears PiP, Theater/PiP mutual exclusion, Mute unmute from 0%
+    apply_msg(mut s, Msg.VideoToggleTheater)
+    assert(s.video_theater && !s.video_pip)
+    apply_msg(mut s, Msg.VideoTogglePip)
+    assert(s.video_pip && !s.video_theater)
+    s.section = .Home
+    apply_msg(mut s, Msg.ExpandFromPip)
+    assert(s.section is .Watch)
+    assert(!s.video_pip)
+
+    s.video_pip = true
+    s.section = .Home
+    apply_msg(mut s, Msg.GoSection(.Watch))
+    assert(!s.video_pip)
+
+    apply_msg(mut s, Msg.VideoSetVolume(0.70))
+    apply_msg(mut s, Msg.VideoSetVolume(0.0))
+    assert(s.video_muted)
+    apply_msg(mut s, Msg.VideoToggleMute)
+    assert(!s.video_muted)
+    assert(s.video_volume > 0.69 && s.video_volume < 0.71)
+
+    // Fallback to 0.50 if video_last_audible_volume was also 0
+    s.video_last_audible_volume = 0.0
+    s.video_volume = 0.0
+    s.video_muted = true
+    apply_msg(mut s, Msg.VideoToggleMute)
+    assert(!s.video_muted)
+    assert(s.video_volume > 0.49 && s.video_volume < 0.51)
+
+    // ClearKinoClient stops active video and clears channels
+    s.video_playing = true
+    s.video_state = .Playing
+    let _ = s.drain_pending_actions()
+    apply_msg(mut s, Msg.ClearKinoClient)
+    assert(!s.video_playing)
+    assert(s.video_state is .Idle)
+    assert(s.kino_channels.is_empty())
+    assert(s.active_channel_id.is_none())
+    let clr_acts = s.drain_pending_actions()
+    assert(clr_acts.contains(PendingIoAction.VideoStop))
+    assert(clr_acts.contains(PendingIoAction.ClearKinoClient))
+}
+
+test "Wave A3-A: StartLights monotonic clock, Escape z-order, modules, planner ICS, quiet hours, offline picker, blank tactics & swap" {
+    let s = AppState.initial_demo()
+    let _ = s.drain_pending_actions()
+
+    // 1. StartLightsTick respects monotonic clock (now_ns > 0) and ClockTick timeout saves profile
+    s.now_ms = 1_776_194_100_000
+    s.now_ns = 10_000_000_000u64 // 10_000 ms monotonic
+    apply_msg(mut s, Msg.StartLightsBegin)
+    assert(s.start_lights.started_at_ms == 10_000)
+    // Wall-clock epoch ms passed to StartLightsTick MUST NOT trigger false instant timeout
+    apply_msg(mut s, Msg.StartLightsTick(1_776_194_100_500))
+    assert(s.start_lights.state is .Countdown)
+
+    // Advancing monotonic clock past Go + TOO_SLOW_MS finishes and queues SaveProfile
+    let _ = s.drain_pending_actions()
+    let go_ns = (10_000 + 3200 + s.start_lights.hold_duration_ms + 200).to_u64() * 1_000_000u64
+    apply_msg(mut s, Msg.ClockTick { now_ms: s.now_ms + 5_000, now_ns: go_ns })
+    assert(s.start_lights.state is .Go)
+    let timeout_ns = go_ns + 2_500_000_000u64
+    apply_msg(mut s, Msg.ClockTick { now_ms: s.now_ms + 7_500, now_ns: timeout_ns })
+    assert(s.start_lights.state is .Finished)
+    assert(s.start_lights.last_timeout)
+    assert(s.drain_pending_actions().contains(PendingIoAction.SaveProfile))
+
+    // Celebration auto-dismisses after 12s on ClockTick
+    apply_msg(mut s, Msg.TriggerGoalCelebration { title: "Гол!", subtitle: "1:0" })
+    assert(s.celebration.is_some())
+    apply_msg(mut s, Msg.ClockTick { now_ms: s.now_ms + 13_000, now_ns: s.now_ns + 12_500_000_000u64 })
+    assert(s.celebration.is_none())
+
+    // 2. EscapePressed z-order: wizard -> search -> events -> celebration -> diary -> selected_match_id
+    s.wizard_open = true
+    s.search_open = true
+    s.events_open = true
+    s.diary_editor_open = true
+    s.selected_match_id = .Some("m_epl_ars_liv")
+    apply_msg(mut s, Msg.TriggerGoalCelebration { title: "Гол!", subtitle: "2:0" })
+    apply_msg(mut s, Msg.EscapePressed)
+    assert(!s.wizard_open && s.search_open)
+    apply_msg(mut s, Msg.EscapePressed)
+    assert(!s.search_open && s.events_open)
+    apply_msg(mut s, Msg.EscapePressed)
+    assert(!s.events_open && s.celebration.is_some())
+    apply_msg(mut s, Msg.EscapePressed)
+    assert(s.celebration.is_none() && s.diary_editor_open)
+    apply_msg(mut s, Msg.EscapePressed)
+    assert(!s.diary_editor_open && s.selected_match_id.is_some())
+    apply_msg(mut s, Msg.EscapePressed)
+    assert(s.selected_match_id.is_none())
+
+    // 3. Module visibility enforcement (Watch stops video, Home redirect -> Today, GoBack -> Today, Search filters, Ambient guard)
+    s.section = .Watch
+    s.video_playing = true
+    s.video_pip = true
+    let _ = s.drain_pending_actions()
+    apply_msg(mut s, Msg.ToggleModule("watch"))
+    assert(!s.modules.watch)
+    assert(s.section is .Today)
+    assert(!s.video_playing && !s.video_pip)
+    assert(s.drain_pending_actions().contains(PendingIoAction.VideoStop))
+    apply_msg(mut s, Msg.GoSection(.Watch))
+    assert(s.section is .Today)
+
+    apply_msg(mut s, Msg.ToggleModule("home"))
+    assert(!s.modules.home)
+    s.nav_history = []
+    apply_msg(mut s, Msg.GoBack)
+    assert(s.section is .Today)
+
+    apply_msg(mut s, Msg.ToggleModule("atmosphere"))
+    assert(!s.modules.atmosphere)
+    apply_msg(mut s, Msg.ToggleAmbient)
+    assert(!s.ambient_playing && !s.atmosphere.ambient_enabled)
+    // Re-enable modules for remaining checks
+    apply_msg(mut s, Msg.ToggleModule("home"))
+    apply_msg(mut s, Msg.ToggleModule("watch"))
+    apply_msg(mut s, Msg.ToggleModule("atmosphere"))
+
+    // ActivateSearchItem("events") does NOT close selected_match_id or pollute nav_history
+    apply_msg(mut s, Msg.OpenMatch("m_epl_ars_liv"))
+    let hist_len = s.nav_history.len()
+    apply_msg(mut s, Msg.ActivateSearchItem(sportsdesk.domain.SearchItem {
+        key: "section:events"
+        kind: "section"
+        title: "События"
+        target_id: "events"
+    }))
+    assert(s.events_open)
+    assert(s.selected_match_id == .Some("m_epl_ars_liv"))
+    assert(s.nav_history.len() == hist_len)
+    apply_msg(mut s, Msg.CloseMatch)
+
+    // 4. Quiet hours normalization ("8:00" -> "08:00", invalid keeps raw input & preserves last valid policy)
+    apply_msg(mut s, Msg.SetQuietStart("8:05"))
+    assert(s.policy.quiet_start == "08:05")
+    assert(s.input_quiet_start == "08:05")
+    apply_msg(mut s, Msg.SetQuietStart("bad"))
+    assert(s.input_quiet_start == "bad")
+    assert(s.policy.quiet_start == "08:05")
+
+    // 5. OfflineCompPicker normalizes MLS & World Cup to single calendar year ("2026") and European leagues to "YYYY/YYYY"
+    apply_msg(mut s, Msg.SetOfflineCompPicker("l_0eg6C9"))
+    assert(s.offline_season_picker == "2026")
+    apply_msg(mut s, Msg.SetOfflineCompPicker("l_1XLtP0"))
+    assert(s.offline_season_picker == "2026")
+    apply_msg(mut s, Msg.SetOfflineCompPicker("l_4WFCIZ"))
+    assert(s.offline_season_picker == "2025/2026")
+
+    // 6. ExportPlannerIcs respects planner_only_favorites
+    s.planner_only_favorites = true
+    let _ = s.drain_pending_actions()
+    apply_msg(mut s, Msg.ExportPlannerIcs)
+    let ics_acts = s.drain_pending_actions()
+    let saw_ics = false
+    for a in ics_acts {
+        if a is .ExportIcs { ics_content } {
+            saw_ics = true
+            assert(ics_content.contains("BEGIN:VCALENDAR"))
+        }
+    }
+    assert(saw_ics)
+
+    // 7. CreateBlankTacticScheme + SwapTacticSub (no token stacking!)
+    s.match_detail = .None
+    let before_schemes = s.tactics.schemes.len()
+    apply_msg(mut s, Msg.CreateBlankTacticScheme)
+    assert(s.tactics.schemes.len() == before_schemes + 1u64)
+    let sc = s.tactics.schemes[0u64].clone()
+    assert(sc.home_formation == "4-3-3")
+    assert(sc.away_formation == "4-2-3-1")
+    assert(sc.players.len() == 28u64)
+
+    // Find a starter and a bench sub for home team and swap them
+    let starter_key = "home:h9"
+    let bench_key = "home:h14"
+    let orig_pos: Option<sportsdesk.domain.PitchPoint> = .None
+    for p in sc.players {
+        if p.key == starter_key { orig_pos = p.position }
+    }
+    assert(orig_pos.is_some())
+    apply_msg(mut s, Msg.SwapTacticSub { bench_key: bench_key.clone(), pitch_key: .Some(starter_key.clone()) })
+    let after_sc = s.tactics.schemes[0u64].clone()
+    let starter_after: Option<sportsdesk.domain.PitchPoint> = .None
+    let bench_after: Option<sportsdesk.domain.PitchPoint> = .None
+    for p in after_sc.players {
+        if p.key == starter_key { starter_after = p.position }
+        if p.key == bench_key { bench_after = p.position }
+    }
+    assert(starter_after.is_none())
+    assert(bench_after == orig_pos)
+
+    // 8. SyncDetailContext on tab switch & spoiler toggle, UpdateInfoReceived, ToggleEuropeModule active comp switch, empty LiveMatchesUpdated
+    apply_msg(mut s, Msg.OpenMatch("m_epl_ars_liv"))
+    let _ = s.drain_pending_actions()
+    apply_msg(mut s, Msg.SetMatchDetailTab(.Analysis))
+    let tab_acts = s.drain_pending_actions()
+    assert(tab_acts.contains(PendingIoAction.SyncDetailContext {
+        match_id: "m_epl_ars_liv"
+        is_analysis_tab: true
+        spoiler_hidden: false
+    }))
+    apply_msg(mut s, Msg.ToggleFootballSpoiler("m_epl_ars_liv"))
+    let sp_acts = s.drain_pending_actions()
+    assert(sp_acts.contains(PendingIoAction.SyncDetailContext {
+        match_id: "m_epl_ars_liv"
+        is_analysis_tab: true
+        spoiler_hidden: true
+    }))
+    apply_msg(mut s, Msg.CloseMatch)
+
+    apply_msg(mut s, Msg.UpdateInfoReceived {
+        status: "Доступна версия 3.1.0"
+        download_url: "https://example.com/sportsdesk-3.1.0.exe"
+        notes: "Real-time S0..S7 poller"
+    })
+    assert(s.update_download_url == "https://example.com/sportsdesk-3.1.0.exe")
+    assert(s.update_notes == "Real-time S0..S7 poller")
+
+    s.selected_comp_id = "l_0bfbkO"
+    apply_msg(mut s, Msg.ToggleEuropeModule)
+    assert(!s.modules.europe)
+    assert(s.selected_comp_id != "l_0bfbkO")
+    apply_msg(mut s, Msg.ToggleEuropeModule)
+
+    // Authoritative empty LiveMatchesUpdated clears s.live_matches
+    assert(!s.live_matches.is_empty())
+    apply_msg(mut s, Msg.LiveMatchesUpdated([]))
+    assert(s.live_matches.is_empty())
+
+    // Pre-bootstrap edit preservation across apply_persisted_bundle
+    let pre = AppState.initial_live()
+    assert(!pre.has_bootstrapped)
+    apply_msg(mut pre, Msg.SetScheme(.Light))
+    assert(pre.pending_pre_bootstrap_dirty)
+    let loaded = sportsdesk.core.PersistedBundle {}
+    apply_persisted_bundle(mut pre, loaded)
+    assert(pre.has_bootstrapped)
+    assert(!pre.pending_pre_bootstrap_dirty)
+    assert(pre.settings.theme_scheme == "light")
+    assert(pre.drain_pending_actions().contains(PendingIoAction.SaveProfile))
 }

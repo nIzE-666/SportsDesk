@@ -74,6 +74,86 @@ priv fn watch_matches_search(ch: sportsdesk.domain.KinoChannel, query: str) -> b
     hay.contains(q)
 }
 
+priv fn watch_theater_channels(s: AppState) -> Vec<sportsdesk.domain.KinoChannel> {
+    let out: Vec<sportsdesk.domain.KinoChannel> = []
+    let seen: Set<u64> = Set.new()
+
+    // 1. Active channel is always included first
+    if s.active_channel_id is .Some(aid) {
+        for ch in s.kino_channels {
+            if ch.id == aid && seen.insert(ch.id) {
+                out.push(ch.clone())
+                break
+            }
+        }
+    }
+
+    // 2. Favorite channels
+    for ch in s.kino_channels {
+        if out.len() >= 8u64 { return out }
+        if s.favorite_channel_ids.contains(ch.id) && seen.insert(ch.id) {
+            out.push(ch.clone())
+        }
+    }
+
+    // 3. Channels matching current watch filter & search
+    match s.watch_filter {
+        .Recents => {
+            for rid in s.watch_recents {
+                if out.len() >= 8u64 { return out }
+                for ch in s.kino_channels {
+                    if ch.id == rid && watch_matches_search(ch, s.watch_search) && seen.insert(ch.id) {
+                        out.push(ch.clone())
+                        break
+                    }
+                }
+            }
+        }
+        .Sport => {
+            for ch in s.kino_channels {
+                if out.len() >= 8u64 { return out }
+                if ch.is_sport && watch_matches_search(ch, s.watch_search) && seen.insert(ch.id) {
+                    out.push(ch.clone())
+                }
+            }
+        }
+        .Favorites | .All => {
+            if !s.watch_search.trim().is_empty() {
+                for ch in s.kino_channels {
+                    if out.len() >= 8u64 { return out }
+                    if watch_matches_search(ch, s.watch_search) && seen.insert(ch.id) {
+                        out.push(ch.clone())
+                    }
+                }
+            }
+        }
+    }
+
+    // 4. Sport channels
+    for ch in s.kino_channels {
+        if out.len() >= 8u64 { return out }
+        if ch.is_sport && seen.insert(ch.id) {
+            out.push(ch.clone())
+        }
+    }
+
+    // 5. Remaining channels to fill up to 8 chips
+    for ch in s.kino_channels {
+        if out.len() >= 8u64 { return out }
+        if seen.insert(ch.id) {
+            out.push(ch.clone())
+        }
+    }
+    out
+}
+
+priv fn watch_channel_unavailable_msg(ch: sportsdesk.domain.KinoChannel) -> Msg {
+    Msg.ShowToast {
+        text: "Прямой поток «${ch.title}» недоступен — откройте канал в браузере"
+        is_error: true
+    }
+}
+
 priv fn draw_channel_tile(
     s: AppState,
     ch: sportsdesk.domain.KinoChannel,
@@ -106,8 +186,15 @@ priv fn draw_channel_tile(
         pad: ui.Insets.xy(8.0, 4.0)
     })
 
+    let has_stream = !ch.stream_url.trim().is_empty()
+    let tile_click_msg = if has_stream {
+        Msg.SelectChannel(ch.id)
+    } else {
+        watch_channel_unavailable_msg(ch)
+    }
+
     v.col_ix(idx, ui.Box { style: if is_active { active_st } else { click_st }, gap: 10.0 }) { mut v =>
-        v.on_click(Msg.SelectChannel(ch.id))
+        v.on_click(tile_click_msg)
         v.row("top", ui.Box { justify: .SpaceBetween, align: .Center, gap: 6.0 }) { mut v =>
             v.row("badges", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 6.0, align: .Center }) { mut v =>
                 if is_active {
@@ -140,16 +227,27 @@ priv fn draw_channel_tile(
         }
 
         v.row("foot", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
-            let stream_hint = if !ch.stream_url.is_empty() { "HLS готов" } else { "Онлайн-канал" }
+            let stream_hint = if has_stream { "HLS готов" } else { "Только в браузере" }
             v.text_box("sh", stream_hint, ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
-            v.button_box(
-                "play_btn",
-                if is_active { "В плеере" } else { "Смотреть" },
-                ui.Sizing.hug(),
-                ui.Sizing.hug(),
-                if is_active { prim_st } else { ghost_st },
-                Msg.SelectChannel(ch.id),
-            )
+            if has_stream {
+                v.button_box(
+                    "play_btn",
+                    if is_active { "В плеере" } else { "Смотреть" },
+                    ui.Sizing.hug(),
+                    ui.Sizing.hug(),
+                    if is_active { prim_st } else { ghost_st },
+                    Msg.SelectChannel(ch.id),
+                )
+            } else {
+                v.button_box(
+                    "open_web_btn",
+                    "В браузере",
+                    ui.Sizing.hug(),
+                    ui.Sizing.hug(),
+                    ghost_st,
+                    Msg.OpenExternalUrl(watch_browser_url_for_channel(ch)),
+                )
+            }
         }
     }
 }
@@ -185,6 +283,13 @@ priv fn draw_channel_list_row(
         pad: ui.Insets.xy(8.0, 4.0)
     })
 
+    let has_stream = !ch.stream_url.trim().is_empty()
+    let row_click_msg = if has_stream {
+        Msg.SelectChannel(ch.id)
+    } else {
+        watch_channel_unavailable_msg(ch)
+    }
+
     v.row_ix(idx, ui.Box {
         w: ui.Sizing.fill()
         style: if is_active { active_row_st } else { row_st }
@@ -192,7 +297,7 @@ priv fn draw_channel_list_row(
         align: .Center
         gap: 10.0
     }) { mut v =>
-        v.on_click(Msg.SelectChannel(ch.id))
+        v.on_click(row_click_msg)
         v.row("l", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.hug(), gap: 10.0, align: .Center }) { mut v =>
             channel_logo_badge(mut v, "ch_logo_$idx", ch.title, s.image_for_url(ch.logo_url), 28.0, p)
             v.col("t", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.hug(), gap: 1.0 }) { mut v =>
@@ -203,6 +308,9 @@ priv fn draw_channel_list_row(
                     }
                     if ch.is_sport {
                         pill_badge(mut v, "sp", "Спорт", p, .Accent)
+                    }
+                    if !has_stream {
+                        pill_badge(mut v, "nostr", "Браузер", p, .Neutral)
                     }
                 }
                 if !ch.slug.is_empty() {
@@ -219,14 +327,25 @@ priv fn draw_channel_list_row(
                 if is_fav { star_on_st } else { ghost_st },
                 Msg.ToggleChannelFavorite(ch.id),
             )
-            v.button_box(
-                "play",
-                if is_active { "В плеере" } else { "Смотреть" },
-                ui.Sizing.hug(),
-                ui.Sizing.hug(),
-                if is_active { prim_st } else { ghost_st },
-                Msg.SelectChannel(ch.id),
-            )
+            if has_stream {
+                v.button_box(
+                    "play",
+                    if is_active { "В плеере" } else { "Смотреть" },
+                    ui.Sizing.hug(),
+                    ui.Sizing.hug(),
+                    if is_active { prim_st } else { ghost_st },
+                    Msg.SelectChannel(ch.id),
+                )
+            } else {
+                v.button_box(
+                    "open_web",
+                    "В браузере",
+                    ui.Sizing.hug(),
+                    ui.Sizing.hug(),
+                    ghost_st,
+                    Msg.OpenExternalUrl(watch_browser_url_for_channel(ch)),
+                )
+            }
         }
     }
 }
@@ -315,6 +434,31 @@ priv fn draw_kino_auth_card(s: AppState, p: Palette, mut v: ui.View<Msg>) {
             )
         }
 
+        if !s.kino_auth_error.is_empty() {
+            let err_wrap_st = v.style(ui.Style {
+                bg: .Some(ui.Color.over_srgb(p.surface2, p.loss, 0.16))
+                border: .Some(ui.Color.with_alpha(p.loss, 0.45))
+                border_w: 1.0
+                radius: 10.0
+                pad: ui.Insets.xy(12.0, 8.0)
+            })
+            let err_txt_st = v.style(ui.Style {
+                color: .Some(p.loss)
+                font: ui.Font.sized(12.5, ui.FACE_MEDIUM)
+            })
+            v.row("kino_err_box", ui.Box {
+                w: ui.Sizing.fill()
+                h: ui.Sizing.hug()
+                justify: .SpaceBetween
+                align: .Center
+                gap: 10.0
+                style: err_wrap_st
+            }) { mut v =>
+                v.text_box("kino_err_txt", "Ошибка авторизации: ${s.kino_auth_error}", ui.Sizing.fill(), ui.Sizing.hug(), err_txt_st)
+                v.button_box("retry_auth", "Запросить новый код", ui.Sizing.hug(), ui.Sizing.hug(), prim_st, Msg.KinoStartAuth)
+            }
+        }
+
         if !s.kino_user_code.is_empty() {
             let verify_url = if !s.kino_verify_uri.is_empty() {
                 s.kino_verify_uri.clone()
@@ -344,7 +488,7 @@ priv fn draw_kino_auth_card(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                     Msg.OpenExternalUrl(verify_url),
                 )
                 v.button_box("poll_auth", "Проверить сейчас", ui.Sizing.hug(), ui.Sizing.hug(), prim_st, Msg.KinoPollAuth)
-                v.button_box("cancel_auth", "Отмена", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.KinoLogout)
+                v.button_box("cancel_auth", "Отмена", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.KinoCancelAuth)
             }
         } else {
             let desc = if s.secret_kino_client {
@@ -354,17 +498,20 @@ priv fn draw_kino_auth_card(s: AppState, p: Palette, mut v: ui.View<Msg>) {
             }
             v.text("desc", desc, muted_st)
             v.row("start_row", ui.Box { gap: 10.0, align: .Center }) { mut v =>
-                v.button_box(
-                    "start_auth",
-                    "Войти через KinoPub (Device Code)",
-                    ui.Sizing.hug(),
-                    ui.Sizing.hug(),
-                    prim_st,
-                    Msg.KinoStartAuth,
-                )
+                if s.kino_auth_error.is_empty() {
+                    v.button_box(
+                        "start_auth",
+                        "Войти через KinoPub (Device Code)",
+                        ui.Sizing.hug(),
+                        ui.Sizing.hug(),
+                        prim_st,
+                        Msg.KinoStartAuth,
+                    )
+                }
                 if s.kino_auth_pending {
                     pill_badge(mut v, "pend", "Ожидание кода...", p, .Warn)
                     v.button_box("poll_now", "Проверить сейчас", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.KinoPollAuth)
+                    v.button_box("cancel_pending", "Отмена", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.KinoCancelAuth)
                 }
             }
         }
@@ -438,8 +585,15 @@ priv fn draw_video_player_card(s: AppState, p: Palette, mut v: ui.View<Msg>) {
 
     let (state_lbl, state_tone) = watch_state_badge(s.video_state)
     let vol_pct = std.f64.round(ui.clamp01(s.video_volume).to_f64() * 100.0).to_u64()
+    let active_has_stream = if ch_opt is .Some(ci) {
+        !s.kino_channels[ci].stream_url.trim().is_empty()
+    } else {
+        false
+    }
     let play_msg: Msg = if s.video_playing {
         Msg.VideoStop
+    } else if ch_opt is .Some(ci) && !active_has_stream {
+        watch_channel_unavailable_msg(s.kino_channels[ci])
     } else if active_cid is .Some(cid) {
         Msg.SelectChannel(cid)
     } else {
@@ -588,13 +742,23 @@ priv fn draw_video_player_card(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                     if s.video_muted { pill_act } else { vol_step_st },
                     Msg.VideoToggleMute,
                 )
+                let vol_dn_msg = if s.video_muted {
+                    Msg.Noop
+                } else {
+                    Msg.VideoSetVolume(std.f32.clamp(s.video_volume - 0.10, 0.0, 1.0))
+                }
+                let vol_up_msg = if s.video_muted {
+                    Msg.VideoSetVolume(0.10)
+                } else {
+                    Msg.VideoSetVolume(std.f32.clamp(s.video_volume + 0.10, 0.0, 1.0))
+                }
                 v.button_box(
                     "vol_dn",
                     "−",
                     ui.Sizing.fixed(30.0),
                     ui.Sizing.hug(),
                     vol_step_st,
-                    Msg.VideoSetVolume(std.f32.clamp(s.video_volume - 0.10, 0.0, 1.0)),
+                    vol_dn_msg,
                 )
                 v.text_box("vol_val", if s.video_muted { "0%" } else { "$vol_pct%" }, ui.Sizing.fixed(40.0), ui.Sizing.hug(), mono_st)
                 v.button_box(
@@ -603,7 +767,7 @@ priv fn draw_video_player_card(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                     ui.Sizing.fixed(30.0),
                     ui.Sizing.hug(),
                     vol_step_st,
-                    Msg.VideoSetVolume(std.f32.clamp(s.video_volume + 0.10, 0.0, 1.0)),
+                    vol_up_msg,
                 )
                 v.button_box("v25", "25%", ui.Sizing.hug(), ui.Sizing.hug(), if !s.video_muted && vol_pct <= 35u64 && vol_pct > 0u64 { pill_act } else { pill_idle }, Msg.VideoSetVolume(0.25))
                 v.button_box("v50", "50%", ui.Sizing.hug(), ui.Sizing.hug(), if !s.video_muted && vol_pct > 35u64 && vol_pct <= 62u64 { pill_act } else { pill_idle }, Msg.VideoSetVolume(0.50))
@@ -688,18 +852,23 @@ pub fn draw_watch_view(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                     v.text_box("lbl", "Быстрое переключение:", ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
                     v.button_box("exit_th", "Выйти из театра (T)", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.VideoToggleTheater)
                 }
-                if !s.kino_channels.is_empty() {
-                    let lim = if s.kino_channels.len() > 8u64 { 8u64 } else { s.kino_channels.len() }
+                let theater_chs = watch_theater_channels(s)
+                if !theater_chs.is_empty() {
                     v.grid("th_chs", ui.Box { w: ui.Sizing.fill(), gap: 8.0 }, [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }]) { mut v =>
-                        for i in 0u64..lim {
-                            let is_act = if s.active_channel_id is .Some(aid) { aid == s.kino_channels[i].id } else { false }
+                        for i in 0u64..theater_chs.len() {
+                            let is_act = if s.active_channel_id is .Some(aid) { aid == theater_chs[i].id } else { false }
+                            let chip_msg = if !theater_chs[i].stream_url.trim().is_empty() {
+                                Msg.SelectChannel(theater_chs[i].id)
+                            } else {
+                                watch_channel_unavailable_msg(theater_chs[i])
+                            }
                             v.button_box(
                                 "thc$i",
-                                s.kino_channels[i].title,
+                                theater_chs[i].title,
                                 ui.Sizing.fill(),
                                 ui.Sizing.hug(),
                                 if is_act { pill_act } else { pill_idle },
-                                Msg.SelectChannel(s.kino_channels[i].id),
+                                chip_msg,
                             )
                         }
                     }

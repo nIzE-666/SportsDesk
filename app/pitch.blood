@@ -108,20 +108,18 @@ pub fn paint_pitch_base(mut c: ui.canvas.Ctx, p: Palette) {
     c.line(ui.canvas.Pt.new(x1 + goal_d, goal_y1), ui.canvas.Pt.new(x1, goal_y1), goal_st)
 }
 
-priv fn fallback_starter_pos(pos_id: u64, idx: u64, is_home: bool) -> (f64, f64) {
-    let base_x: f64 = match pos_id {
-        1u64 => 0.08
-        2u64 => 0.21
-        3u64 => 0.34
-        4u64 => 0.45
-        _ => 0.14 + (idx % 4u64).to_f64() * 0.10
-    }
-    let y: f64 = if pos_id == 1u64 {
-        0.50
-    } else {
-        0.16 + ((idx % 4u64).to_f64() / 3.0) * 0.68
-    }
-    if is_home { (base_x, y) } else { (1.0 - base_x, 1.0 - y) }
+priv fn has_valid_pitch_xy(px: f64, py: f64) -> bool {
+    std.f64.is_finite(px) && std.f64.is_finite(py) && (px > 0.0 || py > 0.0)
+}
+
+priv fn fallback_starter_pos(
+    formation: str,
+    pos_id: u64,
+    idx: u64,
+    total: u64,
+    is_home: bool,
+) -> (f64, f64) {
+    sportsdesk.domain.compute_lineup_slot_pos(formation, 0u64, pos_id, idx, total, !is_home)
 }
 
 priv fn norm_pitch_coord(v: f64) -> f64 {
@@ -132,48 +130,101 @@ priv fn norm_pitch_coord(v: f64) -> f64 {
 
 priv fn detect_lineup_coord_mode(lineups: sportsdesk.domain.MatchLineups) -> u8 {
     // 0 = single-team 0..1 scale (PitchAPI 0..100 normalized: both teams go 0=own goal .. 1=attack)
-    // 1 = already full-pitch (home <= 0.55, away >= 0.45)
+    // 1 = already full-pitch (home left half, away right half)
     // 2 = both teams in 0..0.5 half-scale
     let h_max: f64 = 0.0
-    let h_any = false
+    let h_sum_x: f64 = 0.0
+    let h_cnt: u64 = 0u64
+    let h_gk_x: Option<f64> = .None
     for i in 0u64..lineups.home_starters.len() {
         let px = lineups.home_starters[i].pitch_x
         let py = lineups.home_starters[i].pitch_y
-        if std.f64.is_finite(px) && std.f64.is_finite(py) && (px > 0.0 || py > 0.0) {
+        if has_valid_pitch_xy(px, py) {
             let nx = norm_pitch_coord(px)
             if nx > h_max { h_max = nx }
-            h_any = true
+            h_sum_x += nx
+            h_cnt += 1u64
+            if lineups.home_starters[i].position_id == 1u64 && h_gk_x.is_none() {
+                h_gk_x = .Some(nx)
+            }
         }
     }
     let a_min: f64 = 1.0
     let a_max: f64 = 0.0
-    let a_any = false
+    let a_sum_x: f64 = 0.0
+    let a_cnt: u64 = 0u64
+    let a_gk_x: Option<f64> = .None
     for i in 0u64..lineups.away_starters.len() {
         let px = lineups.away_starters[i].pitch_x
         let py = lineups.away_starters[i].pitch_y
-        if std.f64.is_finite(px) && std.f64.is_finite(py) && (px > 0.0 || py > 0.0) {
+        if has_valid_pitch_xy(px, py) {
             let nx = norm_pitch_coord(px)
             if nx < a_min { a_min = nx }
             if nx > a_max { a_max = nx }
-            a_any = true
+            a_sum_x += nx
+            a_cnt += 1u64
+            if lineups.away_starters[i].position_id == 1u64 && a_gk_x.is_none() {
+                a_gk_x = .Some(nx)
+            }
         }
     }
-    if h_any && h_max > 0.55 {
-        return 0u8
+    if h_cnt > 0u64 && a_cnt > 0u64 {
+        let h_mean = h_sum_x / h_cnt.to_f64()
+        let a_mean = a_sum_x / a_cnt.to_f64()
+        if h_gk_x is .Some(hgk) && a_gk_x is .Some(agk) && hgk < 0.25 && agk > 0.75 {
+            return 1u8
+        }
+        if h_mean < 0.45 && a_mean > 0.55 {
+            return 1u8
+        }
+        if h_max <= 0.55 && a_min >= 0.45 {
+            return 1u8
+        }
+        if h_max > 0.55 || a_max > 0.55 {
+            return 0u8
+        }
+        return 2u8
     }
-    if a_any && a_min < 0.45 && a_max > 0.55 {
-        return 0u8
+    if a_cnt > 0u64 {
+        let a_mean = a_sum_x / a_cnt.to_f64()
+        if a_gk_x is .Some(agk) && agk > 0.75 {
+            return 1u8
+        }
+        if a_min >= 0.45 {
+            return 1u8
+        }
+        if a_gk_x is .Some(agk) && agk < 0.25 && a_max > 0.55 {
+            return 0u8
+        }
+        if a_min < 0.45 && a_max > 0.55 {
+            return 0u8
+        }
+        if a_mean > 0.55 {
+            return 1u8
+        }
+        return 2u8
     }
-    if h_any && a_any && h_max <= 0.55 && a_min >= 0.45 {
-        return 1u8
+    if h_cnt > 0u64 {
+        if h_max > 0.55 {
+            return 0u8
+        }
+        return 2u8
     }
-    2u8
+    1u8
 }
 
-priv fn starter_coords(pl: sportsdesk.domain.LineupPlayer, idx: u64, is_home: bool, mode: u8) -> (f64, f64) {
-    if std.f64.is_finite(pl.pitch_x) && std.f64.is_finite(pl.pitch_y) && (pl.pitch_x > 0.0 || pl.pitch_y > 0.0) {
-        let nx = norm_pitch_coord(pl.pitch_x)
-        let ny = std.f64.clamp(norm_pitch_coord(pl.pitch_y), 0.08, 0.92)
+priv fn starter_coords(
+    orig: sportsdesk.domain.LineupPlayer,
+    laid: sportsdesk.domain.LineupPlayer,
+    formation: str,
+    idx: u64,
+    total: u64,
+    is_home: bool,
+    mode: u8,
+) -> (f64, f64) {
+    if has_valid_pitch_xy(orig.pitch_x, orig.pitch_y) {
+        let nx = norm_pitch_coord(orig.pitch_x)
+        let ny = std.f64.clamp(norm_pitch_coord(orig.pitch_y), 0.08, 0.92)
         if mode == 0u8 {
             if is_home {
                 (0.06 + nx * 0.40, ny)
@@ -187,8 +238,10 @@ priv fn starter_coords(pl: sportsdesk.domain.LineupPlayer, idx: u64, is_home: bo
         } else {
             (std.f64.clamp(1.0 - nx, 0.53, 0.95), std.f64.clamp(1.0 - ny, 0.08, 0.92))
         }
+    } else if has_valid_pitch_xy(laid.pitch_x, laid.pitch_y) {
+        (std.f64.clamp(laid.pitch_x, 0.05, 0.95), std.f64.clamp(laid.pitch_y, 0.08, 0.92))
     } else {
-        fallback_starter_pos(pl.position_id, idx, is_home)
+        fallback_starter_pos(formation, orig.position_id, idx, total, is_home)
     }
 }
 
@@ -230,6 +283,10 @@ pub fn draw_lineups_pitch<Msg>(
         "Ориентировочные составы"
     }
     let coord_mode = detect_lineup_coord_mode(lineups)
+    let home_laid = lineups.home_starters.clone()
+    let away_laid = lineups.away_starters.clone()
+    sportsdesk.domain.layout_lineup_positions(mut home_laid, lineups.home_formation, false)
+    sportsdesk.domain.layout_lineup_positions(mut away_laid, lineups.away_formation, true)
 
     v.col(key, ui.Box { w: ui.Sizing.fixed(safe_w), gap: 10.0 }) { mut v =>
         v.row("form_hdr", ui.Box { w: ui.Sizing.fixed(safe_w), justify: .SpaceBetween, align: .Center }) { mut v =>
@@ -257,14 +314,30 @@ pub fn draw_lineups_pitch<Msg>(
                 let rim = ui.Color.srgb(244u8, 246u8, 251u8, 0.92)
                 let h_lim = if lineups.home_starters.len() > 11u64 { 11u64 } else { lineups.home_starters.len() }
                 for i in 0u64..h_lim {
-                    let (nx, ny) = starter_coords(lineups.home_starters[i], i, true, coord_mode)
+                    let (nx, ny) = starter_coords(
+                        lineups.home_starters[i],
+                        home_laid[i],
+                        lineups.home_formation,
+                        i,
+                        h_lim,
+                        true,
+                        coord_mode,
+                    )
                     let pt = pitch_to_canvas(c.bounds, nx, ny)
                     let cap_hl: Option<ui.Color> = if lineups.home_starters[i].is_captain { .Some(p.warning) } else { .None }
                     paint_player_token(mut c, pt, p.team_home, rim, cap_hl)
                 }
                 let a_lim = if lineups.away_starters.len() > 11u64 { 11u64 } else { lineups.away_starters.len() }
                 for i in 0u64..a_lim {
-                    let (nx, ny) = starter_coords(lineups.away_starters[i], i, false, coord_mode)
+                    let (nx, ny) = starter_coords(
+                        lineups.away_starters[i],
+                        away_laid[i],
+                        lineups.away_formation,
+                        i,
+                        a_lim,
+                        false,
+                        coord_mode,
+                    )
                     let pt = pitch_to_canvas(c.bounds, nx, ny)
                     let cap_hl: Option<ui.Color> = if lineups.away_starters[i].is_captain { .Some(p.warning) } else { .None }
                     paint_player_token(mut c, pt, p.team_away, rim, cap_hl)
@@ -376,6 +449,37 @@ pub fn draw_shot_map<Msg>(
                 }
             }
         }
+        v.on_input { move ev =>
+            match ev.kind {
+                ui.InputKind.Down { button: .Left, .. } => {
+                    let lim = if shots.len() > 80u64 { 80u64 } else { shots.len() }
+                    let best_idx: Option<u64> = .None
+                    let best_d2: f32 = 1.0e9
+                    for i in 0u64..lim {
+                        let is_home = shots[i].team_id == home_id
+                        let sx = if !is_home && mirror_away { 1.0 - shots[i].x } else { shots[i].x }
+                        let sy = if !is_home && mirror_away { 1.0 - shots[i].y } else { shots[i].y }
+                        let pt = pitch_to_canvas(ev.rect, sx, sy)
+                        let raw_xg = shots[i].xg
+                        let xg_c = if std.f64.is_finite(raw_xg) { std.f64.clamp(raw_xg, 0.02, 0.95).to_f32() } else { 0.08 }
+                        let hit_r = std.f32.max(4.0 + xg_c * 9.5 + 10.0, 22.0)
+                        let dx = ev.x - pt.x
+                        let dy = ev.y - pt.y
+                        let d2 = dx * dx + dy * dy
+                        if d2 <= hit_r * hit_r && (best_idx.is_none() || d2 < best_d2) {
+                            best_idx = .Some(i)
+                            best_d2 = d2
+                        }
+                    }
+                    if best_idx is .Some(bi) {
+                        ui.Reply.Send(on_select(bi))
+                    } else {
+                        ui.Reply.Pass
+                    }
+                }
+                _ => ui.Reply.Pass
+            }
+        }
 
         // Selected shot detail card
         if selected_idx is .Some(si) && si < shots.len() {
@@ -396,7 +500,7 @@ pub fn draw_shot_map<Msg>(
             }
         }
 
-        // Interactive shot selector grid (4 readable chips per row, up to 16 shots)
+        // Interactive shot selector grid (4 readable chips per row, up to 16 + active >16; all <=80 clickable on pitch)
         let chip_lim = if shots.len() > 16u64 { 16u64 } else { shots.len() }
         let four_cols: [ui.GridTrack; 4] = [
             ui.GridTrack.Fr { n: 1.0 }
@@ -415,6 +519,22 @@ pub fn draw_shot_map<Msg>(
                 }
                 v.button_box("sh$i", tag, ui.Sizing.fill(), ui.Sizing.hug(), st, on_select(i))
             }
+            if selected_idx is .Some(si) && si >= chip_lim && si < shots.len() {
+                let tag = if shots[si].is_goal {
+                    "★ ${shots[si].minute}′ ${shots[si].player_name}"
+                } else {
+                    "${shots[si].minute}′ ${shots[si].player_name}"
+                }
+                v.button_box("sh_sel_$si", tag, ui.Sizing.fill(), ui.Sizing.hug(), pill_sel, on_select(si))
+            }
+        }
+        if shots.len() > chip_lim {
+            let plotted = if shots.len() > 80u64 { 80u64 } else { shots.len() }
+            v.text(
+                "shot_pitch_hint",
+                "В списке показаны первые $chip_lim из ${shots.len()} ударов — нажмите на любой из $plotted маркеров на поле для просмотра.",
+                muted_st,
+            )
         }
     }
 }
@@ -499,9 +619,9 @@ pub fn draw_tactics_board(
                 paint_pitch_base(mut c, p)
             }
 
-            // Arrows layer: cap at 75 arrows x 3 strokes = 225 strokes + <= 4 preview strokes = 229 (< 256).
+            // Arrows layer: cap at 80 arrows x 3 strokes = 240 strokes + <= 4 preview strokes = 244 (< 256).
             v.canvas_static("arrows", ui.Size { w: safe_w, h: safe_h }) { mut c =>
-                let alim = if scheme.arrows.len() > 75u64 { 75u64 } else { scheme.arrows.len() }
+                let alim = if scheme.arrows.len() > 80u64 { 80u64 } else { scheme.arrows.len() }
                 for i in 0u64..alim {
                     let fpt = pitch_to_canvas(c.bounds, scheme.arrows[i].from.x, scheme.arrows[i].from.y)
                     let tpt = pitch_to_canvas(c.bounds, scheme.arrows[i].to.x, scheme.arrows[i].to.y)

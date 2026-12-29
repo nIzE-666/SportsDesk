@@ -179,9 +179,21 @@ priv fn ht_is_favorite_match(s: AppState, m: sportsdesk.domain.Match) -> bool {
     ht_is_favorite_team(s, m.home) || ht_is_favorite_team(s, m.away)
 }
 
-priv fn ht_standing_pos(s: AppState, team_id: str) -> u64 {
+priv fn ht_standing_pos_in_comp(s: AppState, comp_id: str, team_id: str, team_name: str) -> u64 {
+    if !comp_id.is_empty() && !s.selected_comp_id.is_empty() && comp_id != s.selected_comp_id {
+        return 0u64
+    }
+    let want_key = sportsdesk.domain.normalize_club_key(team_name)
     for i in 0u64..s.standings.len() {
-        if s.standings[i].team_id == team_id { return s.standings[i].position }
+        if !team_id.is_empty() && s.standings[i].team_id == team_id {
+            return s.standings[i].position
+        }
+        if !want_key.is_empty() {
+            let row_key = sportsdesk.domain.normalize_club_key(s.standings[i].team_name)
+            if !row_key.is_empty() && row_key == want_key {
+                return s.standings[i].position
+            }
+        }
     }
     0u64
 }
@@ -191,8 +203,8 @@ priv fn ht_match_interest(
     m: sportsdesk.domain.Match,
     hidden: bool,
 ) -> sportsdesk.domain.InterestRating {
-    let hpos = ht_standing_pos(s, m.home.id)
-    let apos = ht_standing_pos(s, m.away.id)
+    let hpos = ht_standing_pos_in_comp(s, m.competition_id, m.home.id, m.home.name)
+    let apos = ht_standing_pos_in_comp(s, m.competition_id, m.away.id, m.away.name)
     let r = sportsdesk.domain.normalize_knockout_round(m.round_name)
     let is_ko = !r.is_empty()
     let is_fin = r == "final"
@@ -367,17 +379,7 @@ priv fn ht_priority_meta(pr: sportsdesk.domain.PlanPriority) -> (str, BadgeTone)
 }
 
 priv fn ht_is_favorite_plan_event(s: AppState, ev: sportsdesk.domain.PlanEvent) -> bool {
-    if ev.sport == "football" {
-        let folded_title = sportsdesk.domain.fold_text(ev.title)
-        for i in 0u64..s.settings.favorite_team_names.len() {
-            if folded_title.contains(sportsdesk.domain.fold_text(s.settings.favorite_team_names[i])) {
-                return true
-            }
-        }
-        false
-    } else {
-        !s.settings.favorite_f1_drivers.is_empty() || !s.settings.favorite_f1_teams.is_empty()
-    }
+    is_favorite_plan_event(s, ev)
 }
 
 priv fn ht_event_in_conflict(conflicts: [sportsdesk.domain.PlanConflict], ev_id: str) -> bool {
@@ -1108,7 +1110,7 @@ priv fn ht_draw_selected_day_strip(
                 pill_badge(mut v, "cnt", sportsdesk.domain.count_ru(total, "событие", "события", "событий"), p, if total > 0u64 { .Accent } else { .Neutral })
             }
             if !is_today {
-                v.button_box("sd_today", "К сегодня", ui.Sizing.hug(), ui.Sizing.hug(), btn_gho, Msg.SelectHomeDay(0))
+                v.button_box("sd_today", "К сегодня", ui.Sizing.hug(), ui.Sizing.hug(), btn_gho, Msg.ShiftHomeWeek(0))
             }
         }
 
@@ -1191,7 +1193,7 @@ pub fn draw_home_view(s: AppState, p: Palette, mut v: ui.View<Msg>) {
 
     // Filter capsule styles
     let seg_wrap_st = v.style(ui.Style {
-        bg: .Some(p.surface1)
+        bg: .Some(if p.scheme is .Dark { p.surface1 } else { p.surface2 })
         border: .Some(p.border)
         border_w: 1.0
         radius: 10.0
@@ -1210,7 +1212,7 @@ pub fn draw_home_view(s: AppState, p: Palette, mut v: ui.View<Msg>) {
     })
     let seg_idle_st = v.style(ui.Style {
         bg: .Some(ui.Color.clear())
-        hover_bg: .Some(p.surface2)
+        hover_bg: .Some(if p.scheme is .Dark { p.surface2 } else { p.surface3 })
         color: .Some(p.text_secondary)
         hover_color: .Some(p.text)
         font: ui.Font.sized(12.0, ui.FACE_MEDIUM)
@@ -1516,23 +1518,30 @@ pub fn draw_home_view(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                         } else {
                             "Последний этап"
                         }
-                        let f1_hidden = s.spoilers.is_hidden(sportsdesk.domain.f1_spoiler_key(pod_season, pod_round), s.now_ms)
+                        let f1_hidden = pod_round > 0u64 && s.spoilers.is_hidden(sportsdesk.domain.f1_spoiler_key(pod_season, pod_round), s.now_ms)
 
                         v.row("pod_hdr", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
                             v.col("pt", ui.Box { w: ui.Sizing.hug(), gap: 2.0 }) { mut v =>
                                 v.on_click(Msg.GoSection(.F1))
                                 v.text("p_lbl", "Подиум · $pod_title", sub_st)
-                                v.text("p_sub", "Сезон $pod_season · Этап $pod_round", muted_st)
+                                let pod_sub = if pod_round > 0u64 {
+                                    "Сезон $pod_season · Этап $pod_round"
+                                } else {
+                                    "Сезон $pod_season"
+                                }
+                                v.text("p_sub", pod_sub, muted_st)
                             }
-                            let sp_txt = if f1_hidden { "Показать" } else { "Скрыть" }
-                            v.button_box(
-                                "f1_sp_btn",
-                                sp_txt,
-                                ui.Sizing.hug(),
-                                ui.Sizing.hug(),
-                                btn_gho,
-                                Msg.ToggleF1Spoiler { season: pod_season.clone(), round: pod_round },
-                            )
+                            if pod_round > 0u64 {
+                                let sp_txt = if f1_hidden { "Показать" } else { "Скрыть" }
+                                v.button_box(
+                                    "f1_sp_btn",
+                                    sp_txt,
+                                    ui.Sizing.hug(),
+                                    ui.Sizing.hug(),
+                                    btn_gho,
+                                    Msg.ToggleF1Spoiler { season: pod_season.clone(), round: pod_round },
+                                )
+                            }
                         }
 
                         if f1_hidden {
@@ -1623,7 +1632,9 @@ priv fn ht_draw_my_teams_section(
     })
     let card_st = st_card(mut v, p)
 
-    let fav_count = s.settings.favorite_team_names.len() + s.settings.favorite_f1_drivers.len()
+    let fb_fav_count: u64 = if s.modules.football { s.settings.favorite_team_names.len() } else { 0u64 }
+    let f1_fav_count: u64 = if s.modules.f1 { s.settings.favorite_f1_drivers.len() } else { 0u64 }
+    let fav_count = fb_fav_count + f1_fav_count
     if fav_count == 0u64 { return }
 
     let two_cols: [ui.GridTrack; 2] = [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }]
@@ -1631,61 +1642,152 @@ priv fn ht_draw_my_teams_section(
     v.col("my_teams_card", ui.Box { w: ui.Sizing.fill(), style: card_st, gap: 12.0 }) { mut v =>
         v.text("mt_hdr", "Мои команды", sub_st)
         v.grid("mt_grid", ui.Box { w: ui.Sizing.fill(), gap: 10.0 }, two_cols) { mut v =>
-            let club_lim = if s.settings.favorite_team_names.len() > 4u64 { 4u64 } else { s.settings.favorite_team_names.len() }
-            for ci in 0u64..club_lim {
-                let cname = s.settings.favorite_team_names[ci].clone()
-                let cid = if ci < s.settings.favorite_team_ids.len() {
-                    s.settings.favorite_team_ids[ci].clone()
-                } else {
-                    ""
-                }
-                let pos = ht_standing_pos(s, cid)
-                let live_line = ""
-                let last_line = ""
-                let next_line = ""
-                for mi in 0u64..pool.len() {
-                    let is_h = (!cid.is_empty() && pool[mi].home.id == cid) || sportsdesk.domain.team_matches_favorite(pool[mi].home.name, cname)
-                    let is_a = (!cid.is_empty() && pool[mi].away.id == cid) || sportsdesk.domain.team_matches_favorite(pool[mi].away.name, cname)
-                    if !is_h && !is_a { continue }
-                    let opp = if is_h { ht_team_name(s, pool[mi].away) } else { ht_team_name(s, pool[mi].home) }
-                    if (pool[mi].phase is .Live) && live_line.is_empty() {
+            if s.modules.football {
+                let club_lim = if s.settings.favorite_team_names.len() > 4u64 { 4u64 } else { s.settings.favorite_team_names.len() }
+                for ci in 0u64..club_lim {
+                    let cname = s.settings.favorite_team_names[ci].clone()
+                    let cid = if ci < s.settings.favorite_team_ids.len() {
+                        s.settings.favorite_team_ids[ci].clone()
+                    } else {
+                        ""
+                    }
+                    let ckey = sportsdesk.domain.normalize_club_key(cname)
+                    let live_idx: Option<u64> = .None
+                    let best_fin_idx: Option<u64> = .None
+                    let best_fin_ms: i64 = -1
+                    let best_fin_date = ""
+                    let best_next_idx: Option<u64> = .None
+                    let best_next_ms: i64 = 0
+                    let club_has_hidden = false
+                    let club_in_selected_comp = false
+                    let club_seen_any_comp = false
+                    for mi in 0u64..pool.len() {
+                        let is_h = (!cid.is_empty() && pool[mi].home.id == cid)
+                            || sportsdesk.domain.team_matches_favorite(pool[mi].home.name, cname)
+                            || (!ckey.is_empty() && sportsdesk.domain.normalize_club_key(pool[mi].home.name) == ckey)
+                        let is_a = (!cid.is_empty() && pool[mi].away.id == cid)
+                            || sportsdesk.domain.team_matches_favorite(pool[mi].away.name, cname)
+                            || (!ckey.is_empty() && sportsdesk.domain.normalize_club_key(pool[mi].away.name) == ckey)
+                        if !is_h && !is_a { continue }
+                        if !pool[mi].competition_id.is_empty() {
+                            club_seen_any_comp = true
+                            if pool[mi].competition_id == s.selected_comp_id {
+                                club_in_selected_comp = true
+                            }
+                        }
+                        if pool[mi].phase is .Live || pool[mi].phase is .Finished {
+                            if s.spoilers.is_hidden(sportsdesk.domain.football_spoiler_key(pool[mi].id), s.now_ms) {
+                                club_has_hidden = true
+                            }
+                        }
+                        if (pool[mi].phase is .Live) && live_idx.is_none() {
+                            live_idx = .Some(mi)
+                        } else if pool[mi].phase is .Finished {
+                            if best_fin_idx.is_none()
+                                || pool[mi].kickoff_ms > best_fin_ms
+                                || (pool[mi].kickoff_ms == best_fin_ms
+                                    && sportsdesk.domain.cmp_str(pool[mi].date, best_fin_date) is .Greater) {
+                                best_fin_idx = .Some(mi)
+                                best_fin_ms = pool[mi].kickoff_ms
+                                best_fin_date = pool[mi].date.clone()
+                            }
+                        } else if pool[mi].phase is .Scheduled {
+                            let kms = pool[mi].kickoff_ms
+                            if best_next_idx.is_none()
+                                || (kms > 0 && (best_next_ms <= 0 || kms < best_next_ms)) {
+                                best_next_idx = .Some(mi)
+                                best_next_ms = kms
+                            }
+                        }
+                    }
+
+                    if !club_has_hidden {
+                        club_has_hidden = for mi in 0u64..s.matches.len() {
+                            if !(s.matches[mi].phase is .Live || s.matches[mi].phase is .Finished) { continue }
+                            let is_h = (!cid.is_empty() && s.matches[mi].home.id == cid)
+                                || sportsdesk.domain.team_matches_favorite(s.matches[mi].home.name, cname)
+                                || (!ckey.is_empty() && sportsdesk.domain.normalize_club_key(s.matches[mi].home.name) == ckey)
+                            let is_a = (!cid.is_empty() && s.matches[mi].away.id == cid)
+                                || sportsdesk.domain.team_matches_favorite(s.matches[mi].away.name, cname)
+                                || (!ckey.is_empty() && sportsdesk.domain.normalize_club_key(s.matches[mi].away.name) == ckey)
+                            if (is_h || is_a)
+                                && s.spoilers.is_hidden(sportsdesk.domain.football_spoiler_key(s.matches[mi].id), s.now_ms) {
+                                break true
+                            }
+                        } else {
+                            false
+                        }
+                    }
+
+                    let pos: u64 = if club_has_hidden {
+                        0u64
+                    } else if club_in_selected_comp || !club_seen_any_comp {
+                        ht_standing_pos_in_comp(s, s.selected_comp_id, cid, cname)
+                    } else {
+                        0u64
+                    }
+
+                    let live_line = if live_idx is .Some(mi) {
+                        let is_h = (!cid.is_empty() && pool[mi].home.id == cid)
+                            || sportsdesk.domain.team_matches_favorite(pool[mi].home.name, cname)
+                            || (!ckey.is_empty() && sportsdesk.domain.normalize_club_key(pool[mi].home.name) == ckey)
+                        let opp = if is_h { ht_team_name(s, pool[mi].away) } else { ht_team_name(s, pool[mi].home) }
                         let hid = s.spoilers.is_hidden(sportsdesk.domain.football_spoiler_key(pool[mi].id), s.now_ms)
                         let sc = sportsdesk.domain.mask_score(pool[mi].score_home, pool[mi].score_away, hid)
                         let mn = if pool[mi].minute.is_empty() { "LIVE" } else { "LIVE ${pool[mi].minute}" }
-                        live_line = "$mn · $sc · $opp"
-                    } else if (pool[mi].phase is .Finished) && last_line.is_empty() {
+                        "$mn · $sc · $opp"
+                    } else {
+                        ""
+                    }
+
+                    let last_line = if best_fin_idx is .Some(mi) {
+                        let is_h = (!cid.is_empty() && pool[mi].home.id == cid)
+                            || sportsdesk.domain.team_matches_favorite(pool[mi].home.name, cname)
+                            || (!ckey.is_empty() && sportsdesk.domain.normalize_club_key(pool[mi].home.name) == ckey)
+                        let opp = if is_h { ht_team_name(s, pool[mi].away) } else { ht_team_name(s, pool[mi].home) }
                         let hid = s.spoilers.is_hidden(sportsdesk.domain.football_spoiler_key(pool[mi].id), s.now_ms)
                         let sc = sportsdesk.domain.mask_score(pool[mi].score_home, pool[mi].score_away, hid)
                         let rel = ht_relative_day_label(pool[mi].kickoff_ms, today_ymd, tomorrow_ymd, yesterday_ymd, tz)
-                        last_line = "$rel · $sc · $opp"
-                    } else if (pool[mi].phase is .Scheduled) && next_line.is_empty() {
+                        "$rel · $sc · $opp"
+                    } else {
+                        ""
+                    }
+
+                    let next_line = if best_next_idx is .Some(mi) {
+                        let is_h = (!cid.is_empty() && pool[mi].home.id == cid)
+                            || sportsdesk.domain.team_matches_favorite(pool[mi].home.name, cname)
+                            || (!ckey.is_empty() && sportsdesk.domain.normalize_club_key(pool[mi].home.name) == ckey)
+                        let opp = if is_h { ht_team_name(s, pool[mi].away) } else { ht_team_name(s, pool[mi].home) }
                         let rel = ht_relative_day_label(pool[mi].kickoff_ms, today_ymd, tomorrow_ymd, yesterday_ymd, tz)
                         let hm = ht_local_hm(pool[mi].kickoff_ms, tz)
-                        next_line = "Далее · $rel $hm · $opp"
+                        "Далее · $rel $hm · $opp"
+                    } else {
+                        ""
                     }
-                }
-                let target_cid = if !cid.is_empty() { cid.clone() } else { cname.clone() }
 
-                v.row("mc_$ci", ui.Box { style: tile_st, align: .Center, gap: 12.0 }) { mut v =>
-                    v.on_click(Msg.SelectClub(.Some(target_cid)))
-                    club_crest_image(mut v, "cr", cname, s.team_image(cid, ""), 36.0, p.accent, p)
-                    v.col("info", ui.Box { w: ui.Sizing.fill(), gap: 3.0 }) { mut v =>
-                        v.row("top", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
-                            v.text_box("nm", cname, ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
-                            if pos > 0u64 {
-                                v.text_box("pos", "${pos}-е", ui.Sizing.hug(), ui.Sizing.hug(), pos_st)
+                    let target_cid = if !cid.is_empty() { cid.clone() } else { cname.clone() }
+
+                    v.row("mc_$ci", ui.Box { style: tile_st, align: .Center, gap: 12.0 }) { mut v =>
+                        v.on_click(Msg.SelectClub(.Some(target_cid)))
+                        club_crest_image(mut v, "cr", cname, s.team_image(cid, ""), 36.0, p.accent, p)
+                        v.col("info", ui.Box { w: ui.Sizing.fill(), gap: 3.0 }) { mut v =>
+                            v.row("top", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
+                                v.text_box("nm", cname, ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
+                                if pos > 0u64 {
+                                    v.text_box("pos", "${pos}-е", ui.Sizing.hug(), ui.Sizing.hug(), pos_st)
+                                }
                             }
-                        }
-                        if !live_line.is_empty() {
-                            v.text("live", live_line, live_line_st)
-                        }
-                        if !last_line.is_empty() {
-                            v.text("last", last_line, muted_st)
-                        }
-                        if !next_line.is_empty() {
-                            v.text("nxt", next_line, muted_st)
-                        } else if live_line.is_empty() && last_line.is_empty() {
-                            v.text("sub", "Избранный клуб", muted_st)
+                            if !live_line.is_empty() {
+                                v.text("live", live_line, live_line_st)
+                            }
+                            if !last_line.is_empty() {
+                                v.text("last", last_line, muted_st)
+                            }
+                            if !next_line.is_empty() {
+                                v.text("nxt", next_line, muted_st)
+                            } else if live_line.is_empty() && last_line.is_empty() {
+                                v.text("sub", "Избранный клуб", muted_st)
+                            }
                         }
                     }
                 }

@@ -181,6 +181,7 @@ pub enum PendingIoAction {
     LoadCompetition { comp_id: str }
     LoadMatchDetail { match_id: str }
     LoadPlayers { comp_id: str, recent_match_ids: Vec<str> }
+    SyncDetailContext { match_id: str, is_analysis_tab: bool, spoiler_hidden: bool }
     UnwatchMatch
     LoadF1Season { season: str }
     LoadF1Round { season: str, round: u64, force: bool }
@@ -293,6 +294,7 @@ pub struct AppState {
     pub f1_results: Vec<sportsdesk.domain.F1RaceResultRow> = []
     pub f1_latest_results: Vec<sportsdesk.domain.F1RaceResultRow> = []
     pub f1_latest_round: u64 = 0u64
+    pub f1_results_loaded_round: u64 = 0u64
     pub f1_session_loaded_round: u64 = 0u64
     pub f1_laps: Vec<sportsdesk.domain.F1LapPoint> = []
     pub f1_stints: Vec<sportsdesk.domain.F1Stint> = []
@@ -324,6 +326,7 @@ pub struct AppState {
     pub video_state: VideoPlaybackState = .Idle
     pub video_preset: str = "smooth"
     pub video_volume: f32 = 0.85
+    pub video_last_audible_volume: f64 = 0.85
     pub video_muted: bool = false
     pub video_theater: bool = false
     pub video_pip: bool = false
@@ -333,6 +336,7 @@ pub struct AppState {
     pub kino_user_code: str = ""
     pub kino_verify_uri: str = ""
     pub kino_auth_pending: bool = false
+    pub kino_auth_error: str = ""
 
     // Persisted auxiliary profile fields preserved across round-trips
     pub favorite_players: Vec<str> = []
@@ -343,6 +347,9 @@ pub struct AppState {
     pub backup_last_file: str = ""
     pub raw_extra_keys: Vec<(str, str)> = []
     pub has_bootstrapped: bool = false
+    pub profile_gen: u64 = 0u64
+    pub detail_context_dirty: bool = false
+    pub pending_pre_bootstrap_dirty: bool = false
 
     // Tactics interaction state
     pub selected_scheme_id: str = ""
@@ -363,7 +370,11 @@ pub struct AppState {
     pub input_update_endpoint: str = ""
     pub input_fav_team: str = ""
     pub input_fav_driver: str = ""
+    pub input_quiet_start: str = "23:00"
+    pub input_quiet_end: str = "08:00"
     pub update_status: str = ""
+    pub update_download_url: str = ""
+    pub update_notes: str = ""
 
     // Search index, pending I/O queue, and runtime status flags
     pub search_index: sportsdesk.domain.SearchIndex = sportsdesk.domain.SearchIndex.with_builtins()
@@ -451,6 +462,9 @@ pub enum Msg {
     SelectShot(Option<u64>)
     SelectMomentumMinute(u64)
     ToggleFootballSpoiler(str)
+    RemoveSpoilerKey(str)
+    RevealAllCompetitionSpoilers(str)
+    RevealAllF1SeasonSpoilers(str)
 
     // Formula 1
     SelectF1Season(str)
@@ -479,8 +493,10 @@ pub enum Msg {
     VideoSetPreset(str)
     VideoToggleTheater
     VideoTogglePip
+    ExpandFromPip
     VideoStateChanged { state: VideoPlaybackState, error: str }
     KinoStartAuth
+    KinoCancelAuth
     KinoPollAuth
     KinoAuthCodeReceived { device_code: str, user_code: str, verify_uri: str }
     KinoAuthSucceeded
@@ -533,6 +549,8 @@ pub enum Msg {
     // Interactive Tactics Board
     SelectTacticScheme(str)
     CreateSchemeFromCurrentMatch
+    CreateBlankTacticScheme
+    SwapTacticSub { bench_key: str, pitch_key: Option<str> }
     SelectTacticPlayer(Option<str>)
     MoveTacticPlayer { key: str, pos: Option<sportsdesk.domain.PitchPoint> }
     ToggleTacticArrowMode
@@ -651,6 +669,7 @@ pub enum Msg {
         results: Vec<sportsdesk.domain.F1RaceResultRow>
     }
     F1SeasonExtendedLoaded {
+        season: str = ""
         calendar: Vec<sportsdesk.domain.F1RaceWeekend>
         drivers: Vec<sportsdesk.domain.F1DriverStanding>
         constructors: Vec<sportsdesk.domain.F1ConstructorStanding>
@@ -662,23 +681,28 @@ pub enum Msg {
         stale: bool
     }
     F1RoundLoaded {
+        season: str = ""
         round: u64
         results: Vec<sportsdesk.domain.F1RaceResultRow>
         qualifying: Vec<sportsdesk.domain.F1QualifyingRow>
         sprint: Vec<sportsdesk.domain.F1RaceResultRow>
     }
     F1TelemetryLoaded {
+        season: str = ""
+        round: u64 = 0u64
         laps: Vec<sportsdesk.domain.F1LapPoint>
         stints: Vec<sportsdesk.domain.F1Stint>
         pits: Vec<sportsdesk.domain.F1PitStop>
     }
     F1SessionLoaded {
+        season: str = ""
+        round: u64 = 0u64
         laps: Vec<sportsdesk.domain.F1LapPoint>
         stints: Vec<sportsdesk.domain.F1Stint>
         pits: Vec<sportsdesk.domain.F1PitStop>
         drivers: Vec<sportsdesk.domain.F1OpenF1Driver>
     }
-    DiaryImported { diary: sportsdesk.domain.DiaryStore }
+    DiaryImported { diary: sportsdesk.domain.DiaryStore, profile_gen: u64 = 0u64 }
     BackupFolderPicked { folder: str }
     BackupMetaUpdated { last_at: i64, last_file: str }
     HotkeyRegisterResult { ok: bool, shortcut: str }
@@ -686,6 +710,7 @@ pub enum Msg {
     SecretsStatusLoaded { pitch: bool, kino: bool, kino_client: bool }
     FfmpegStatusLoaded(bool)
     UpdateStatusReceived(str)
+    UpdateInfoReceived { status: str, download_url: str, notes: str }
     EscapePressed
     Noop
 }
@@ -1091,16 +1116,18 @@ pub fn AppState.comp_matches(s: AppState, comp_id: str) -> Vec<sportsdesk.domain
     out
 }
 
-/// Returns true iff any F1 round in `season` currently has an active (unexpired) spoiler mask.
+/// Returns true iff any F1 round (`round > 0`) in `season` currently has an active (unexpired) spoiler mask.
 pub fn AppState.f1_any_round_hidden_in_season(s: AppState, season: str) -> bool {
     let seas = season.trim()
     if seas.is_empty() { return false }
     let prefix_pipe = "f1:$seas|"
-    let prefix_colon = "f1:$seas:"
     for e in s.spoilers.entries {
-        if (e.key.starts_with(prefix_pipe) || e.key.starts_with(prefix_colon))
-            && s.spoilers.is_hidden(e.key, s.now_ms)
-        {
+        let norm = sportsdesk.domain.normalize_spoiler_key(e.key)
+        if !norm.starts_with(prefix_pipe) { continue }
+        let tail_v: view str = norm[prefix_pipe.len()..]
+        let rnd = (try std.num.parse_u64(tail_v.to_owned().trim())).ok() ?? 0u64
+        if rnd == 0u64 { continue }
+        if s.spoilers.is_hidden(e.key, s.now_ms) {
             return true
         }
     }
@@ -1121,14 +1148,36 @@ pub fn AppState.drain_pending_actions(mut s: AppState) -> Vec<PendingIoAction> {
     std.mem.replace(mut s.pending_actions, [])
 }
 
+priv fn search_builtin_item_allowed(s: AppState, item: sportsdesk.domain.SearchItem) -> bool {
+    match item.kind {
+        "section" => match item.target_id {
+            "home" => s.modules.home
+            "football" | "football.matches" | "football.live" | "football.players" => s.modules.football
+            "f1" | "f1.calendar" | "f1.standings" | "f1.analysis" => s.modules.f1
+            "watch" => s.modules.watch
+            "my.diary" => s.modules.diary
+            "my.games" => s.modules.games || s.modules.predictions
+            "my.schemes" => s.modules.tactics
+            _ => true
+        }
+        "competition" => state_comp_enabled(s, item.target_id)
+        _ => true
+    }
+}
+
 priv fn index_match_list(
+    s: AppState,
     mut idx: sportsdesk.domain.SearchIndex,
     matches: [sportsdesk.domain.Match],
     tz: str,
     mut seen_matches: Set<str>,
     mut seen_clubs: Set<str>,
 ) {
+    if !s.modules.football { return }
     for m in matches {
+        if !m.competition_id.is_empty() && !state_comp_enabled(s, m.competition_id) {
+            continue
+        }
         if !m.id.is_empty() && seen_matches.insert(m.id.clone()) {
             let sub = if m.kickoff_ms > 0 {
                 let dt = sportsdesk.domain.format_local_day_time(m.kickoff_ms, tz)
@@ -1172,49 +1221,64 @@ priv fn index_match_list(
 }
 
 /// Rebuilds the `Ctrl+K` Global Search index from builtins plus loaded matches (`all_matches` + `matches`),
-/// clubs, players, Formula 1 drivers, and TV channels.
+/// clubs, players, Formula 1 drivers, and TV channels — strictly honoring `s.modules` & `disabled_leagues`.
 pub fn rebuild_search_index(mut s: AppState) {
-    let idx = sportsdesk.domain.SearchIndex.with_builtins()
+    let raw_builtins = sportsdesk.domain.SearchIndex.with_builtins()
+    let filtered_builtins: Vec<sportsdesk.domain.SearchItem> = []
+    for item in move raw_builtins.items {
+        if search_builtin_item_allowed(s, item) {
+            filtered_builtins.push(move item)
+        }
+    }
+    let idx = sportsdesk.domain.SearchIndex { items: filtered_builtins }
     let seen_matches: Set<str> = Set.new()
     let seen_clubs: Set<str> = Set.new()
 
-    index_match_list(mut idx, s.all_matches.view_of(), s.settings.timezone, mut seen_matches, mut seen_clubs)
-    index_match_list(mut idx, s.matches.view_of(), s.settings.timezone, mut seen_matches, mut seen_clubs)
+    if s.modules.football {
+        index_match_list(s, mut idx, s.all_matches.view_of(), s.settings.timezone, mut seen_matches, mut seen_clubs)
+        index_match_list(s, mut idx, s.matches.view_of(), s.settings.timezone, mut seen_matches, mut seen_clubs)
 
-    for pl in s.players {
-        idx.add_item(sportsdesk.domain.SearchItem {
-            key: "player:${pl.player_id}"
-            kind: "player"
-            title: pl.name.clone()
-            subtitle: "${pl.team_name} · ${pl.goals}Г ${pl.assists}П"
-            aliases: "${pl.name} ${pl.team_name}"
-            target_id: pl.player_id.clone()
-            secondary_id: pl.team_id.clone()
-        })
+        if state_comp_enabled(s, s.selected_comp_id) {
+            for pl in s.players {
+                idx.add_item(sportsdesk.domain.SearchItem {
+                    key: "player:${pl.player_id}"
+                    kind: "player"
+                    title: pl.name.clone()
+                    subtitle: "${pl.team_name} · ${pl.goals}Г ${pl.assists}П"
+                    aliases: "${pl.name} ${pl.team_name}"
+                    target_id: pl.player_id.clone()
+                    secondary_id: pl.team_id.clone()
+                })
+            }
+        }
     }
 
-    for d in s.f1_drivers {
-        idx.add_item(sportsdesk.domain.SearchItem {
-            key: "f1_driver:${d.driver_id}"
-            kind: "f1_driver"
-            title: d.full_name.clone()
-            subtitle: "Формула 1 · ${d.constructor_name}"
-            aliases: "${d.code} ${d.driver_id} ${d.constructor_name}"
-            target_id: d.driver_id.clone()
-            secondary_id: d.constructor_id.clone()
-        })
+    if s.modules.f1 {
+        for d in s.f1_drivers {
+            idx.add_item(sportsdesk.domain.SearchItem {
+                key: "f1_driver:${d.driver_id}"
+                kind: "f1_driver"
+                title: d.full_name.clone()
+                subtitle: "Формула 1 · ${d.constructor_name}"
+                aliases: "${d.code} ${d.driver_id} ${d.constructor_name}"
+                target_id: d.driver_id.clone()
+                secondary_id: d.constructor_id.clone()
+            })
+        }
     }
 
-    for ch in s.kino_channels {
-        idx.add_item(sportsdesk.domain.SearchItem {
-            key: "channel:${ch.id}"
-            kind: "channel"
-            title: ch.title.clone()
-            subtitle: "Смотреть · ТВ-канал"
-            aliases: "${ch.title} ${ch.slug}"
-            target_id: "${ch.id}"
-            secondary_id: ""
-        })
+    if s.modules.watch {
+        for ch in s.kino_channels {
+            idx.add_item(sportsdesk.domain.SearchItem {
+                key: "channel:${ch.id}"
+                kind: "channel"
+                title: ch.title.clone()
+                subtitle: "Смотреть · ТВ-канал"
+                aliases: "${ch.title} ${ch.slug}"
+                target_id: "${ch.id}"
+                secondary_id: ""
+            })
+        }
     }
 
     s.search_index = idx
@@ -1350,6 +1414,7 @@ pub fn AppState.initial_demo() -> AppState {
         f1_results: f1_results.clone()
         f1_latest_results: f1_results
         f1_latest_round: 4u64
+        f1_results_loaded_round: 4u64
         f1_session_loaded_round: 4u64
         f1_laps: demo.f1_laps
         f1_stints: demo.f1_stints
@@ -1376,12 +1441,19 @@ pub fn AppState.initial_demo() -> AppState {
 // Reducer Helpers
 // ---------------------------------------------------------------------------
 
+priv fn queue_save_profile(mut s: AppState) {
+    if !s.has_bootstrapped {
+        s.pending_pre_bootstrap_dirty = true
+    }
+    s.pending_actions.push(PendingIoAction.SaveProfile)
+}
+
 priv fn sync_settings_from_subconfigs(mut s: AppState) {
     s.settings.modules = s.modules
     s.settings.atmosphere = s.atmosphere.clone()
     s.settings.notifications = s.policy.clone()
     s.settings.onboarding = s.onboarding
-    s.pending_actions.push(PendingIoAction.SaveProfile)
+    queue_save_profile(mut s)
 }
 
 /// Formats UTC epoch milliseconds into `"YYYY-MM-DD"`.
@@ -1613,138 +1685,45 @@ priv fn default_football_season(s: AppState) -> str {
     if !picked.is_empty() { picked } else { "2026/2027" }
 }
 
-priv fn team_entry_matches(
-    id: str,
-    name: str,
-    q: str,
-    q_low: str,
-    q_fold: str,
-    q_norm: str,
-) -> bool {
+priv struct TeamQuery {
+    raw: str
+    lower: str
+    folded: str
+    norm: str
+}
+
+priv fn make_team_query(query: str) -> TeamQuery {
+    let raw = query.trim()
+    TeamQuery {
+        raw: raw.clone()
+        lower: sportsdesk.domain.ascii_lower(raw)
+        folded: sportsdesk.domain.fold_text(raw)
+        norm: sportsdesk.domain.normalize_club_key(raw)
+    }
+}
+
+priv fn team_entry_matches(id: str, name: str, q: TeamQuery) -> bool {
     let tid = id.trim()
-    if !tid.is_empty() && (tid == q || sportsdesk.domain.ascii_lower(tid) == q_low) {
+    if !tid.is_empty() && (tid == q.raw || sportsdesk.domain.ascii_lower(tid) == q.lower) {
         return true
     }
     let tnm = name.trim()
     if tnm.is_empty() { return false }
-    if !q_fold.is_empty() && sportsdesk.domain.fold_text(tnm) == q_fold {
+    if !q.folded.is_empty() && sportsdesk.domain.fold_text(tnm) == q.folded {
         return true
     }
-    if sportsdesk.domain.team_matches_favorite(tnm, q) {
+    if sportsdesk.domain.team_matches_favorite(tnm, q.raw) {
         return true
     }
-    !q_norm.is_empty() && sportsdesk.domain.normalize_club_key(tnm) == q_norm
+    !q.norm.is_empty() && sportsdesk.domain.normalize_club_key(tnm) == q.norm
 }
 
 priv fn resolve_canonical_team(s: AppState, query: str) -> (str, str) {
-    let q = query.trim()
-    let q_low = sportsdesk.domain.ascii_lower(q)
-    let q_fold = sportsdesk.domain.fold_text(q)
-    let q_norm = sportsdesk.domain.normalize_club_key(q)
-
-    let cat_idx: Option<u64> = .None
-    for i in 0u64..s.settings.team_catalogue.len() {
-        if team_entry_matches(
-            s.settings.team_catalogue[i].id,
-            s.settings.team_catalogue[i].name,
-            q,
-            q_low,
-            q_fold,
-            q_norm,
-        ) {
-            cat_idx = .Some(i)
-            break
-        }
+    let tq = make_team_query(query)
+    if try_resolve_known_team(s, tq.raw) is .Some(found) {
+        return found
     }
-    if cat_idx is .Some(i) {
-        let tid = s.settings.team_catalogue[i].id.trim()
-        let tnm = s.settings.team_catalogue[i].name.trim()
-        return (if tid.is_empty() { q_norm } else { tid }, if tnm.is_empty() { q } else { tnm })
-    }
-
-    let all_idx: Option<(u64, bool)> = .None
-    for i in 0u64..s.all_matches.len() {
-        if team_entry_matches(
-            s.all_matches[i].home.id,
-            s.all_matches[i].home.name,
-            q,
-            q_low,
-            q_fold,
-            q_norm,
-        ) {
-            all_idx = .Some((i, true))
-            break
-        }
-        if team_entry_matches(
-            s.all_matches[i].away.id,
-            s.all_matches[i].away.name,
-            q,
-            q_low,
-            q_fold,
-            q_norm,
-        ) {
-            all_idx = .Some((i, false))
-            break
-        }
-    }
-    if all_idx is .Some((i, is_home)) {
-        let tid = if is_home { s.all_matches[i].home.id.trim() } else { s.all_matches[i].away.id.trim() }
-        let tnm = if is_home { s.all_matches[i].home.name.trim() } else { s.all_matches[i].away.name.trim() }
-        return (if tid.is_empty() { q_norm } else { tid }, if tnm.is_empty() { q } else { tnm })
-    }
-
-    let m_idx: Option<(u64, bool)> = .None
-    for i in 0u64..s.matches.len() {
-        if team_entry_matches(
-            s.matches[i].home.id,
-            s.matches[i].home.name,
-            q,
-            q_low,
-            q_fold,
-            q_norm,
-        ) {
-            m_idx = .Some((i, true))
-            break
-        }
-        if team_entry_matches(
-            s.matches[i].away.id,
-            s.matches[i].away.name,
-            q,
-            q_low,
-            q_fold,
-            q_norm,
-        ) {
-            m_idx = .Some((i, false))
-            break
-        }
-    }
-    if m_idx is .Some((i, is_home)) {
-        let tid = if is_home { s.matches[i].home.id.trim() } else { s.matches[i].away.id.trim() }
-        let tnm = if is_home { s.matches[i].home.name.trim() } else { s.matches[i].away.name.trim() }
-        return (if tid.is_empty() { q_norm } else { tid }, if tnm.is_empty() { q } else { tnm })
-    }
-
-    let st_idx: Option<u64> = .None
-    for i in 0u64..s.standings.len() {
-        if team_entry_matches(
-            s.standings[i].team_id,
-            s.standings[i].team_name,
-            q,
-            q_low,
-            q_fold,
-            q_norm,
-        ) {
-            st_idx = .Some(i)
-            break
-        }
-    }
-    if st_idx is .Some(i) {
-        let tid = s.standings[i].team_id.trim()
-        let tnm = s.standings[i].team_name.trim()
-        return (if tid.is_empty() { q_norm } else { tid }, if tnm.is_empty() { q } else { tnm })
-    }
-
-    (q_norm, q)
+    (tq.norm, tq.raw)
 }
 
 priv fn activate_channel(mut s: AppState, cid: u64) {
@@ -1757,7 +1736,7 @@ priv fn activate_channel(mut s: AppState, cid: u64) {
         }
     }
     s.watch_recents = next_rec
-    s.pending_actions.push(PendingIoAction.SaveProfile)
+    queue_save_profile(mut s)
     let found_idx: Option<u64> = .None
     for i in 0u64..s.kino_channels.len() {
         if s.kino_channels[i].id == cid {
@@ -1938,6 +1917,541 @@ priv fn pseudo_unit_random(now_ms: i64, now_ns: u64, rounds: u64) -> f64 {
     bits.to_f64() / 65536.0
 }
 
+priv fn sync_selected_match_detail_context(mut s: AppState) {
+    if s.selected_match_id is .Some(mid) {
+        let is_analysis_tab = s.match_detail_tab is .Analysis
+        let spoiler_hidden = s.spoilers.is_hidden(
+            sportsdesk.domain.football_spoiler_key(mid),
+            s.now_ms,
+        )
+        s.detail_context_dirty = true
+        s.pending_actions.push(PendingIoAction.SyncDetailContext {
+            match_id: mid.clone()
+            is_analysis_tab
+            spoiler_hidden
+        })
+    }
+}
+
+priv fn clear_selected_match(mut s: AppState) {
+    if s.selected_match_id.is_some() {
+        s.selected_match_id = .None
+        reset_match_detail_transient(mut s)
+        s.detail_context_dirty = true
+        s.pending_actions.push(PendingIoAction.SyncDetailContext {
+            match_id: ""
+            is_analysis_tab: false
+            spoiler_hidden: false
+        })
+        s.pending_actions.push(PendingIoAction.UnwatchMatch)
+    }
+}
+
+priv fn section_is_enabled(s: AppState, sec: Section) -> bool {
+    match sec {
+        .Home => s.modules.home
+        .Today => true
+        .Football => s.modules.football
+        .F1 => s.modules.f1
+        .Watch => s.modules.watch
+        .My => true
+        .Settings => true
+    }
+}
+
+priv fn first_enabled_comp_id(s: AppState) -> Option<str> {
+    for c in sportsdesk.domain.all_competitions() {
+        if state_comp_enabled(s, c.id) {
+            return .Some(c.id.clone())
+        }
+    }
+    .None
+}
+
+priv fn switch_away_from_disabled_comp(mut s: AppState) {
+    if state_comp_enabled(s, s.selected_comp_id) { return }
+    if first_enabled_comp_id(s) is .Some(next_cid) {
+        s.selected_comp_id = next_cid.clone()
+        s.settings.selected_league = next_cid.clone()
+        s.matches = []
+        s.standings = []
+        s.players = []
+        s.player_form = []
+        s.selected_player_id = .None
+        s.compare_player_id = .None
+        s.selected_club_id = .None
+        if s.football_tab is .Bracket && !is_cup_competition_id(next_cid) {
+            s.football_tab = .Matches
+        }
+        recompute_live_and_standings(mut s)
+        s.pending_actions.push(PendingIoAction.LoadCompetition { comp_id: next_cid })
+    }
+}
+
+priv fn reset_watch_video_state(mut s: AppState) {
+    s.video_playing = false
+    s.video_state = .Idle
+    s.video_theater = false
+    s.video_pip = false
+    s.video_error = ""
+    s.pending_actions.push(PendingIoAction.VideoStop)
+}
+
+priv fn clear_kino_device_auth_fields(mut s: AppState) {
+    s.kino_device_code = ""
+    s.kino_user_code = ""
+    s.kino_verify_uri = ""
+    s.kino_auth_pending = false
+    s.kino_auth_poll_countdown_s = 0u64
+    s.kino_last_poll_ms = 0
+}
+
+priv fn is_demo_team_id(tid: str) -> bool {
+    let t = tid.trim()
+    t.starts_with("t_") && t.len() <= 6u64
+}
+
+priv fn try_resolve_known_team(s: AppState, query: str) -> Option<(str, str)> {
+    let tq = make_team_query(query)
+    if tq.raw.is_empty() { return .None }
+
+    for i in 0u64..s.settings.team_catalogue.len() {
+        if team_entry_matches(s.settings.team_catalogue[i].id, s.settings.team_catalogue[i].name, tq) {
+            let tid = s.settings.team_catalogue[i].id.trim()
+            let tnm = s.settings.team_catalogue[i].name.trim()
+            if !tid.is_empty() || !tnm.is_empty() {
+                return .Some((if tid.is_empty() { tq.norm } else { tid }, if tnm.is_empty() { tq.raw } else { tnm }))
+            }
+        }
+    }
+    for i in 0u64..s.all_matches.len() {
+        if team_entry_matches(s.all_matches[i].home.id, s.all_matches[i].home.name, tq) {
+            let tid = s.all_matches[i].home.id.trim()
+            let tnm = s.all_matches[i].home.name.trim()
+            return .Some((if tid.is_empty() { tq.norm } else { tid }, if tnm.is_empty() { tq.raw } else { tnm }))
+        }
+        if team_entry_matches(s.all_matches[i].away.id, s.all_matches[i].away.name, tq) {
+            let tid = s.all_matches[i].away.id.trim()
+            let tnm = s.all_matches[i].away.name.trim()
+            return .Some((if tid.is_empty() { tq.norm } else { tid }, if tnm.is_empty() { tq.raw } else { tnm }))
+        }
+    }
+    for i in 0u64..s.matches.len() {
+        if team_entry_matches(s.matches[i].home.id, s.matches[i].home.name, tq) {
+            let tid = s.matches[i].home.id.trim()
+            let tnm = s.matches[i].home.name.trim()
+            return .Some((if tid.is_empty() { tq.norm } else { tid }, if tnm.is_empty() { tq.raw } else { tnm }))
+        }
+        if team_entry_matches(s.matches[i].away.id, s.matches[i].away.name, tq) {
+            let tid = s.matches[i].away.id.trim()
+            let tnm = s.matches[i].away.name.trim()
+            return .Some((if tid.is_empty() { tq.norm } else { tid }, if tnm.is_empty() { tq.raw } else { tnm }))
+        }
+    }
+    for i in 0u64..s.standings.len() {
+        if team_entry_matches(s.standings[i].team_id, s.standings[i].team_name, tq) {
+            let tid = s.standings[i].team_id.trim()
+            let tnm = s.standings[i].team_name.trim()
+            return .Some((if tid.is_empty() { tq.norm } else { tid }, if tnm.is_empty() { tq.raw } else { tnm }))
+        }
+    }
+    .None
+}
+
+priv fn resolve_known_team_name_by_id(s: AppState, team_id: str) -> str {
+    let tid = team_id.trim()
+    if tid.is_empty() { return "" }
+    for t in s.settings.team_catalogue {
+        if t.id == tid && !t.name.trim().is_empty() { return t.name.trim() }
+    }
+    for m in s.all_matches {
+        if m.home.id == tid && !m.home.name.trim().is_empty() { return m.home.name.trim() }
+        if m.away.id == tid && !m.away.name.trim().is_empty() { return m.away.name.trim() }
+    }
+    for m in s.matches {
+        if m.home.id == tid && !m.home.name.trim().is_empty() { return m.home.name.trim() }
+        if m.away.id == tid && !m.away.name.trim().is_empty() { return m.away.name.trim() }
+    }
+    for r in s.standings {
+        if r.team_id == tid && !r.team_name.trim().is_empty() { return r.team_name.trim() }
+    }
+    ""
+}
+
+priv fn fav_pair_matches(pair: (str, str), target_id: str, target_name: str) -> bool {
+    let fid = pair.0
+    let fnm = pair.1
+    let tid = target_id.trim()
+    let tnm = target_name.trim()
+    if !tid.is_empty() && !fid.is_empty() && fid == tid {
+        return true
+    }
+    if !tnm.is_empty() && !fnm.is_empty() {
+        if sportsdesk.domain.team_matches_favorite(fnm, tnm) {
+            return true
+        }
+        let n1 = sportsdesk.domain.normalize_club_key(fnm)
+        let n2 = sportsdesk.domain.normalize_club_key(tnm)
+        if !n1.is_empty() && n1 == n2 {
+            return true
+        }
+    }
+    if !tid.is_empty() && !fnm.is_empty() {
+        let n1 = sportsdesk.domain.normalize_club_key(fnm)
+        let n2 = sportsdesk.domain.normalize_club_key(tid)
+        if !n1.is_empty() && n1 == n2 {
+            return true
+        }
+    }
+    false
+}
+
+priv fn align_favorite_team_pairs(
+    s: AppState,
+    old_ids: Vec<str>,
+    old_names: Vec<str>,
+) -> Vec<(str, str)> {
+    let pairs: Vec<(str, str)> = []
+    let used_names: Vec<bool> = Vec.filled<bool>(old_names.len(), false)
+    let same_len = old_ids.len() == old_names.len()
+
+    for i in 0u64..old_ids.len() {
+        let fid = old_ids[i].trim()
+        if fid.is_empty() { continue }
+        let known_nm = resolve_known_team_name_by_id(s, fid)
+        let matched_nm = ""
+
+        // Prefer matching an unused name in old_names by resolved name or normalized key.
+        for j in 0u64..old_names.len() {
+            if used_names[j] { continue }
+            let cand = old_names[j].trim()
+            if cand.is_empty() { continue }
+            let by_known = !known_nm.is_empty() && sportsdesk.domain.team_matches_favorite(cand, known_nm)
+            let by_id = sportsdesk.domain.normalize_club_key(cand) == sportsdesk.domain.normalize_club_key(fid)
+                && !sportsdesk.domain.normalize_club_key(cand).is_empty()
+            if by_known || by_id {
+                matched_nm = cand
+                used_names[j] = true
+                break
+            }
+        }
+        if matched_nm.is_empty() && same_len && i < old_names.len() && !used_names[i] {
+            let cand = old_names[i].trim()
+            if !cand.is_empty() {
+                matched_nm = cand
+                used_names[i] = true
+            }
+        }
+        let eff_nm = if !matched_nm.is_empty() {
+            matched_nm
+        } else if !known_nm.is_empty() {
+            known_nm
+        } else {
+            fid.clone()
+        }
+        let dup = for p in pairs {
+            if fav_pair_matches(p, fid, eff_nm) { break true }
+        } else {
+            false
+        }
+        if !dup {
+            pairs.push((fid, eff_nm))
+        }
+    }
+
+    for j in 0u64..old_names.len() {
+        if used_names[j] { continue }
+        let nm = old_names[j].trim()
+        if nm.is_empty() { continue }
+        let norm = sportsdesk.domain.normalize_club_key(nm)
+        if norm.is_empty() { continue }
+        let dup = for p in pairs {
+            if fav_pair_matches(p, "", nm) { break true }
+        } else {
+            false
+        }
+        if !dup {
+            let (cid, cname) = resolve_canonical_team(s, nm)
+            let eff_id = if !cid.is_empty() { cid } else { norm }
+            let eff_nm = if !cname.is_empty() { cname } else { nm }
+            pairs.push((eff_id, eff_nm))
+        }
+    }
+    pairs
+}
+
+priv fn is_diary_entry_spoiler_masked(s: AppState, e: sportsdesk.domain.DiaryEntry) -> bool {
+    if e.sport == "football" && !e.ref_match_id.is_empty() {
+        return s.spoilers.is_hidden(
+            sportsdesk.domain.football_spoiler_key(e.ref_match_id),
+            s.now_ms,
+        )
+    }
+    if e.sport == "f1" && !e.season.is_empty() && e.ref_f1_round > 0u64 {
+        return s.spoilers.is_hidden(
+            sportsdesk.domain.f1_spoiler_key(e.season, e.ref_f1_round),
+            s.now_ms,
+        )
+    }
+    false
+}
+
+priv fn match_involves_fav_team(s: AppState, m: sportsdesk.domain.Match) -> bool {
+    for fid in s.settings.favorite_team_ids {
+        let f = fid.trim()
+        if !f.is_empty() && (m.home.id == f || m.away.id == f) {
+            return true
+        }
+    }
+    for fnm in s.settings.favorite_team_names {
+        let f = fnm.trim()
+        if !f.is_empty()
+            && (sportsdesk.domain.team_matches_favorite(m.home.name, f)
+                || sportsdesk.domain.team_matches_favorite(m.away.name, f))
+        {
+            return true
+        }
+    }
+    false
+}
+
+/// Returns true iff a planner event matches the user's favorite football teams or F1 favorites.
+pub fn is_favorite_plan_event(s: AppState, ev: sportsdesk.domain.PlanEvent) -> bool {
+    if ev.sport == "football" {
+        if ev.id.starts_with("football:") {
+            let mid_v: view str = ev.id[9..]
+            let mid = mid_v.to_owned()
+            if find_match_anywhere(s, mid) is .Some(m) {
+                return match_involves_fav_team(s, m)
+            }
+        }
+        for part in ev.title.split("—") {
+            let p_trim = part.trim()
+            if p_trim.is_empty() { continue }
+            for fnm in s.settings.favorite_team_names {
+                if !fnm.trim().is_empty() && sportsdesk.domain.team_matches_favorite(p_trim, fnm) {
+                    return true
+                }
+            }
+        }
+        false
+    } else {
+        !s.settings.favorite_f1_drivers.is_empty() || !s.settings.favorite_f1_teams.is_empty()
+    }
+}
+
+priv fn is_calendar_year_comp(comp_id: str) -> bool {
+    let cid = comp_id.trim()
+    cid == "l_0eg6C9" || cid == "l_1XLtP0"
+}
+
+priv fn normalize_offline_season_for_comp(comp_id: str, current: str, now_ms: i64) -> str {
+    let cur = current.trim()
+    if is_calendar_year_comp(comp_id) {
+        if !cur.is_empty() && !cur.contains("/") && cur.len() == 4u64 {
+            return cur
+        }
+        if now_ms > 0 {
+            let s = sportsdesk.domain.competition_season_param(comp_id, now_ms)
+            if !s.is_empty() { return s }
+        }
+        "2026"
+    } else {
+        if !cur.is_empty() && cur.contains("/") {
+            return cur
+        }
+        if now_ms > 0 {
+            let s = sportsdesk.domain.competition_season_param(comp_id, now_ms)
+            if !s.is_empty() && s.contains("/") { return s }
+        }
+        "2025/2026"
+    }
+}
+
+priv fn state_f1_driver_number(
+    drv: sportsdesk.domain.F1DriverStanding,
+    season: str,
+    openf1: [sportsdesk.domain.F1OpenF1Driver],
+) -> u64 {
+    let want_code = sportsdesk.domain.ascii_lower(drv.code.trim())
+    let want_name = sportsdesk.domain.fold_text(drv.full_name)
+    let want_id = sportsdesk.domain.ascii_lower(drv.driver_id.trim())
+    for od in openf1 {
+        if !want_code.is_empty() && sportsdesk.domain.ascii_lower(od.acronym.trim()) == want_code {
+            return od.driver_number
+        }
+        if !want_name.is_empty() && sportsdesk.domain.fold_text(od.full_name) == want_name {
+            return od.driver_number
+        }
+        if !want_id.is_empty() && sportsdesk.domain.fold_text(od.full_name).contains(want_id) {
+            return od.driver_number
+        }
+    }
+    let is_pre2026 = season == "2024" || season == "2025"
+    match want_id {
+        "norris" | "lando_norris" => if is_pre2026 { 4u64 } else { 1u64 }
+        "max_verstappen" | "verstappen" => if is_pre2026 { 1u64 } else { 3u64 }
+        "bortoleto" | "gabriel_bortoleto" => 5u64
+        "hadjar" | "isack_hadjar" => 6u64
+        "gasly" | "pierre_gasly" => 10u64
+        "perez" | "sergio_perez" => 11u64
+        "antonelli" | "kimi_antonelli" => 12u64
+        "alonso" | "fernando_alonso" => 14u64
+        "leclerc" | "charles_leclerc" => 16u64
+        "stroll" | "lance_stroll" => 18u64
+        "tsunoda" | "yuki_tsunoda" => 22u64
+        "albon" | "alex_albon" => 23u64
+        "hulkenberg" | "nico_hulkenberg" => 27u64
+        "lawson" | "liam_lawson" => 30u64
+        "ocon" | "esteban_ocon" => 31u64
+        "colapinto" => 43u64
+        "hamilton" | "lewis_hamilton" => 44u64
+        "sainz" | "carlos_sainz" => 55u64
+        "russell" | "george_russell" => 63u64
+        "bottas" | "valtteri_bottas" => 77u64
+        "piastri" | "oscar_piastri" => 81u64
+        "bearman" | "oliver_bearman" => 87u64
+        _ => 0u64
+    }
+}
+
+priv fn effective_match_phase(m: sportsdesk.domain.Match) -> sportsdesk.domain.MatchPhase {
+    if m.phase is .Unknown {
+        sportsdesk.domain.classify_status(m.status, m.status_text)
+    } else {
+        m.phase
+    }
+}
+
+priv fn match_same_identity(a: sportsdesk.domain.Match, b: sportsdesk.domain.Match) -> bool {
+    if !a.id.is_empty() && a.id == b.id { return true }
+    sportsdesk.domain.matches_same_fixture(
+        a.home.name,
+        a.away.name,
+        a.kickoff_ms,
+        b.home.name,
+        b.away.name,
+        b.kickoff_ms,
+    )
+}
+
+priv fn merge_home_week_matches(
+    incoming: [sportsdesk.domain.Match],
+    active_comp_matches: [sportsdesk.domain.Match],
+    live_matches: [sportsdesk.domain.Match],
+) -> Vec<sportsdesk.domain.Match> {
+    let merged: Vec<sportsdesk.domain.Match> = []
+    for m in incoming {
+        merged.push(m.clone())
+    }
+    for am in active_comp_matches {
+        let found: Option<u64> = .None
+        for i in 0u64..merged.len() {
+            if match_same_identity(merged[i], am) {
+                found = .Some(i)
+                break
+            }
+        }
+        if found is .Some(idx) {
+            let cur_ph = effective_match_phase(merged[idx])
+            let am_ph = effective_match_phase(am)
+            if cur_ph is .Finished {
+                if merged[idx].home.logo_url.is_empty() && !am.home.logo_url.is_empty() {
+                    merged[idx].home.logo_url = am.home.logo_url.clone()
+                }
+                if merged[idx].away.logo_url.is_empty() && !am.away.logo_url.is_empty() {
+                    merged[idx].away.logo_url = am.away.logo_url.clone()
+                }
+            } else if am_ph is .Finished {
+                merged[idx] = am.clone()
+            } else if (cur_ph is .Scheduled || cur_ph is .Unknown) && (am_ph is .Live) {
+                merged[idx] = am.clone()
+            } else if (cur_ph is .Live) && (am_ph is .Live) {
+                let cur_goals = (merged[idx].score_home ?? 0u64) + (merged[idx].score_away ?? 0u64)
+                let am_goals = (am.score_home ?? 0u64) + (am.score_away ?? 0u64)
+                if am_goals > cur_goals {
+                    merged[idx] = am.clone()
+                }
+            }
+        } else if !am.id.is_empty() {
+            merged.push(am.clone())
+        }
+    }
+    if !live_matches.is_empty() {
+        merged = sportsdesk.domain.merge_live_matches(merged.view_of(), live_matches)
+        for lm in live_matches {
+            if lm.id.is_empty() { continue }
+            let exists = for existing in merged {
+                if match_same_identity(existing, lm) { break true }
+            } else {
+                false
+            }
+            if !exists {
+                merged.push(lm.clone())
+            }
+        }
+    }
+    merged
+}
+
+priv fn make_blank_tactic_scheme(sid: str) -> sportsdesk.domain.TacticScheme {
+    let home_starters: Vec<sportsdesk.domain.LineupPlayer> = [
+        sportsdesk.domain.LineupPlayer { player_id: "h1", name: "Вратарь", shirt_number: "1", position_id: 1u64, is_starter: true }
+        sportsdesk.domain.LineupPlayer { player_id: "h2", name: "Пр. защ.", shirt_number: "2", position_id: 2u64, is_starter: true }
+        sportsdesk.domain.LineupPlayer { player_id: "h4", name: "ЦЗ 1", shirt_number: "4", position_id: 2u64, is_starter: true }
+        sportsdesk.domain.LineupPlayer { player_id: "h5", name: "ЦЗ 2", shirt_number: "5", position_id: 2u64, is_starter: true }
+        sportsdesk.domain.LineupPlayer { player_id: "h3", name: "Лев. защ.", shirt_number: "3", position_id: 2u64, is_starter: true }
+        sportsdesk.domain.LineupPlayer { player_id: "h6", name: "Опорник", shirt_number: "6", position_id: 3u64, is_starter: true }
+        sportsdesk.domain.LineupPlayer { player_id: "h8", name: "ЦП 1", shirt_number: "8", position_id: 3u64, is_starter: true }
+        sportsdesk.domain.LineupPlayer { player_id: "h10", name: "ЦП 2", shirt_number: "10", position_id: 3u64, is_starter: true }
+        sportsdesk.domain.LineupPlayer { player_id: "h7", name: "Пр. винг.", shirt_number: "7", position_id: 4u64, is_starter: true }
+        sportsdesk.domain.LineupPlayer { player_id: "h9", name: "Форвард", shirt_number: "9", position_id: 4u64, is_starter: true }
+        sportsdesk.domain.LineupPlayer { player_id: "h11", name: "Лев. винг.", shirt_number: "11", position_id: 4u64, is_starter: true }
+    ]
+    let home_subs: Vec<sportsdesk.domain.LineupPlayer> = [
+        sportsdesk.domain.LineupPlayer { player_id: "h12", name: "Запас 1", shirt_number: "12", position_id: 3u64, is_starter: false }
+        sportsdesk.domain.LineupPlayer { player_id: "h14", name: "Запас 2", shirt_number: "14", position_id: 4u64, is_starter: false }
+        sportsdesk.domain.LineupPlayer { player_id: "h15", name: "Запас 3", shirt_number: "15", position_id: 2u64, is_starter: false }
+    ]
+    let away_starters: Vec<sportsdesk.domain.LineupPlayer> = [
+        sportsdesk.domain.LineupPlayer { player_id: "a1", name: "Вратарь", shirt_number: "1", position_id: 1u64, is_starter: true }
+        sportsdesk.domain.LineupPlayer { player_id: "a2", name: "Пр. защ.", shirt_number: "2", position_id: 2u64, is_starter: true }
+        sportsdesk.domain.LineupPlayer { player_id: "a4", name: "ЦЗ 1", shirt_number: "4", position_id: 2u64, is_starter: true }
+        sportsdesk.domain.LineupPlayer { player_id: "a5", name: "ЦЗ 2", shirt_number: "5", position_id: 2u64, is_starter: true }
+        sportsdesk.domain.LineupPlayer { player_id: "a3", name: "Лев. защ.", shirt_number: "3", position_id: 2u64, is_starter: true }
+        sportsdesk.domain.LineupPlayer { player_id: "a6", name: "Опорник 1", shirt_number: "6", position_id: 3u64, is_starter: true }
+        sportsdesk.domain.LineupPlayer { player_id: "a8", name: "Опорник 2", shirt_number: "8", position_id: 3u64, is_starter: true }
+        sportsdesk.domain.LineupPlayer { player_id: "a7", name: "Пр. АПЗ", shirt_number: "7", position_id: 3u64, is_starter: true }
+        sportsdesk.domain.LineupPlayer { player_id: "a10", name: "Ц. АПЗ", shirt_number: "10", position_id: 3u64, is_starter: true }
+        sportsdesk.domain.LineupPlayer { player_id: "a11", name: "Лев. АПЗ", shirt_number: "11", position_id: 3u64, is_starter: true }
+        sportsdesk.domain.LineupPlayer { player_id: "a9", name: "Форвард", shirt_number: "9", position_id: 4u64, is_starter: true }
+    ]
+    let away_subs: Vec<sportsdesk.domain.LineupPlayer> = [
+        sportsdesk.domain.LineupPlayer { player_id: "a12", name: "Запас 1", shirt_number: "12", position_id: 3u64, is_starter: false }
+        sportsdesk.domain.LineupPlayer { player_id: "a14", name: "Запас 2", shirt_number: "14", position_id: 4u64, is_starter: false }
+        sportsdesk.domain.LineupPlayer { player_id: "a15", name: "Запас 3", shirt_number: "15", position_id: 2u64, is_starter: false }
+    ]
+    let lu = sportsdesk.domain.MatchLineups {
+        match_id: ""
+        home_formation: "4-3-3"
+        away_formation: "4-2-3-1"
+        home_starters
+        away_starters
+        home_subs
+        away_subs
+    }
+    sportsdesk.domain.scheme_from_lineup(
+        sid,
+        "Схема 4-3-3 vs 4-2-3-1",
+        "",
+        "home",
+        "Хозяева",
+        "away",
+        "Гости",
+        lu,
+    )
+}
+
 // ---------------------------------------------------------------------------
 // Pure State Reducer
 // ---------------------------------------------------------------------------
@@ -1947,14 +2461,19 @@ priv fn pseudo_unit_random(now_ms: i64, now_ns: u64, rounds: u64) -> f64 {
 pub fn apply_msg(mut s: AppState, move msg: Msg) {
     match msg {
         .GoSection(sec) => {
+            if !section_is_enabled(s, sec) {
+                return
+            }
             if !(s.section == sec) {
                 push_nav_history(mut s, s.section)
             }
             s.section = sec
             s.events_open = false
-            if !(sec is .Football) && s.selected_match_id.is_some() {
-                s.selected_match_id = .None
-                s.pending_actions.push(PendingIoAction.UnwatchMatch)
+            if sec is .Watch {
+                s.video_pip = false
+            }
+            if !(sec is .Football) {
+                clear_selected_match(mut s)
             }
             if sec is .Football && s.football_tab is .Players {
                 let rec = recent_finished_match_ids(s, s.selected_comp_id)
@@ -1972,31 +2491,37 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
         }
         .GoBack => {
             if s.selected_match_id.is_some() {
-                s.selected_match_id = .None
-                reset_match_detail_transient(mut s)
-                s.pending_actions.push(PendingIoAction.UnwatchMatch)
-            } else if !s.nav_history.is_empty() {
-                let last = s.nav_history.len() - 1u64
-                let prev = s.nav_history[last]
-                s.nav_history.truncate(last)
-                s.section = prev
-                s.events_open = false
+                clear_selected_match(mut s)
             } else {
-                s.section = .Home
+                let found_prev: Option<Section> = .None
+                while !s.nav_history.is_empty() {
+                    let last = s.nav_history.len() - 1u64
+                    let prev = s.nav_history[last]
+                    s.nav_history.truncate(last)
+                    if section_is_enabled(s, prev) {
+                        found_prev = .Some(prev)
+                        break
+                    }
+                }
+                if found_prev is .Some(prev) {
+                    s.section = prev
+                    if prev is .Watch {
+                        s.video_pip = false
+                    }
+                } else {
+                    s.section = if s.modules.home { .Home } else { .Today }
+                }
                 s.events_open = false
             }
         }
         .GoFootballPlayers => {
+            if !s.modules.football { return }
             if !(s.section is .Football) {
                 push_nav_history(mut s, s.section)
             }
             s.section = .Football
             s.events_open = false
-            if s.selected_match_id.is_some() {
-                s.selected_match_id = .None
-                reset_match_detail_transient(mut s)
-                s.pending_actions.push(PendingIoAction.UnwatchMatch)
-            }
+            clear_selected_match(mut s)
             s.football_tab = .Players
             if s.players.is_empty() {
                 let rec = recent_finished_match_ids(s, s.selected_comp_id)
@@ -2007,16 +2532,13 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
             }
         }
         .GoF1Standings { constructors } => {
+            if !s.modules.f1 { return }
             if !(s.section is .F1) {
                 push_nav_history(mut s, s.section)
             }
             s.section = .F1
             s.events_open = false
-            if s.selected_match_id.is_some() {
-                s.selected_match_id = .None
-                reset_match_detail_transient(mut s)
-                s.pending_actions.push(PendingIoAction.UnwatchMatch)
-            }
+            clear_selected_match(mut s)
             s.f1_tab = .Standings
             s.f1_standings_constructors = constructors
         }
@@ -2034,10 +2556,7 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
         .SetTodayTab(tab) => { s.today_tab = tab }
         .SetFootballTab(tab) => {
             s.football_tab = tab
-            if s.selected_match_id.is_some() {
-                s.selected_match_id = .None
-                s.pending_actions.push(PendingIoAction.UnwatchMatch)
-            }
+            clear_selected_match(mut s)
             if tab is .Players {
                 let rec = recent_finished_match_ids(s, s.selected_comp_id)
                 s.pending_actions.push(PendingIoAction.LoadPlayers {
@@ -2046,7 +2565,13 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
                 })
             }
         }
-        .SetMatchDetailTab(tab) => { s.match_detail_tab = tab }
+        .SetMatchDetailTab(tab) => {
+            let changed = s.match_detail_tab != tab
+            s.match_detail_tab = tab
+            if changed && s.selected_match_id.is_some() {
+                sync_selected_match_detail_context(mut s)
+            }
+        }
         .SetMatchStatsPeriod(period) => { s.match_stats_period = period.clone() }
         .SetF1Tab(tab) => {
             s.f1_tab = tab
@@ -2065,6 +2590,7 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
         .ToggleSidebar => { s.sidebar_collapsed = !s.sidebar_collapsed }
 
         .SelectCompetition(comp_id) => {
+            if !state_comp_enabled(s, comp_id) { return }
             if !(s.section is .Football) {
                 push_nav_history(mut s, s.section)
             }
@@ -2073,11 +2599,7 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
             s.settings.selected_league = comp_id.clone()
             s.section = .Football
             s.events_open = false
-            if s.selected_match_id.is_some() {
-                s.selected_match_id = .None
-                reset_match_detail_transient(mut s)
-                s.pending_actions.push(PendingIoAction.UnwatchMatch)
-            }
+            clear_selected_match(mut s)
             if changed {
                 s.matches = []
                 s.standings = []
@@ -2093,7 +2615,7 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
                 s.football_tab = .Matches
             }
             recompute_live_and_standings(mut s)
-            s.pending_actions.push(PendingIoAction.SaveProfile)
+            queue_save_profile(mut s)
             s.pending_actions.push(PendingIoAction.LoadCompetition { comp_id: comp_id.clone() })
             if s.football_tab is .Players {
                 let rec = recent_finished_match_ids(s, comp_id)
@@ -2105,33 +2627,40 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
         }
 
         .OpenMatch(match_id) => {
+            if !s.modules.football { return }
+            if find_match_anywhere(s, match_id) is .Some(m) {
+                if !m.competition_id.is_empty() && !state_comp_enabled(s, m.competition_id) {
+                    return
+                }
+            }
             if !(s.section is .Football) {
                 push_nav_history(mut s, s.section)
+            }
+            let prev_id = s.selected_match_id.clone()
+            let keep_detail = if s.match_detail is .Some(b) { b.fixture.id == match_id } else { false }
+            if prev_id != .Some(match_id.clone()) && !keep_detail {
+                s.match_detail = .None
             }
             s.selected_match_id = .Some(match_id.clone())
             s.section = .Football
             s.events_open = false
             s.match_detail_tab = .Overview
             reset_match_detail_transient(mut s)
+            sync_selected_match_detail_context(mut s)
             s.pending_actions.push(PendingIoAction.LoadMatchDetail { match_id: match_id.clone() })
         }
 
         .CloseMatch => {
-            s.selected_match_id = .None
-            reset_match_detail_transient(mut s)
-            s.pending_actions.push(PendingIoAction.UnwatchMatch)
+            clear_selected_match(mut s)
         }
         .SelectClub(club_id) => {
+            if club_id.is_some() && !s.modules.football { return }
             s.selected_club_id = club_id.clone()
             if club_id is .Some(cid) {
                 if !(s.section is .Football) {
                     push_nav_history(mut s, s.section)
                 }
-                if s.selected_match_id.is_some() {
-                    s.selected_match_id = .None
-                    reset_match_detail_transient(mut s)
-                    s.pending_actions.push(PendingIoAction.UnwatchMatch)
-                }
+                clear_selected_match(mut s)
                 let in_active = for m in s.matches {
                     if (m.competition_id.is_empty() || m.competition_id == s.selected_comp_id)
                         && (m.home.id == cid || m.away.id == cid)
@@ -2154,6 +2683,7 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
                     let found_idx: Option<u64> = .None
                     for i in 0u64..s.all_matches.len() {
                         if !s.all_matches[i].competition_id.is_empty()
+                            && state_comp_enabled(s, s.all_matches[i].competition_id)
                             && (s.all_matches[i].home.id == cid || s.all_matches[i].away.id == cid)
                         {
                             if found_idx.is_none() {
@@ -2177,6 +2707,7 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
                             s.selected_player_id = .None
                             s.compare_player_id = .None
                             recompute_live_and_standings(mut s)
+                            queue_save_profile(mut s)
                             s.pending_actions.push(PendingIoAction.LoadCompetition { comp_id: next_comp })
                         }
                     }
@@ -2187,15 +2718,12 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
             }
         }
         .SelectPlayer(pid) => {
+            if !s.modules.football { return }
             if !(s.section is .Football) {
                 push_nav_history(mut s, s.section)
             }
             s.selected_player_id = .Some(pid.clone())
-            if s.selected_match_id.is_some() {
-                s.selected_match_id = .None
-                reset_match_detail_transient(mut s)
-                s.pending_actions.push(PendingIoAction.UnwatchMatch)
-            }
+            clear_selected_match(mut s)
             s.section = .Football
             s.football_tab = .Players
             s.events_open = false
@@ -2217,10 +2745,121 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
         .SelectMomentumMinute(m) => { s.selected_momentum_min = m }
 
         .ToggleFootballSpoiler(match_id) => {
-            let key = sportsdesk.domain.football_spoiler_key(match_id)
+            let mid = match_id.trim()
+            if mid.is_empty() { return }
+            let key = sportsdesk.domain.football_spoiler_key(mid)
             let hidden = s.spoilers.toggle(key, s.now_ms)
-            s.pending_actions.push(PendingIoAction.SaveProfile)
+            queue_save_profile(mut s)
+            if s.selected_match_id == .Some(mid) {
+                sync_selected_match_detail_context(mut s)
+            }
             push_toast(mut s, if hidden { "Счёт скрыт от спойлеров" } else { "Спойлер снят" }, false)
+        }
+        .RemoveSpoilerKey(raw_key) => {
+            let raw = raw_key.trim()
+            if raw.is_empty() { return }
+            let norm = sportsdesk.domain.normalize_spoiler_key(raw)
+            let was_sel_hidden = if s.selected_match_id is .Some(mid) {
+                s.spoilers.is_hidden(sportsdesk.domain.football_spoiler_key(mid), s.now_ms)
+            } else {
+                false
+            }
+            let old = std.mem.replace(mut s.spoilers.entries, [])
+            let kept: Vec<sportsdesk.domain.SpoilerEntry> = []
+            let removed = false
+            for e in move old {
+                let ek = e.key.trim()
+                if e.key == raw || ek == raw || sportsdesk.domain.normalize_spoiler_key(ek) == norm {
+                    removed = true
+                } else {
+                    kept.push(move e)
+                }
+            }
+            s.spoilers.entries = kept
+            if removed {
+                queue_save_profile(mut s)
+                if s.selected_match_id is .Some(mid) {
+                    let now_sel_hidden = s.spoilers.is_hidden(sportsdesk.domain.football_spoiler_key(mid), s.now_ms)
+                    if now_sel_hidden != was_sel_hidden {
+                        sync_selected_match_detail_context(mut s)
+                    }
+                }
+                push_toast(mut s, "Спойлер снят", false)
+            }
+        }
+        .RevealAllCompetitionSpoilers(comp_id) => {
+            let cid = comp_id.trim()
+            if cid.is_empty() { return }
+            let keys: Set<str> = Set.new()
+            for m in s.matches {
+                if m.competition_id == cid && !m.id.is_empty() {
+                    let _ = keys.insert(sportsdesk.domain.football_spoiler_key(m.id))
+                }
+            }
+            for m in s.all_matches {
+                if m.competition_id == cid && !m.id.is_empty() {
+                    let _ = keys.insert(sportsdesk.domain.football_spoiler_key(m.id))
+                }
+            }
+            for m in s.live_matches {
+                if m.competition_id == cid && !m.id.is_empty() {
+                    let _ = keys.insert(sportsdesk.domain.football_spoiler_key(m.id))
+                }
+            }
+            if s.match_detail is .Some(b) && b.fixture.competition_id == cid && !b.fixture.id.is_empty() {
+                let _ = keys.insert(sportsdesk.domain.football_spoiler_key(b.fixture.id))
+            }
+            if keys.is_empty() { return }
+            let was_sel_hidden = if s.selected_match_id is .Some(mid) {
+                s.spoilers.is_hidden(sportsdesk.domain.football_spoiler_key(mid), s.now_ms)
+            } else {
+                false
+            }
+            let old = std.mem.replace(mut s.spoilers.entries, [])
+            let kept: Vec<sportsdesk.domain.SpoilerEntry> = []
+            let removed = false
+            for e in move old {
+                let norm = sportsdesk.domain.normalize_spoiler_key(e.key)
+                if keys.contains(norm) {
+                    removed = true
+                } else {
+                    kept.push(move e)
+                }
+            }
+            s.spoilers.entries = kept
+            if removed {
+                queue_save_profile(mut s)
+                if s.selected_match_id is .Some(mid) {
+                    let now_sel_hidden = s.spoilers.is_hidden(sportsdesk.domain.football_spoiler_key(mid), s.now_ms)
+                    if now_sel_hidden != was_sel_hidden {
+                        sync_selected_match_detail_context(mut s)
+                    }
+                }
+                push_toast(mut s, "Спойлеры турнира сняты", false)
+            }
+        }
+        .RevealAllF1SeasonSpoilers(season) => {
+            let seas = season.trim()
+            if seas.is_empty() { return }
+            let prefix_pipe = "f1:$seas|"
+            let prefix_colon = "f1:$seas:"
+            let old = std.mem.replace(mut s.spoilers.entries, [])
+            let kept: Vec<sportsdesk.domain.SpoilerEntry> = []
+            let removed = false
+            for e in move old {
+                let ek = e.key.trim()
+                let norm = sportsdesk.domain.normalize_spoiler_key(ek)
+                if ek.starts_with(prefix_pipe) || ek.starts_with(prefix_colon) || norm.starts_with(prefix_pipe) {
+                    removed = true
+                } else {
+                    kept.push(move e)
+                }
+            }
+            s.spoilers.entries = kept
+            if removed {
+                queue_save_profile(mut s)
+                push_toast(mut s, "Спойлеры сезона Ф1 сняты", false)
+            }
         }
 
         .SelectF1Season(season) => {
@@ -2233,6 +2872,7 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
             s.f1_results = []
             s.f1_latest_results = []
             s.f1_latest_round = 0u64
+            s.f1_results_loaded_round = 0u64
             s.f1_qualifying = []
             s.f1_sprint = []
             s.f1_compare_points = []
@@ -2250,6 +2890,7 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
                 s.f1_tab = .Calendar
             }
             s.f1_results = []
+            s.f1_results_loaded_round = 0u64
             s.f1_qualifying = []
             s.f1_sprint = []
             s.f1_laps = []
@@ -2283,9 +2924,11 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
         .SetF1StandingsConstructors(is_con) => { s.f1_standings_constructors = is_con }
         .ToggleF1CleanPace => { s.f1_clean_pace_only = !s.f1_clean_pace_only }
         .ToggleF1Spoiler { season, round } => {
-            let key = sportsdesk.domain.f1_spoiler_key(season, round)
+            let seas = season.trim()
+            if seas.is_empty() || round == 0u64 { return }
+            let key = sportsdesk.domain.f1_spoiler_key(seas, round)
             let hidden = s.spoilers.toggle(key, s.now_ms)
-            s.pending_actions.push(PendingIoAction.SaveProfile)
+            queue_save_profile(mut s)
             push_toast(mut s, if hidden { "Итоги Гран-при скрыты" } else { "Спойлер Гран-при снят" }, false)
         }
 
@@ -2296,12 +2939,23 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
                     s.planner_events[i].priority = priority
                 }
             }
-            s.pending_actions.push(PendingIoAction.SaveProfile)
+            queue_save_profile(mut s)
         }
         .TogglePlannerFavorites => { s.planner_only_favorites = !s.planner_only_favorites }
         .ExportPlannerIcs => {
             let rem = sportsdesk.domain.effective_reminder_minutes(s.policy)
-            let events = build_effective_planner_events(s)
+            let all_events = build_effective_planner_events(s)
+            let events: Vec<sportsdesk.domain.PlanEvent> = if s.planner_only_favorites {
+                let filt: Vec<sportsdesk.domain.PlanEvent> = []
+                for ev in move all_events {
+                    if is_favorite_plan_event(s, ev) {
+                        filt.push(move ev)
+                    }
+                }
+                filt
+            } else {
+                all_events
+            }
             let ics = sportsdesk.domain.generate_ics(events, rem)
             s.pending_actions.push(PendingIoAction.ExportIcs { ics_content: ics })
             push_toast(mut s, "Календарь .ics подготовлен к экспорту", false)
@@ -2315,16 +2969,14 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
             sync_settings_from_subconfigs(mut s)
         }
         .WatchLiveMatch { title } => {
+            if !s.modules.watch { return }
             if !(s.section is .Watch) {
                 push_nav_history(mut s, s.section)
             }
             s.section = .Watch
+            s.video_pip = false
             s.events_open = false
-            if s.selected_match_id.is_some() {
-                s.selected_match_id = .None
-                reset_match_detail_transient(mut s)
-                s.pending_actions.push(PendingIoAction.UnwatchMatch)
-            }
+            clear_selected_match(mut s)
             s.watch_filter = .Sport
             if pick_best_watch_channel(s, title) is .Some(ci) {
                 let cid = s.kino_channels[ci].id
@@ -2334,6 +2986,8 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
             }
         }
         .SelectChannel(cid) => {
+            if !s.modules.watch { return }
+            s.video_pip = false
             activate_channel(mut s, cid)
         }
         .ToggleChannelFavorite(cid) => {
@@ -2344,7 +2998,7 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
             }
             if !found { next.push(cid) }
             s.favorite_channel_ids = next
-            s.pending_actions.push(PendingIoAction.SaveProfile)
+            queue_save_profile(mut s)
         }
         .VideoTogglePlay => {
             if s.video_playing {
@@ -2355,17 +3009,24 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
                 let url = ""
                 for ch in s.kino_channels {
                     if ch.id == cid {
-                        url = ch.stream_url.clone()
+                        url = ch.stream_url.trim()
                         break
                     }
                 }
+                if url.is_empty() {
+                    push_toast(mut s, "Поток канала недоступен", true)
+                    return
+                }
                 s.video_playing = true
                 s.video_state = .Loading
+                s.video_error = ""
                 s.pending_actions.push(PendingIoAction.VideoPlay {
                     channel_id: cid
                     url
                     preset: s.video_preset.clone()
                 })
+            } else {
+                push_toast(mut s, "Выберите канал для воспроизведения", true)
             }
         }
         .VideoStop => {
@@ -2374,15 +3035,34 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
             s.pending_actions.push(PendingIoAction.VideoStop)
         }
         .VideoSetVolume(vol) => {
-            s.video_volume = ui.clamp01(vol)
-            s.video_muted = s.video_volume <= 0.001
+            let clamped = ui.clamp01(vol)
+            s.video_volume = clamped
+            if clamped > 0.001 {
+                s.video_last_audible_volume = clamped.to_f64()
+            }
+            s.video_muted = clamped <= 0.001
             s.pending_actions.push(PendingIoAction.VideoSetVolume {
                 volume: s.video_volume
                 muted: s.video_muted
             })
         }
         .VideoToggleMute => {
-            s.video_muted = !s.video_muted
+            if s.video_muted {
+                s.video_muted = false
+                if s.video_volume <= 0.001 {
+                    let restored = if s.video_last_audible_volume > 0.001 {
+                        ui.clamp01(s.video_last_audible_volume.to_f32())
+                    } else {
+                        0.50
+                    }
+                    s.video_volume = restored
+                }
+            } else {
+                if s.video_volume > 0.001 {
+                    s.video_last_audible_volume = s.video_volume.to_f64()
+                }
+                s.video_muted = true
+            }
             s.pending_actions.push(PendingIoAction.VideoSetVolume {
                 volume: s.video_volume
                 muted: s.video_muted
@@ -2394,20 +3074,48 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
             s.pending_actions.push(PendingIoAction.VideoSetPreset { preset: preset.clone() })
             sync_settings_from_subconfigs(mut s)
         }
-        .VideoToggleTheater => { s.video_theater = !s.video_theater }
-        .VideoTogglePip => { s.video_pip = !s.video_pip }
+        .VideoToggleTheater => {
+            s.video_theater = !s.video_theater
+            if s.video_theater {
+                s.video_pip = false
+            }
+        }
+        .VideoTogglePip => {
+            s.video_pip = !s.video_pip
+            if s.video_pip {
+                s.video_theater = false
+            }
+        }
+        .ExpandFromPip => {
+            if !s.modules.watch { return }
+            if !(s.section is .Watch) {
+                push_nav_history(mut s, s.section)
+            }
+            s.video_pip = false
+            s.section = .Watch
+            s.events_open = false
+            clear_selected_match(mut s)
+        }
         .VideoStateChanged { state, error } => {
             s.video_state = state
             s.video_playing = state is .Playing || state is .Loading
             s.video_error = error.clone()
         }
         .KinoStartAuth => {
+            s.kino_auth_error = ""
             s.kino_auth_pending = true
+            let base_url = s.input_kino_base_url.clone()
+            let client_id = s.input_kino_client_id.clone()
+            let client_secret = std.mem.replace(mut s.input_kino_client_secret, "")
             s.pending_actions.push(PendingIoAction.KinoStartDeviceAuth {
-                base_url: s.input_kino_base_url.clone()
-                client_id: s.input_kino_client_id.clone()
-                client_secret: s.input_kino_client_secret.clone()
+                base_url
+                client_id
+                client_secret
             })
+        }
+        .KinoCancelAuth => {
+            clear_kino_device_auth_fields(mut s)
+            s.kino_auth_error = ""
         }
         .KinoPollAuth => {
             s.kino_last_poll_ms = s.now_ms
@@ -2418,24 +3126,20 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
             s.kino_user_code = user_code.clone()
             s.kino_verify_uri = verify_uri.clone()
             s.kino_auth_pending = true
+            s.kino_auth_error = ""
             s.kino_last_poll_ms = s.now_ms
             s.kino_auth_poll_countdown_s = 5u64
         }
         .KinoAuthSucceeded => {
-            s.kino_auth_pending = false
-            s.kino_device_code = ""
-            s.kino_user_code = ""
-            s.kino_verify_uri = ""
-            s.kino_auth_poll_countdown_s = 0u64
-            s.kino_last_poll_ms = 0
+            clear_kino_device_auth_fields(mut s)
+            s.kino_auth_error = ""
             s.secret_kino = true
             s.pending_actions.push(PendingIoAction.KinoLoadChannels)
             push_toast(mut s, "KinoPub успешно подключён", false)
         }
         .KinoAuthFailed(err) => {
-            s.kino_auth_pending = false
-            s.kino_auth_poll_countdown_s = 0u64
-            s.kino_last_poll_ms = 0
+            clear_kino_device_auth_fields(mut s)
+            s.kino_auth_error = err.clone()
             push_toast(mut s, "Ошибка KinoPub: $err", true)
         }
         .KinoLoadChannels => {
@@ -2444,18 +3148,11 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
         }
         .KinoLogout => {
             s.secret_kino = false
-            s.kino_auth_pending = false
-            s.kino_device_code = ""
-            s.kino_user_code = ""
-            s.kino_verify_uri = ""
-            s.kino_auth_poll_countdown_s = 0u64
-            s.kino_last_poll_ms = 0
+            clear_kino_device_auth_fields(mut s)
+            s.kino_auth_error = ""
             s.kino_channels = []
             s.active_channel_id = .None
-            s.video_playing = false
-            s.video_state = .Idle
-            s.video_error = ""
-            s.pending_actions.push(PendingIoAction.VideoStop)
+            reset_watch_video_state(mut s)
             s.pending_actions.push(PendingIoAction.KinoLogout)
             rebuild_search_index(mut s)
             push_toast(mut s, "Выход из KinoPub выполнен", false)
@@ -2466,25 +3163,48 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
         }
 
         .ToggleFavoriteTeam { team_id, team_name } => {
+            let tid_in = team_id.trim()
+            let tnm_in = team_name.trim()
+            let norm_in = sportsdesk.domain.normalize_club_key(tnm_in)
+            if tid_in.is_empty() && norm_in.is_empty() { return }
+
+            let (canon_id, canon_name) = if !tnm_in.is_empty() {
+                if try_resolve_known_team(s, tnm_in) is .Some(resolved) {
+                    resolved
+                } else if !tid_in.is_empty() && !(s.is_live_mode && is_demo_team_id(tid_in)) {
+                    (tid_in.clone(), tnm_in.clone())
+                } else {
+                    (if norm_in.is_empty() { tid_in.clone() } else { norm_in.clone() }, tnm_in.clone())
+                }
+            } else if try_resolve_known_team(s, tid_in) is .Some(resolved) {
+                resolved
+            } else {
+                (tid_in.clone(), tid_in.clone())
+            }
+            if canon_id.is_empty() && sportsdesk.domain.normalize_club_key(canon_name).is_empty() {
+                return
+            }
+
+            let old_ids = std.mem.replace(mut s.settings.favorite_team_ids, [])
+            let old_names = std.mem.replace(mut s.settings.favorite_team_names, [])
+            let pairs = align_favorite_team_pairs(s, old_ids, old_names)
+
             let next_ids: Vec<str> = []
             let next_names: Vec<str> = []
             let existed = false
-            let old_ids = std.mem.replace(mut s.settings.favorite_team_ids, [])
-            let old_names = std.mem.replace(mut s.settings.favorite_team_names, [])
-            let n = old_ids.len()
-            for i in 0u64..n {
-                let fid = old_ids[i].clone()
-                let fnm = if i < old_names.len() { old_names[i].clone() } else { fid.clone() }
-                if fid == team_id || sportsdesk.domain.team_matches_favorite(fnm, team_name) {
+            for pair in move pairs {
+                let is_match = fav_pair_matches(pair, tid_in, tnm_in)
+                    || fav_pair_matches(pair, canon_id, canon_name)
+                if is_match {
                     existed = true
                 } else {
-                    next_ids.push(move fid)
-                    next_names.push(move fnm)
+                    next_ids.push(pair.0)
+                    next_names.push(pair.1)
                 }
             }
             if !existed {
-                next_ids.push(team_id.clone())
-                next_names.push(team_name.clone())
+                next_ids.push(canon_id)
+                next_names.push(canon_name)
             }
             s.settings.favorite_team_ids = next_ids
             s.settings.favorite_team_names = next_names
@@ -2544,24 +3264,46 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
             sync_settings_from_subconfigs(mut s)
         }
         .ToggleFavoriteDriver(driver_id) => {
+            let key = sportsdesk.domain.ascii_lower(driver_id.trim())
+            if key.is_empty() { return }
             let old = std.mem.replace(mut s.settings.favorite_f1_drivers, [])
             let next: Vec<str> = []
+            let seen: Set<str> = Set.new()
             let existed = false
             for d in move old {
-                if d == driver_id { existed = true } else { next.push(move d) }
+                let d_key = sportsdesk.domain.ascii_lower(d.trim())
+                if d_key.is_empty() { continue }
+                if d_key == key {
+                    existed = true
+                } else if seen.insert(d_key.clone()) {
+                    next.push(move d_key)
+                }
             }
-            if !existed { next.push(driver_id.clone()) }
+            if !existed && seen.insert(key.clone()) {
+                next.push(move key)
+            }
             s.settings.favorite_f1_drivers = next
             sync_settings_from_subconfigs(mut s)
         }
         .ToggleFavoriteF1Team(team_id) => {
+            let key = sportsdesk.domain.ascii_lower(team_id.trim())
+            if key.is_empty() { return }
             let old = std.mem.replace(mut s.settings.favorite_f1_teams, [])
             let next: Vec<str> = []
+            let seen: Set<str> = Set.new()
             let existed = false
             for t in move old {
-                if t == team_id { existed = true } else { next.push(move t) }
+                let t_key = sportsdesk.domain.ascii_lower(t.trim())
+                if t_key.is_empty() { continue }
+                if t_key == key {
+                    existed = true
+                } else if seen.insert(t_key.clone()) {
+                    next.push(move t_key)
+                }
             }
-            if !existed { next.push(team_id.clone()) }
+            if !existed && seen.insert(key.clone()) {
+                next.push(move key)
+            }
             s.settings.favorite_f1_teams = next
             sync_settings_from_subconfigs(mut s)
         }
@@ -2569,37 +3311,65 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
         .SetInputFavDriver(val) => { s.input_fav_driver = val.clone() }
         .AddFavoriteTeamFromInput => {
             let nm = s.input_fav_team.trim()
-            if !nm.is_empty() {
-                let (tid, tname) = resolve_canonical_team(s, nm)
-                let tname_fold = sportsdesk.domain.fold_text(tname)
-                let already = for i in 0u64..s.settings.favorite_team_ids.len() {
-                    if s.settings.favorite_team_ids[i] == tid {
-                        break true
-                    }
-                    if i < s.settings.favorite_team_names.len() {
-                        let ex_nm = s.settings.favorite_team_names[i]
-                        if (!tname_fold.is_empty() && sportsdesk.domain.fold_text(ex_nm) == tname_fold)
-                            || sportsdesk.domain.team_matches_favorite(ex_nm, tname)
-                        {
-                            break true
-                        }
-                    }
-                } else {
-                    false
+            s.input_fav_team = ""
+            if nm.is_empty() { return }
+            let q_norm = sportsdesk.domain.normalize_club_key(nm)
+            if q_norm.is_empty() {
+                push_toast(mut s, "Введите корректное название клуба", true)
+                return
+            }
+            let (tid, tname) = resolve_canonical_team(s, nm)
+            let eff_id = if tid.trim().is_empty() { q_norm } else { tid.trim() }
+            let eff_nm = if tname.trim().is_empty() { nm } else { tname.trim() }
+            let old_ids = std.mem.replace(mut s.settings.favorite_team_ids, [])
+            let old_names = std.mem.replace(mut s.settings.favorite_team_names, [])
+            let pairs = align_favorite_team_pairs(s, old_ids, old_names)
+            let already = for pair in pairs {
+                if fav_pair_matches(pair, eff_id, eff_nm) {
+                    break true
                 }
-                s.input_fav_team = ""
-                if !already {
-                    s.settings.favorite_team_ids.push(tid)
-                    s.settings.favorite_team_names.push(tname)
-                    sync_settings_from_subconfigs(mut s)
-                }
+            } else {
+                false
+            }
+            let next_ids: Vec<str> = []
+            let next_names: Vec<str> = []
+            for pair in move pairs {
+                next_ids.push(pair.0)
+                next_names.push(pair.1)
+            }
+            if !already {
+                next_ids.push(eff_id)
+                next_names.push(eff_nm)
+            }
+            s.settings.favorite_team_ids = next_ids
+            s.settings.favorite_team_names = next_names
+            if !already {
+                sync_settings_from_subconfigs(mut s)
             }
         }
         .AddFavoriteDriverFromInput => {
-            let drv = s.input_fav_driver.trim()
-            if !drv.is_empty() && !s.settings.favorite_f1_drivers.contains(drv) {
-                s.settings.favorite_f1_drivers.push(drv)
-                s.input_fav_driver = ""
+            let raw = s.input_fav_driver.trim()
+            s.input_fav_driver = ""
+            if raw.is_empty() { return }
+            let key = sportsdesk.domain.ascii_lower(raw)
+            if key.is_empty() { return }
+            let old = std.mem.replace(mut s.settings.favorite_f1_drivers, [])
+            let next: Vec<str> = []
+            let seen: Set<str> = Set.new()
+            let already = false
+            for d in move old {
+                let d_key = sportsdesk.domain.ascii_lower(d.trim())
+                if d_key.is_empty() { continue }
+                if d_key == key { already = true }
+                if seen.insert(d_key.clone()) {
+                    next.push(move d_key)
+                }
+            }
+            if !already && seen.insert(key.clone()) {
+                next.push(move key)
+            }
+            s.settings.favorite_f1_drivers = next
+            if !already {
                 sync_settings_from_subconfigs(mut s)
             }
         }
@@ -2644,10 +3414,7 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
             } else {
                 ""
             }
-            if s.selected_match_id.is_some() {
-                s.selected_match_id = .None
-                s.pending_actions.push(PendingIoAction.UnwatchMatch)
-            }
+            clear_selected_match(mut s)
             s.section = .My
             s.my_tab = .Diary
             s.events_open = false
@@ -2673,10 +3440,11 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
                     break
                 }
             }
-            if s.selected_match_id.is_some() {
-                s.selected_match_id = .None
-                s.pending_actions.push(PendingIoAction.UnwatchMatch)
+            if existing_idx is .Some(ei) && is_diary_entry_spoiler_masked(s, s.diary.entries[ei]) {
+                push_toast(mut s, "Сначала снимите защиту от спойлеров", true)
+                return
             }
+            clear_selected_match(mut s)
             if !(s.section is .My) {
                 push_nav_history(mut s, s.section)
             }
@@ -2724,10 +3492,11 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
                     break
                 }
             }
-            if s.selected_match_id.is_some() {
-                s.selected_match_id = .None
-                s.pending_actions.push(PendingIoAction.UnwatchMatch)
+            if existing_idx is .Some(ei) && is_diary_entry_spoiler_masked(s, s.diary.entries[ei]) {
+                push_toast(mut s, "Сначала снимите защиту от спойлеров", true)
+                return
             }
+            clear_selected_match(mut s)
             if !(s.section is .My) {
                 push_nav_history(mut s, s.section)
             }
@@ -2766,6 +3535,10 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
         .OpenDiaryEdit(entry_id) => {
             for i in 0u64..s.diary.entries.len() {
                 if s.diary.entries[i].id == entry_id {
+                    if is_diary_entry_spoiler_masked(s, s.diary.entries[i]) {
+                        push_toast(mut s, "Сначала снимите защиту от спойлеров", true)
+                        return
+                    }
                     s.diary_draft = DiaryDraft {
                         editing_id: s.diary.entries[i].id.clone()
                         sport: s.diary.entries[i].sport.clone()
@@ -2834,7 +3607,7 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
             match res {
                 .Ok(_) => {
                     s.diary_editor_open = false
-                    s.pending_actions.push(PendingIoAction.SaveProfile)
+                    queue_save_profile(mut s)
                     push_toast(mut s, "Запись в дневнике сохранена", false)
                 }
                 .Err(err) => {
@@ -2853,7 +3626,7 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
             match res {
                 .Ok(removed) => {
                     if removed {
-                        s.pending_actions.push(PendingIoAction.SaveProfile)
+                        queue_save_profile(mut s)
                         push_toast(mut s, "Запись удалена из дневника", false)
                     }
                 }
@@ -2880,7 +3653,7 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
             if active {
                 let st = s.start_lights.press(clk)
                 if st is .Finished || st is .FalseStart {
-                    s.pending_actions.push(PendingIoAction.SaveProfile)
+                    queue_save_profile(mut s)
                 }
             } else {
                 let unit = pseudo_unit_random(s.now_ms, s.now_ns, s.start_lights.rounds)
@@ -2889,13 +3662,17 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
         }
         .StartLightsTick(now_ms) => {
             s.now_ms = now_ms
-            s.start_lights.tick(now_ms)
+            let was_active = s.start_lights.state is .Countdown || s.start_lights.state is .Hold || s.start_lights.state is .Go
+            s.start_lights.tick(start_lights_clock_ms(s))
+            if was_active && (s.start_lights.state is .Finished) {
+                queue_save_profile(mut s)
+            }
         }
         .StartLightsPress => {
             let clk = start_lights_clock_ms(s)
             let st = s.start_lights.press(clk)
             if st is .Finished || st is .FalseStart {
-                s.pending_actions.push(PendingIoAction.SaveProfile)
+                queue_save_profile(mut s)
             }
         }
         .StartLightsReset => {
@@ -2939,7 +3716,7 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
                 )
                 match res {
                     .Ok(_) => {
-                        s.pending_actions.push(PendingIoAction.SaveProfile)
+                        queue_save_profile(mut s)
                         push_toast(mut s, "Прогноз ${m.home.name} ${s.pred_draft_home}:${s.pred_draft_away} ${m.away.name} сохранён", false)
                     }
                     .Err(err) => {
@@ -2984,13 +3761,10 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
                 match res {
                     .Ok(_) => {
                         s.selected_scheme_id = sid
-                        if s.selected_match_id.is_some() {
-                            s.selected_match_id = .None
-                            s.pending_actions.push(PendingIoAction.UnwatchMatch)
-                        }
+                        clear_selected_match(mut s)
                         s.section = .My
                         s.my_tab = .Schemes
-                        s.pending_actions.push(PendingIoAction.SaveProfile)
+                        queue_save_profile(mut s)
                         push_toast(mut s, "Схема создана из составов матча", false)
                     }
                     .Err(_) => {
@@ -2999,6 +3773,85 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
                 }
             } else {
                 push_toast(mut s, "Нет загруженных составов для создания схемы", true)
+            }
+        }
+        .CreateBlankTacticScheme => {
+            let sid = "scheme_blank_${s.now_ms}_${s.tactics.schemes.len()}"
+            let sc = make_blank_tactic_scheme(sid)
+            let res = try s.tactics.upsert(move sc)
+            match res {
+                .Ok(_) => {
+                    s.selected_scheme_id = sid
+                    s.selected_player_key = .None
+                    s.tactic_arrow_start = .None
+                    s.tactic_dragging = false
+                    s.tactic_arrow_drawing = false
+                    s.tactic_arrow_preview = .None
+                    clear_selected_match(mut s)
+                    s.section = .My
+                    s.my_tab = .Schemes
+                    queue_save_profile(mut s)
+                    push_toast(mut s, "Создана базовая схема 4-3-3 vs 4-2-3-1", false)
+                }
+                .Err(_) => {
+                    push_toast(mut s, "Достигнут лимит сохранённых схем (20)", true)
+                }
+            }
+        }
+        .SwapTacticSub { bench_key, pitch_key } => {
+            if find_scheme_idx(s.tactics, s.selected_scheme_id) is .Some(idx) {
+                let bench_idx: Option<u64> = .None
+                for i in 0u64..s.tactics.schemes[idx].players.len() {
+                    if s.tactics.schemes[idx].players[i].key == bench_key {
+                        bench_idx = .Some(i)
+                        break
+                    }
+                }
+                let .Some(bi) = bench_idx else { return }
+                let bench_team = s.tactics.schemes[idx].players[bi].team_id.clone()
+                let desired_pitch_key: Option<str> = if pitch_key is .Some(pk) {
+                    .Some(pk)
+                } else {
+                    s.selected_player_key.clone()
+                }
+                let pitch_idx: Option<u64> = .None
+                if desired_pitch_key is .Some(pk) {
+                    for i in 0u64..s.tactics.schemes[idx].players.len() {
+                        if s.tactics.schemes[idx].players[i].key == pk
+                            && i != bi
+                            && s.tactics.schemes[idx].players[i].position.is_some()
+                        {
+                            pitch_idx = .Some(i)
+                            break
+                        }
+                    }
+                }
+                if pitch_idx.is_none() {
+                    for i in 0u64..s.tactics.schemes[idx].players.len() {
+                        if i != bi
+                            && s.tactics.schemes[idx].players[i].team_id == bench_team
+                            && s.tactics.schemes[idx].players[i].position.is_some()
+                        {
+                            pitch_idx = .Some(i)
+                            break
+                        }
+                    }
+                }
+                if pitch_idx is .Some(pi) {
+                    if s.tactics.schemes[idx].players[pi].position is .Some(target_pos) {
+                        s.tactics.schemes[idx].players[pi].position = .None
+                        s.tactics.schemes[idx].players[bi].position = .Some(target_pos)
+                        s.selected_player_key = .Some(bench_key.clone())
+                        queue_save_profile(mut s)
+                    }
+                } else {
+                    let candidate = sportsdesk.domain.PitchPoint { x: 0.48, y: 0.50 }
+                    let moved = sportsdesk.domain.move_player(mut s.tactics.schemes[idx], bench_key, .Some(candidate))
+                    if moved {
+                        s.selected_player_key = .Some(bench_key.clone())
+                        queue_save_profile(mut s)
+                    }
+                }
             }
         }
         .SelectTacticPlayer(pk) => {
@@ -3014,7 +3867,7 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
             if find_scheme_idx(s.tactics, s.selected_scheme_id) is .Some(idx) {
                 let moved = sportsdesk.domain.move_player(mut s.tactics.schemes[idx], key, pos)
                 if moved {
-                    s.pending_actions.push(PendingIoAction.SaveProfile)
+                    queue_save_profile(mut s)
                 }
             }
         }
@@ -3036,7 +3889,7 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
                         s.tactic_arrow_preview = .None
                         match res {
                             .Ok(_) => {
-                                s.pending_actions.push(PendingIoAction.SaveProfile)
+                                queue_save_profile(mut s)
                             }
                             .Err(.ArrowLimitExceeded) => { push_toast(mut s, "Достигнут лимит 80 стрелок", true) }
                             .Err(.TooShortArrow) => { push_toast(mut s, "Стрелка слишком короткая", true) }
@@ -3048,7 +3901,7 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
                 } else if s.selected_player_key is .Some(pk) {
                     let moved = sportsdesk.domain.move_player(mut s.tactics.schemes[idx], pk, .Some(pt))
                     if moved {
-                        s.pending_actions.push(PendingIoAction.SaveProfile)
+                        queue_save_profile(mut s)
                     }
                 }
             }
@@ -3069,7 +3922,7 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
                             let aid = "arr_${s.tactics.schemes[idx].arrows.len() + 1u64}"
                             let res = try sportsdesk.domain.add_arrow(mut s.tactics.schemes[idx], aid, prev, pt)
                             match res {
-                                .Ok(_) => { s.pending_actions.push(PendingIoAction.SaveProfile) }
+                                .Ok(_) => { queue_save_profile(mut s) }
                                 .Err(.ArrowLimitExceeded) => { push_toast(mut s, "Достигнут лимит 80 стрелок", true) }
                                 .Err(_) => ()
                             }
@@ -3141,7 +3994,7 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
                         let aid = "arr_${s.tactics.schemes[idx].arrows.len() + 1u64}"
                         let res = try sportsdesk.domain.add_arrow(mut s.tactics.schemes[idx], aid, from_pt, pt)
                         match res {
-                            .Ok(_) => { s.pending_actions.push(PendingIoAction.SaveProfile) }
+                            .Ok(_) => { queue_save_profile(mut s) }
                             .Err(.ArrowLimitExceeded) => { push_toast(mut s, "Достигнут лимит 80 стрелок", true) }
                             .Err(_) => ()
                         }
@@ -3153,7 +4006,7 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
                     if find_scheme_idx(s.tactics, s.selected_scheme_id) is .Some(idx) {
                         let moved = sportsdesk.domain.move_player(mut s.tactics.schemes[idx], pk, .Some(pt))
                         if moved {
-                            s.pending_actions.push(PendingIoAction.SaveProfile)
+                            queue_save_profile(mut s)
                         }
                     }
                 }
@@ -3186,7 +4039,7 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
                     s.tactic_arrow_drawing = false
                     s.tactic_arrow_preview = .None
                 }
-                s.pending_actions.push(PendingIoAction.SaveProfile)
+                queue_save_profile(mut s)
                 push_toast(mut s, "Схема удалена", false)
             }
         }
@@ -3200,7 +4053,7 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
                 match res {
                     .Ok(_) => {
                         s.selected_scheme_id = new_id
-                        s.pending_actions.push(PendingIoAction.SaveProfile)
+                        queue_save_profile(mut s)
                         push_toast(mut s, "Схема продублирована", false)
                     }
                     .Err(_) => {
@@ -3216,7 +4069,7 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
                 if find_scheme_idx(s.tactics, s.selected_scheme_id) is .Some(idx) {
                     s.tactics.schemes[idx].title = nm
                     s.tactic_rename_input = ""
-                    s.pending_actions.push(PendingIoAction.SaveProfile)
+                    queue_save_profile(mut s)
                     push_toast(mut s, "Схема переименована", false)
                 }
             }
@@ -3225,7 +4078,7 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
             if find_scheme_idx(s.tactics, s.selected_scheme_id) is .Some(idx) {
                 let removed = sportsdesk.domain.undo_arrow(mut s.tactics.schemes[idx])
                 if removed {
-                    s.pending_actions.push(PendingIoAction.SaveProfile)
+                    queue_save_profile(mut s)
                 }
             }
         }
@@ -3236,12 +4089,12 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
                 s.tactic_dragging = false
                 s.tactic_arrow_drawing = false
                 s.tactic_arrow_preview = .None
-                s.pending_actions.push(PendingIoAction.SaveProfile)
+                queue_save_profile(mut s)
                 push_toast(mut s, "Схема сброшена к исходной расстановке", false)
             }
         }
         .SaveTactics => {
-            s.pending_actions.push(PendingIoAction.SaveProfile)
+            queue_save_profile(mut s)
             push_toast(mut s, "Тактические схемы сохранены", false)
         }
 
@@ -3255,16 +4108,29 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
         }
         .SetSearchQuery(q) => { s.search_query = q.clone() }
         .ActivateSearchItem(item) => {
-            push_nav_history(mut s, s.section)
             s.search_open = false
             s.search_query = ""
-            if item.kind != "events" && item.target_id != "events" {
+            let allowed = match item.kind {
+                "section" | "competition" => search_builtin_item_allowed(s, item)
+                "match" => s.modules.football && (item.secondary_id.is_empty() || state_comp_enabled(s, item.secondary_id))
+                "club" => s.modules.football && (item.secondary_id.is_empty() || state_comp_enabled(s, item.secondary_id))
+                "player" => s.modules.football
+                "f1_driver" => s.modules.f1
+                "channel" => s.modules.watch
+                _ => true
+            }
+            if !allowed {
+                push_toast(mut s, "Раздел отключён в Настройках → Модули", true)
+                return
+            }
+
+            let prev_sec = s.section
+            let is_events = item.kind == "events" || item.target_id == "events"
+            if !is_events {
                 s.events_open = false
             }
-            if item.kind != "match" && s.selected_match_id.is_some() {
-                s.selected_match_id = .None
-                reset_match_detail_transient(mut s)
-                s.pending_actions.push(PendingIoAction.UnwatchMatch)
+            if item.kind != "match" && !is_events {
+                clear_selected_match(mut s)
             }
             match item.kind {
                 "section" => {
@@ -3322,6 +4188,7 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
                         }
                         "watch" => {
                             s.section = .Watch
+                            s.video_pip = false
                         }
                         "my" | "my.favorites" => {
                             s.section = .My
@@ -3343,7 +4210,13 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
                             s.events_open = true
                         }
                         _ => {
-                            s.section = section_from_key(item.target_id)
+                            let target_sec = section_from_key(item.target_id)
+                            if section_is_enabled(s, target_sec) {
+                                s.section = target_sec
+                                if target_sec is .Watch {
+                                    s.video_pip = false
+                                }
+                            }
                         }
                     }
                 }
@@ -3370,14 +4243,20 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
                         s.standings = []
                     }
                     recompute_live_and_standings(mut s)
-                    s.pending_actions.push(PendingIoAction.SaveProfile)
+                    queue_save_profile(mut s)
                     s.pending_actions.push(PendingIoAction.LoadCompetition { comp_id: cid })
                 }
                 "match" => {
+                    let prev_id = s.selected_match_id.clone()
+                    let keep_detail = if s.match_detail is .Some(b) { b.fixture.id == item.target_id } else { false }
+                    if prev_id != .Some(item.target_id.clone()) && !keep_detail {
+                        s.match_detail = .None
+                    }
                     s.section = .Football
                     s.selected_match_id = .Some(item.target_id.clone())
                     s.match_detail_tab = .Overview
                     reset_match_detail_transient(mut s)
+                    sync_selected_match_detail_context(mut s)
                     s.pending_actions.push(PendingIoAction.LoadMatchDetail { match_id: item.target_id.clone() })
                 }
                 "club" => {
@@ -3391,6 +4270,7 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
                         s.selected_player_id = .None
                         s.compare_player_id = .None
                         recompute_live_and_standings(mut s)
+                        queue_save_profile(mut s)
                         s.pending_actions.push(PendingIoAction.LoadCompetition { comp_id: s.selected_comp_id.clone() })
                     }
                     s.section = .Football
@@ -3416,11 +4296,15 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
                 }
                 "channel" => {
                     s.section = .Watch
+                    s.video_pip = false
                     if (try std.num.parse_u64(item.target_id.trim())).ok() is .Some(cid) {
                         activate_channel(mut s, cid)
                     }
                 }
                 _ => ()
+            }
+            if s.section != prev_sec {
+                push_nav_history(mut s, prev_sec)
             }
         }
 
@@ -3560,18 +4444,50 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
         }
         .ToggleModule(name) => {
             match name {
-                "home" => { s.modules.home = !s.modules.home }
-                "football" => { s.modules.football = !s.modules.football }
+                "home" => {
+                    s.modules.home = !s.modules.home
+                    if !s.modules.home && (s.section is .Home) {
+                        s.section = .Today
+                    }
+                }
+                "football" => {
+                    s.modules.football = !s.modules.football
+                    if !s.modules.football {
+                        clear_selected_match(mut s)
+                        if s.section is .Football {
+                            s.section = .Today
+                        }
+                    }
+                }
                 "europe" => {
                     s.modules.europe = !s.modules.europe
                     s.modules.ucl = s.modules.europe
+                    if !s.modules.europe {
+                        switch_away_from_disabled_comp(mut s)
+                    }
                 }
                 "ucl" => {
                     s.modules.ucl = !s.modules.ucl
                     s.modules.europe = s.modules.ucl
+                    if !s.modules.ucl {
+                        switch_away_from_disabled_comp(mut s)
+                    }
                 }
-                "f1" => { s.modules.f1 = !s.modules.f1 }
-                "watch" => { s.modules.watch = !s.modules.watch }
+                "f1" => {
+                    s.modules.f1 = !s.modules.f1
+                    if !s.modules.f1 && (s.section is .F1) {
+                        s.section = .Today
+                    }
+                }
+                "watch" => {
+                    s.modules.watch = !s.modules.watch
+                    if !s.modules.watch {
+                        reset_watch_video_state(mut s)
+                        if s.section is .Watch {
+                            s.section = .Today
+                        }
+                    }
+                }
                 "diary" => {
                     s.modules.diary = !s.modules.diary
                     if !s.modules.diary {
@@ -3618,17 +4534,24 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
                 "atmosphere" => {
                     s.modules.atmosphere = !s.modules.atmosphere
                     if !s.modules.atmosphere {
+                        s.atmosphere.ambient_enabled = false
                         s.ambient_playing = false
+                        s.celebration = .None
                         s.pending_actions.push(PendingIoAction.AudioStopAmbient)
                     }
                 }
                 _ => ()
             }
+            rebuild_search_index(mut s)
             sync_settings_from_subconfigs(mut s)
         }
         .ToggleEuropeModule => {
             s.modules.europe = !s.modules.europe
             s.modules.ucl = s.modules.europe
+            if !s.modules.europe {
+                switch_away_from_disabled_comp(mut s)
+            }
+            rebuild_search_index(mut s)
             sync_settings_from_subconfigs(mut s)
         }
         .ToggleLeagueDisabled(comp_id) => {
@@ -3640,6 +4563,8 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
             }
             if !existed { next.push(comp_id.clone()) }
             s.settings.disabled_leagues = next
+            switch_away_from_disabled_comp(mut s)
+            rebuild_search_index(mut s)
             sync_settings_from_subconfigs(mut s)
             s.pending_actions.push(PendingIoAction.LoadHomeWeek {
                 disabled_leagues: s.settings.disabled_leagues.clone()
@@ -3655,6 +4580,11 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
             sync_settings_from_subconfigs(mut s)
         }
         .ToggleAmbient => {
+            if !s.modules.atmosphere {
+                s.atmosphere.ambient_enabled = false
+                s.ambient_playing = false
+                return
+            }
             s.atmosphere.ambient_enabled = !s.atmosphere.ambient_enabled
             s.ambient_playing = s.atmosphere.ambient_enabled
             if s.atmosphere.ambient_enabled {
@@ -3755,12 +4685,20 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
             sync_settings_from_subconfigs(mut s)
         }
         .SetQuietStart(hhmm) => {
-            s.policy.quiet_start = hhmm.clone()
-            sync_settings_from_subconfigs(mut s)
+            s.input_quiet_start = hhmm.clone()
+            if sportsdesk.domain.normalize_hhmm(hhmm) is .Some(norm) {
+                s.policy.quiet_start = norm.clone()
+                s.input_quiet_start = norm
+                sync_settings_from_subconfigs(mut s)
+            }
         }
         .SetQuietEnd(hhmm) => {
-            s.policy.quiet_end = hhmm.clone()
-            sync_settings_from_subconfigs(mut s)
+            s.input_quiet_end = hhmm.clone()
+            if sportsdesk.domain.normalize_hhmm(hhmm) is .Some(norm) {
+                s.policy.quiet_end = norm.clone()
+                s.input_quiet_end = norm
+                sync_settings_from_subconfigs(mut s)
+            }
         }
 
         .SetInputPitchKey(val) => { s.input_pitch_api_key = val.clone() }
@@ -3801,7 +4739,16 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
         .ClearKinoClient => {
             s.input_kino_client_id = ""
             s.input_kino_client_secret = ""
+            s.secret_kino_client = false
+            s.secret_kino = false
+            clear_kino_device_auth_fields(mut s)
+            s.kino_auth_error = ""
+            s.kino_channels = []
+            s.active_channel_id = .None
+            reset_watch_video_state(mut s)
             s.pending_actions.push(PendingIoAction.ClearKinoClient)
+            rebuild_search_index(mut s)
+            push_toast(mut s, "Настройки клиента KinoPub очищены", false)
         }
         .SetInputShortcut(sc) => { s.input_shortcut = sc.clone() }
         .ApplyGlobalShortcut => {
@@ -3816,7 +4763,9 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
         .SetInputUpdateEndpoint(ep) => { s.input_update_endpoint = ep.clone() }
         .CheckUpdates => {
             s.update_status = "Проверка обновлений..."
-            s.pending_actions.push(PendingIoAction.SaveProfile)
+            s.update_download_url = ""
+            s.update_notes = ""
+            queue_save_profile(mut s)
             s.pending_actions.push(PendingIoAction.CheckUpdates { endpoint: s.input_update_endpoint.clone() })
         }
         .ExportProfile => { s.pending_actions.push(PendingIoAction.ExportProfile) }
@@ -3824,7 +4773,7 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
         .PickBackupFolder => { s.pending_actions.push(PendingIoAction.PickBackupFolder) }
         .ToggleAutoBackup => {
             s.backup_enabled = !s.backup_enabled
-            s.pending_actions.push(PendingIoAction.SaveProfile)
+            queue_save_profile(mut s)
         }
         .CreateBackupNow => {
             if !s.backup_folder.trim().is_empty() {
@@ -3836,7 +4785,10 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
         .RestoreBackupFile => {
             s.pending_actions.push(PendingIoAction.RestoreBackupFile)
         }
-        .SetOfflineCompPicker(cid) => { s.offline_comp_picker = cid.clone() }
+        .SetOfflineCompPicker(cid) => {
+            s.offline_comp_picker = cid.clone()
+            s.offline_season_picker = normalize_offline_season_for_comp(cid, s.offline_season_picker, s.now_ms)
+        }
         .SetOfflineSeasonPicker(season) => { s.offline_season_picker = season.clone() }
         .SaveOfflineSeason => {
             let cid = if !s.offline_comp_picker.trim().is_empty() {
@@ -3844,11 +4796,8 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
             } else {
                 s.selected_comp_id.clone()
             }
-            let seas = if !s.offline_season_picker.trim().is_empty() {
-                s.offline_season_picker.clone()
-            } else {
-                "2026/2027"
-            }
+            let seas = normalize_offline_season_for_comp(cid, s.offline_season_picker, s.now_ms)
+            s.offline_season_picker = seas.clone()
             s.pending_actions.push(PendingIoAction.SaveOfflineSeason {
                 comp_id: cid
                 season: seas
@@ -3923,7 +4872,16 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
         .ClockTick { now_ms, now_ns } => {
             s.now_ms = now_ms
             s.now_ns = now_ns
+            let was_active = s.start_lights.state is .Countdown || s.start_lights.state is .Hold || s.start_lights.state is .Go
             s.start_lights.tick(start_lights_clock_ms(s))
+            if was_active && (s.start_lights.state is .Finished) {
+                queue_save_profile(mut s)
+            }
+            if s.celebration is .Some(b) {
+                if now_ns >= b.started_ns && (now_ns - b.started_ns) >= 12_000_000_000u64 {
+                    s.celebration = .None
+                }
+            }
             let _ = s.spoilers.prune_expired(now_ms)
             if !s.kino_device_code.is_empty() && s.kino_auth_pending {
                 let interval_ms: i64 = 5_000
@@ -3944,13 +4902,23 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
             }
         }
         .HomeWeekLoaded { matches, stale, fetched_at_ms } => {
-            s.all_matches = matches.clone()
+            s.all_matches = merge_home_week_matches(
+                matches.view_of(),
+                s.matches.view_of(),
+                s.live_matches.view_of(),
+            )
             s.is_stale = stale
             if fetched_at_ms > 0 {
                 s.live_connected = true
             }
+            let pred_changed = false
             for i in 0u64..s.all_matches.len() {
-                s.predictions.apply_match_result(s.all_matches[i])
+                if s.predictions.apply_match_result_changed(s.all_matches[i]) {
+                    pred_changed = true
+                }
+            }
+            if pred_changed {
+                queue_save_profile(mut s)
             }
             recompute_live_and_standings(mut s)
             rebuild_search_index(mut s)
@@ -3959,8 +4927,14 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
             s.matches = ms.clone()
             merge_matches_into_all(mut s.all_matches, ms.view_of())
             s.is_stale = false
+            let pred_changed = false
             for i in 0u64..s.matches.len() {
-                s.predictions.apply_match_result(s.matches[i])
+                if s.predictions.apply_match_result_changed(s.matches[i]) {
+                    pred_changed = true
+                }
+            }
+            if pred_changed {
+                queue_save_profile(mut s)
             }
             recompute_live_and_standings(mut s)
             rebuild_search_index(mut s)
@@ -3971,16 +4945,7 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
             s.all_matches = sportsdesk.domain.merge_live_matches(s.all_matches, live)
             for lm in live {
                 let exists = for existing in s.all_matches {
-                    if existing.id == lm.id
-                        || sportsdesk.domain.matches_same_fixture(
-                            existing.home.name,
-                            existing.away.name,
-                            existing.kickoff_ms,
-                            lm.home.name,
-                            lm.away.name,
-                            lm.kickoff_ms,
-                        )
-                    {
+                    if match_same_identity(existing, lm) {
                         break true
                     }
                 } else {
@@ -3990,19 +4955,54 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
                     s.all_matches.push(lm.clone())
                 }
             }
+            let pred_changed = false
+            for i in 0u64..live.len() {
+                if s.predictions.apply_match_result_changed(live[i]) {
+                    pred_changed = true
+                }
+            }
             for i in 0u64..s.matches.len() {
-                s.predictions.apply_match_result(s.matches[i])
+                if s.predictions.apply_match_result_changed(s.matches[i]) {
+                    pred_changed = true
+                }
             }
             for i in 0u64..s.all_matches.len() {
-                s.predictions.apply_match_result(s.all_matches[i])
+                if s.predictions.apply_match_result_changed(s.all_matches[i]) {
+                    pred_changed = true
+                }
+            }
+            if pred_changed {
+                queue_save_profile(mut s)
             }
             recompute_live_and_standings(mut s)
+            // Keep `s.live_matches` synchronized with the authoritative live snapshot so finished matches clear.
+            let active_live: Vec<sportsdesk.domain.Match> = []
+            let seen_live: Set<str> = Set.new()
+            for lm in live {
+                let ph = effective_match_phase(lm)
+                if (ph is .Live) && seen_live.insert(lm.id.clone()) {
+                    active_live.push(lm.clone())
+                }
+            }
+            s.live_matches = active_live
         }
         .StandingsLoaded(rows) => { s.standings = rows.clone() }
-        .MatchDetailLoaded(bundle) => { s.match_detail = .Some(bundle.clone()) }
+        .MatchDetailLoaded(bundle) => {
+            if s.predictions.apply_match_result_changed(bundle.fixture) {
+                queue_save_profile(mut s)
+            }
+            let matches_sel = if s.selected_match_id is .Some(mid) {
+                mid == bundle.fixture.id
+            } else {
+                true
+            }
+            if matches_sel {
+                s.match_detail = .Some(bundle.clone())
+            }
+        }
         .MatchH2HLoaded(h2h) => { s.match_h2h = h2h.clone() }
         .PlayersLoaded { comp_id, players, form } => {
-            if comp_id == s.selected_comp_id || s.players.is_empty() {
+            if comp_id == s.selected_comp_id {
                 s.players = players.clone()
                 s.player_form = form.clone()
                 if s.selected_player_id.is_none() && !s.players.is_empty() {
@@ -4020,10 +5020,14 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
             if s.f1_latest_round == 0u64 && s.selected_f1_round > 0u64 {
                 s.f1_latest_round = s.selected_f1_round
             }
+            if s.selected_f1_round > 0u64 {
+                s.f1_results_loaded_round = s.selected_f1_round
+            }
             s.f1_loading_round = false
             rebuild_search_index(mut s)
         }
         .F1SeasonExtendedLoaded {
+            season,
             calendar,
             drivers,
             constructors,
@@ -4034,23 +5038,54 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
             compare_points,
             stale,
         } => {
+            if !season.trim().is_empty() && season.trim() != s.selected_f1_season.trim() {
+                return
+            }
             s.f1_calendar = calendar.clone()
             s.f1_drivers = drivers.clone()
             s.f1_constructors = constructors.clone()
-            s.f1_results = latest_results.clone()
             s.f1_latest_results = latest_results.clone()
             s.f1_latest_round = latest_round
-            s.f1_qualifying = latest_qualifying.clone()
-            s.f1_sprint = latest_sprint.clone()
             s.f1_compare_points = compare_points.clone()
             s.is_stale = stale
-            s.f1_loading_round = false
+
             if latest_round > 0u64 && s.selected_f1_round == 0u64 {
                 s.selected_f1_round = latest_round
             } else if s.selected_f1_round == 0u64 && !s.f1_calendar.is_empty() {
                 s.selected_f1_round = s.f1_calendar[0u64].round
             }
-            if s.f1_tab is .Analysis && s.selected_f1_round > 0u64 {
+
+            if latest_round > 0u64 && s.selected_f1_round == latest_round {
+                s.f1_results = latest_results.clone()
+                s.f1_qualifying = latest_qualifying.clone()
+                s.f1_sprint = latest_sprint.clone()
+                s.f1_results_loaded_round = latest_round
+                s.f1_loading_round = false
+            } else if latest_round == 0u64 {
+                s.f1_results = latest_results.clone()
+                s.f1_qualifying = latest_qualifying.clone()
+                s.f1_sprint = latest_sprint.clone()
+                s.f1_loading_round = false
+            }
+
+            if s.selected_f1_drivers.is_empty() && !s.f1_drivers.is_empty() {
+                let seeded: Vec<u64> = []
+                for i in 0u64..s.f1_drivers.len() {
+                    if seeded.len() >= 2u64 { break }
+                    let dnum = state_f1_driver_number(
+                        s.f1_drivers[i],
+                        s.selected_f1_season,
+                        s.f1_openf1_drivers.view_of(),
+                    )
+                    let eff_num = if dnum > 0u64 { dnum } else { 100u64 + i }
+                    if !seeded.contains(eff_num) {
+                        seeded.push(eff_num)
+                    }
+                }
+                s.selected_f1_drivers = seeded
+            }
+
+            if s.f1_tab is .Analysis && s.selected_f1_round > 0u64 && s.f1_session_loaded_round != s.selected_f1_round {
                 s.pending_actions.push(PendingIoAction.LoadF1Session {
                     season: s.selected_f1_season.clone()
                     round: s.selected_f1_round
@@ -4058,27 +5093,44 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
             }
             rebuild_search_index(mut s)
         }
-        .F1RoundLoaded { round, results, qualifying, sprint } => {
-            s.f1_loading_round = false
-            if round == s.selected_f1_round || s.selected_f1_round == 0u64 {
-                s.selected_f1_round = round
-                s.f1_results = results.clone()
-                s.f1_qualifying = qualifying.clone()
-                s.f1_sprint = sprint.clone()
+        .F1RoundLoaded { season, round, results, qualifying, sprint } => {
+            if !season.trim().is_empty() && season.trim() != s.selected_f1_season.trim() {
+                return
             }
+            if s.selected_f1_round > 0u64 && round != s.selected_f1_round {
+                return
+            }
+            s.selected_f1_round = round
+            s.f1_results = results.clone()
+            s.f1_qualifying = qualifying.clone()
+            s.f1_sprint = sprint.clone()
+            s.f1_results_loaded_round = round
+            s.f1_loading_round = false
         }
-        .F1TelemetryLoaded { laps, stints, pits } => {
+        .F1TelemetryLoaded { season, round, laps, stints, pits } => {
+            if !season.trim().is_empty() && season.trim() != s.selected_f1_season.trim() {
+                return
+            }
+            if round > 0u64 && s.selected_f1_round > 0u64 && round != s.selected_f1_round {
+                return
+            }
             s.f1_laps = laps.clone()
             s.f1_stints = stints.clone()
             s.f1_pits = pits.clone()
-            s.f1_session_loaded_round = s.selected_f1_round
+            s.f1_session_loaded_round = if round > 0u64 { round } else { s.selected_f1_round }
         }
-        .F1SessionLoaded { laps, stints, pits, drivers } => {
+        .F1SessionLoaded { season, round, laps, stints, pits, drivers } => {
+            if !season.trim().is_empty() && season.trim() != s.selected_f1_season.trim() {
+                return
+            }
+            if round > 0u64 && s.selected_f1_round > 0u64 && round != s.selected_f1_round {
+                return
+            }
             s.f1_laps = laps.clone()
             s.f1_stints = stints.clone()
             s.f1_pits = pits.clone()
             s.f1_openf1_drivers = drivers.clone()
-            s.f1_session_loaded_round = s.selected_f1_round
+            s.f1_session_loaded_round = if round > 0u64 { round } else { s.selected_f1_round }
             if s.selected_f1_drivers.is_empty() {
                 let picked: Vec<u64> = []
                 for d in s.f1_openf1_drivers {
@@ -4098,15 +5150,22 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
                 s.selected_f1_drivers = picked
             }
         }
-        .DiaryImported { diary } => {
+        .DiaryImported { diary, profile_gen } => {
+            if diary.read_only || diary.version > sportsdesk.domain.DIARY_VERSION {
+                push_toast(mut s, "Версия дневника (${diary.version}) новее поддерживаемой — импорт отклонён", true)
+                return
+            }
+            if profile_gen > s.profile_gen {
+                s.profile_gen = profile_gen
+            }
             s.diary = diary.clone()
             s.diary_editor_open = false
-            s.pending_actions.push(PendingIoAction.SaveProfile)
+            queue_save_profile(mut s)
             push_toast(mut s, "Дневник импортирован (${s.diary.entries.len()})", false)
         }
         .BackupFolderPicked { folder } => {
             s.backup_folder = folder.clone()
-            s.pending_actions.push(PendingIoAction.SaveProfile)
+            queue_save_profile(mut s)
             push_toast(mut s, "Папка резервных копий выбрана", false)
         }
         .BackupMetaUpdated { last_at, last_file } => {
@@ -4129,24 +5188,31 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
             s.secret_kino_client = kino_client
         }
         .FfmpegStatusLoaded(has_ff) => { s.video_has_ffmpeg = has_ff }
-        .UpdateStatusReceived(status) => { s.update_status = status.clone() }
+        .UpdateStatusReceived(status) => {
+            s.update_status = status.clone()
+            s.update_download_url = ""
+            s.update_notes = ""
+        }
+        .UpdateInfoReceived { status, download_url, notes } => {
+            s.update_status = status.clone()
+            s.update_download_url = download_url.clone()
+            s.update_notes = notes.clone()
+        }
 
         .EscapePressed => {
-            if s.search_open {
+            if s.wizard_open {
+                s.wizard_open = false
+            } else if s.search_open {
                 s.search_open = false
                 s.search_query = ""
             } else if s.events_open {
                 s.events_open = false
-            } else if s.diary_editor_open {
-                s.diary_editor_open = false
             } else if s.celebration.is_some() {
                 s.celebration = .None
-            } else if s.wizard_open {
-                s.wizard_open = false
+            } else if s.diary_editor_open {
+                s.diary_editor_open = false
             } else if s.selected_match_id.is_some() {
-                s.selected_match_id = .None
-                reset_match_detail_transient(mut s)
-                s.pending_actions.push(PendingIoAction.UnwatchMatch)
+                clear_selected_match(mut s)
             }
         }
         .Noop => ()

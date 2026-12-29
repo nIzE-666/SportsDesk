@@ -120,7 +120,7 @@ priv fn draw_rail_item(
 
     let badge_bg = if badge_is_live { p.live } else { p.accent }
     let badge_fg = if badge_is_live {
-        ui.Color.srgb(255u8, 255u8, 255u8, 1.0)
+        p.on_live
     } else {
         p.on_accent
     }
@@ -222,7 +222,7 @@ priv fn draw_nav_rail(s: AppState, p: Palette, mut v: ui.View<Msg>) {
             align: .Center
             justify: .Center
         }) { mut v =>
-            v.on_click(Msg.GoSection(.Home))
+            v.on_click(Msg.GoSection(if s.modules.home { .Home } else { .Today }))
             v.text_box("sd_lbl", "SD", ui.Sizing.hug(), ui.Sizing.hug(), sd_txt_st)
         }
 
@@ -393,9 +393,21 @@ priv fn draw_catchup_banner(s: AppState, summary: sportsdesk.domain.CatchUpSumma
     let muted_st = st_muted(mut v, p)
     let ghost_st = st_btn_ghost(mut v, p)
 
+    let has_active_spoilers = for i in 0u64..s.spoilers.entries.len() {
+        if s.spoilers.is_hidden(s.spoilers.entries[i].key, s.now_ms) {
+            break true
+        }
+    } else {
+        false
+    }
     let total_lbl = sportsdesk.domain.count_ru(summary.total_events, "событие", "события", "событий")
-    let goals_lbl = sportsdesk.domain.count_ru(summary.goals, "гол", "гола", "голов")
-    let res_lbl = sportsdesk.domain.count_ru(summary.results, "итог", "итога", "итогов")
+    let counts_lbl = if has_active_spoilers {
+        "$total_lbl · Подробности скрыты (защита от спойлеров)"
+    } else {
+        let goals_lbl = sportsdesk.domain.count_ru(summary.goals, "гол", "гола", "голов")
+        let res_lbl = sportsdesk.domain.count_ru(summary.results, "итог", "итога", "итогов")
+        "$total_lbl · $goals_lbl · $res_lbl · Ф1: ${summary.f1_results}"
+    }
 
     v.col("catchup_wrap", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.hug(), style: wrap_st }) { mut v =>
         v.row("catchup_card", ui.Box {
@@ -409,14 +421,7 @@ priv fn draw_catchup_banner(s: AppState, summary: sportsdesk.domain.CatchUpSumma
             v.col("catchup_body", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.hug(), gap: 4.0 }) { mut v =>
                 v.row("catchup_top", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), align: .Center, gap: 8.0 }) { mut v =>
                     pill_badge(mut v, "cu_badge", "Пока вас не было", p, .Accent)
-                    v.text_box("cu_counts", "$total_lbl · $goals_lbl · $res_lbl · Ф1: ${summary.f1_results}", ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
-                }
-                let has_active_spoilers = for i in 0u64..s.spoilers.entries.len() {
-                    if s.spoilers.is_hidden(s.spoilers.entries[i].key, s.now_ms) {
-                        break true
-                    }
-                } else {
-                    false
+                    v.text_box("cu_counts", counts_lbl, ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
                 }
                 if has_active_spoilers {
                     v.text("hl_masked", "Заголовки скрыты — активна защита от спойлеров", muted_st)
@@ -710,7 +715,7 @@ priv fn draw_pip_overlay(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                     v.text_box("pip_ch", ch_title, ui.Sizing.fill(), ui.Sizing.hug(), title_st)
                 }
                 v.row("pip_btns", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), align: .Center, gap: 6.0 }) { mut v =>
-                    v.button_box("pip_expand", "Развернуть", ui.Sizing.hug(), ui.Sizing.hug(), expand_st, Msg.GoSection(.Watch))
+                    v.button_box("pip_expand", "Развернуть", ui.Sizing.hug(), ui.Sizing.hug(), expand_st, Msg.ExpandFromPip)
                     v.button_box("pip_stop", "Стоп", ui.Sizing.hug(), ui.Sizing.hug(), stop_st, Msg.VideoStop)
                 }
             }
@@ -779,7 +784,7 @@ pub fn draw_main_window(s: AppState, mut v: ui.View<Msg>) {
         // Mini-window global hotkey is dispatched via OS EV_HOTKEY so custom hotkeys work.)
         v.key(ui.KeyIn.Char { ch: 107u32 }, ui.Mods { cmd: true }, Msg.ToggleSearch)
         v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.EscapePressed)
-        if s.section is .Watch && !s.search_open && !s.events_open && !s.wizard_open {
+        if s.section is .Watch && s.video_playing && s.watch_search.is_empty() && !s.search_open && !s.events_open && !s.wizard_open {
             v.key(ui.KeyIn.Char { ch: 116u32 }, ui.Mods {}, Msg.VideoToggleTheater)
             v.key(ui.KeyIn.Char { ch: 84u32 }, ui.Mods {}, Msg.VideoToggleTheater)
             v.key(ui.KeyIn.Char { ch: 84u32 }, ui.Mods { shift: true }, Msg.VideoToggleTheater)
@@ -831,17 +836,12 @@ pub fn draw_main_window(s: AppState, mut v: ui.View<Msg>) {
             draw_pip_overlay(s, p, mut v)
         }
 
-        // Bottom-Center Liquid Glass Toast Banner
-        if !s.toast_text.is_empty() {
-            draw_toast_overlay(s, p, mut v)
-        }
-
         // Live Goal / Formula 1 Podium Celebration Overlay
         if s.celebration is .Some(banner) {
             draw_celebration_overlay(mut v, p, banner, s.now_ns, s.reduced_motion, Msg.DismissCelebration)
         }
 
-        // Modal & Slide-Over Overlays (topmost z-order)
+        // Modal & Slide-Over Overlays
         if s.events_open {
             shell_draw_event_center_drawer(s, p, mut v)
         }
@@ -850,6 +850,11 @@ pub fn draw_main_window(s: AppState, mut v: ui.View<Msg>) {
         }
         if s.wizard_open {
             draw_onboarding_wizard(s, p, mut v)
+        }
+
+        // Bottom-Center Liquid Glass Toast Banner (very top z-order above modal/wizard scrims)
+        if !s.toast_text.is_empty() {
+            draw_toast_overlay(s, p, mut v)
         }
     }
 }

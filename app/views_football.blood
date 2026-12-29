@@ -204,51 +204,103 @@ priv fn fb_select_shot_msg(idx: u64) -> Msg {
     Msg.SelectShot(.Some(idx))
 }
 
-priv fn fb_collect_clubs(s: AppState, comp_ms: [sportsdesk.domain.Match]) -> Vec<sportsdesk.domain.TeamRef> {
-    let out: Vec<sportsdesk.domain.TeamRef> = []
-    let seen: Vec<str> = []
-    for i in 0u64..s.standings.len() {
-        let tid = s.standings[i].team_id
-        if !tid.is_empty() && !seen.contains(tid) {
-            seen.push(tid.clone())
-            let tname = if !s.standings[i].team_name.is_empty() {
-                s.standings[i].team_name.clone()
-            } else {
-                s.resolve_team_name(tid)
+priv fn fb_club_norm_key(tid: str, name: str) -> str {
+    let nk = sportsdesk.domain.normalize_club_key(name)
+    if !nk.is_empty() { nk } else { sportsdesk.domain.ascii_lower(tid.trim()) }
+}
+
+priv fn fb_club_matches_id_or_name(club: sportsdesk.domain.TeamRef, tid: str, tname: str) -> bool {
+    if !club.id.is_empty() && !tid.is_empty() && club.id == tid {
+        return true
+    }
+    let ck = sportsdesk.domain.normalize_club_key(club.name)
+    let tk = sportsdesk.domain.normalize_club_key(tname)
+    if !ck.is_empty() && !tk.is_empty() && ck == tk {
+        return true
+    }
+    if !club.name.is_empty() && !tname.is_empty() && sportsdesk.domain.team_matches_favorite(tname, club.name) {
+        return true
+    }
+    let id_k = sportsdesk.domain.normalize_club_key(tid)
+    !ck.is_empty() && !id_k.is_empty() && ck == id_k
+}
+
+priv fn fb_club_matches_team(club: sportsdesk.domain.TeamRef, team: sportsdesk.domain.TeamRef) -> bool {
+    fb_club_matches_id_or_name(club, team.id, team.name)
+}
+
+priv fn fb_merge_club_entry(
+    mut out: Vec<sportsdesk.domain.TeamRef>,
+    mut seen_keys: Vec<str>,
+    tid: str,
+    name: str,
+    logo: str,
+    prefer_provider_id: bool,
+) {
+    let key = fb_club_norm_key(tid, name)
+    if key.is_empty() { return }
+    for i in 0u64..seen_keys.len() {
+        if seen_keys[i] == key {
+            if out[i].logo_url.is_empty() && !logo.is_empty() {
+                out[i].logo_url = logo.clone()
             }
-            out.push(sportsdesk.domain.TeamRef {
-                id: tid.clone()
-                name: tname
-                logo_url: s.standings[i].logo_url.clone()
-            })
+            if out[i].name.is_empty() && !name.is_empty() {
+                out[i].name = name.clone()
+            }
+            if !tid.is_empty() && (out[i].id.is_empty() || prefer_provider_id) {
+                out[i].id = tid.clone()
+            }
+            return
         }
     }
+    seen_keys.push(key)
+    out.push(sportsdesk.domain.TeamRef {
+        id: tid.clone()
+        name: name.clone()
+        logo_url: logo.clone()
+    })
+}
+
+priv fn fb_collect_clubs(s: AppState, comp_ms: [sportsdesk.domain.Match]) -> Vec<sportsdesk.domain.TeamRef> {
+    let out: Vec<sportsdesk.domain.TeamRef> = []
+    let seen_keys: Vec<str> = []
+    for i in 0u64..s.standings.len() {
+        let tid = s.standings[i].team_id
+        let tname = if !s.standings[i].team_name.is_empty() {
+            s.standings[i].team_name.clone()
+        } else {
+            s.resolve_team_name(tid)
+        }
+        fb_merge_club_entry(mut out, mut seen_keys, tid, tname, s.standings[i].logo_url, false)
+    }
     for i in 0u64..comp_ms.len() {
-        if !comp_ms[i].home.id.is_empty() && !seen.contains(comp_ms[i].home.id) {
-            seen.push(comp_ms[i].home.id.clone())
-            out.push(sportsdesk.domain.TeamRef {
-                id: comp_ms[i].home.id.clone()
-                name: fb_team_name(s, comp_ms[i].home)
-                logo_url: comp_ms[i].home.logo_url.clone()
-            })
-        }
-        if !comp_ms[i].away.id.is_empty() && !seen.contains(comp_ms[i].away.id) {
-            seen.push(comp_ms[i].away.id.clone())
-            out.push(sportsdesk.domain.TeamRef {
-                id: comp_ms[i].away.id.clone()
-                name: fb_team_name(s, comp_ms[i].away)
-                logo_url: comp_ms[i].away.logo_url.clone()
-            })
-        }
+        fb_merge_club_entry(
+            mut out,
+            mut seen_keys,
+            comp_ms[i].home.id,
+            fb_team_name(s, comp_ms[i].home),
+            comp_ms[i].home.logo_url,
+            true,
+        )
+        fb_merge_club_entry(
+            mut out,
+            mut seen_keys,
+            comp_ms[i].away.id,
+            fb_team_name(s, comp_ms[i].away),
+            comp_ms[i].away.logo_url,
+            true,
+        )
     }
     out
 }
 
-priv fn fb_club_points_series(matches: [sportsdesk.domain.Match], club_id: str) -> (Vec<u64>, Vec<str>) {
+priv fn fb_club_points_series(matches: [sportsdesk.domain.Match], club: sportsdesk.domain.TeamRef) -> (Vec<u64>, Vec<str>) {
     let club_fin: Vec<sportsdesk.domain.Match> = []
     for i in 0u64..matches.len() {
         if !(matches[i].phase is .Finished) { continue }
-        if matches[i].home.id != club_id && matches[i].away.id != club_id { continue }
+        let is_h = fb_club_matches_team(club, matches[i].home)
+        let is_a = fb_club_matches_team(club, matches[i].away)
+        if !is_h && !is_a { continue }
         if matches[i].score_home.is_none() || matches[i].score_away.is_none() { continue }
         club_fin.push(matches[i].clone())
     }
@@ -268,7 +320,7 @@ priv fn fb_club_points_series(matches: [sportsdesk.domain.Match], club_id: str) 
     for i in 0u64..club_fin.len() {
         let .Some(sh) = club_fin[i].score_home else { continue }
         let .Some(sa) = club_fin[i].score_away else { continue }
-        let is_home = club_fin[i].home.id == club_id
+        let is_home = fb_club_matches_team(club, club_fin[i].home)
         let gf = if is_home { sh } else { sa }
         let ga = if is_home { sa } else { sh }
         if gf > ga {
@@ -464,6 +516,10 @@ priv fn fb_draw_matches_tab(
     let pill_idle = st_pill(mut v, p)
     let pill_sel = st_pill_active(mut v, p)
     let sub_st = st_subhead(mut v, p)
+    let sub_r_st = v.style(ui.Style {
+        color: .Some(p.text)
+        font: ui.Font.aligned(14.0, ui.FACE_SEMIBOLD, ui.TextAlign.Right)
+    })
     let muted_st = st_muted(mut v, p)
     let card_st = st_card(mut v, p)
     let btn_gho = st_btn_ghost(mut v, p)
@@ -542,9 +598,9 @@ priv fn fb_draw_matches_tab(
                         v.text_box("sc", score_txt, ui.Sizing.fixed(76.0), ui.Sizing.hug(), score_st)
                         v.row("a_side", ui.Box { w: ui.Sizing.fill(), align: .Center, justify: .End, gap: 8.0 }) { mut v =>
                             if a_fav {
-                                v.text_box("an", "$a_name ★", ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
+                                v.text_box("an", "$a_name ★", ui.Sizing.fill(), ui.Sizing.hug(), sub_r_st)
                             } else {
-                                v.text_box("an", a_name, ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
+                                v.text_box("an", a_name, ui.Sizing.fill(), ui.Sizing.hug(), sub_r_st)
                             }
                             club_crest_image(mut v, "ac", a_name, s.team_image(comp_ms[mi].away.id, comp_ms[mi].away.logo_url), 24.0, p.accent, p)
                         }
@@ -580,7 +636,9 @@ priv fn fb_draw_standings_tab(
     let pill_idle = st_pill(mut v, p)
     let pill_sel = st_pill_active(mut v, p)
     let card_st = st_card(mut v, p)
+    let btn_pri = st_btn_primary(mut v, p)
     let btn_gho = st_btn_ghost(mut v, p)
+    let heading_st = st_heading(mut v, p)
     let sub_st = st_subhead(mut v, p)
     let muted_st = st_muted(mut v, p)
     let th_num_st = v.style(ui.Style {
@@ -641,22 +699,41 @@ priv fn fb_draw_standings_tab(
             v.button_box("sf_home", "Дома", ui.Sizing.hug(), ui.Sizing.hug(), h_st, Msg.SetStandingsFilter("home"))
             v.button_box("sf_away", "В гостях", ui.Sizing.hug(), ui.Sizing.hug(), aw_st, Msg.SetStandingsFilter("away"))
         }
-        if hidden_match_opt is .Some(hmid) {
+        if spoiler_masked {
             v.row("st_sp_bar", ui.Box { w: ui.Sizing.hug(), gap: 8.0, align: .Center }) { mut v =>
-                pill_badge(mut v, "st_sp_p", "Без спойлеров: очки скрыты", p, .Warn)
-                v.button_box("st_sp_rev", "Показать таблицу", ui.Sizing.hug(), ui.Sizing.hug(), btn_gho, Msg.ToggleFootballSpoiler(hmid))
+                pill_badge(mut v, "st_sp_p", "Без спойлеров: таблица скрыта", p, .Warn)
+                v.button_box("st_sp_rev", "Показать таблицу", ui.Sizing.hug(), ui.Sizing.hug(), btn_gho, Msg.RevealAllCompetitionSpoilers(s.selected_comp_id.clone()))
             }
         }
     }
 
-    let rows = if s.standings_filter == "all" && !s.standings.is_empty() {
-        s.standings.clone()
+    if spoiler_masked {
+        v.col("st_sp_card", ui.Box { w: ui.Sizing.fill(), style: card_st, gap: 10.0, align: .Center, pad: ui.Insets.all(24.0) }) { mut v =>
+            pill_badge(mut v, "st_sp_b", "Без спойлеров", p, .Warn)
+            v.text("st_sp_h", "Турнирная таблица скрыта защитой от спойлеров", heading_st)
+            v.text("st_sp_d", "Позиции команд, очки, разница мячей и зоны еврокубков/вылета раскрывают итоги скрытых матчей турнира.", muted_st)
+            v.button_box("st_sp_all", "Показать таблицу", ui.Sizing.hug(), ui.Sizing.hug(), btn_pri, Msg.RevealAllCompetitionSpoilers(s.selected_comp_id.clone()))
+        }
+        return
+    }
+
+    let rows = if s.standings_filter == "all" {
+        if !s.standings.is_empty() {
+            s.standings.clone()
+        } else {
+            sportsdesk.domain.compute_standings(comp_ms, s.selected_comp_id, "all")
+        }
     } else {
-        let computed = sportsdesk.domain.compute_standings(comp_ms, s.selected_comp_id, s.standings_filter)
-        if !computed.is_empty() { computed } else { s.standings.clone() }
+        sportsdesk.domain.compute_standings(comp_ms, s.selected_comp_id, s.standings_filter)
     }
     if rows.is_empty() {
-        empty_card(mut v, "no_standings", "Таблица для этого турнира пока пуста", "Данные появятся после завершённых матчей или синхронизации с источником.", p)
+        if s.standings_filter == "home" {
+            empty_card(mut v, "no_standings_home", "Нет завершённых домашних матчей", "Домашняя таблица строится по сыгранным матчам турнира. Выберите «Общая» или обновите данные.", p)
+        } else if s.standings_filter == "away" {
+            empty_card(mut v, "no_standings_away", "Нет завершённых гостевых матчей", "Гостевая таблица строится по сыгранным матчам турнира. Выберите «Общая» или обновите данные.", p)
+        } else {
+            empty_card(mut v, "no_standings", "Таблица для этого турнира пока пуста", "Данные появятся после завершённых матчей или синхронизации с источником.", p)
+        }
         return
     }
 
@@ -715,20 +792,18 @@ priv fn fb_draw_standings_tab(
                 }
                 let is_fav = fb_is_favorite_id_or_name(s, rows[i].team_id, raw_name)
                 let name_txt = if is_fav { "★ $raw_name" } else { raw_name.clone() }
-                let gd_txt = if spoiler_masked {
-                    "••"
-                } else if rows[i].goal_diff > 0 {
+                let gd_txt = if rows[i].goal_diff > 0 {
                     "+${rows[i].goal_diff}"
                 } else {
                     "${rows[i].goal_diff}"
                 }
-                let pl_txt = if spoiler_masked { "••" } else { "${rows[i].played}" }
-                let w_txt = if spoiler_masked { "••" } else { "${rows[i].won}" }
-                let d_txt = if spoiler_masked { "••" } else { "${rows[i].drawn}" }
-                let l_txt = if spoiler_masked { "••" } else { "${rows[i].lost}" }
-                let gf_txt = if spoiler_masked { "••" } else { "${rows[i].goals_for}" }
-                let ga_txt = if spoiler_masked { "••" } else { "${rows[i].goals_against}" }
-                let pts_txt = if spoiler_masked { "••" } else { "${rows[i].points}" }
+                let pl_txt = "${rows[i].played}"
+                let w_txt = "${rows[i].won}"
+                let d_txt = "${rows[i].drawn}"
+                let l_txt = "${rows[i].lost}"
+                let gf_txt = "${rows[i].goals_for}"
+                let ga_txt = "${rows[i].goals_against}"
+                let pts_txt = "${rows[i].points}"
 
                 v.row_ix(i, ui.Box { style: row_st, align: .Center, gap: 8.0 }) { mut v =>
                     v.on_click(Msg.SelectClub(.Some(rows[i].team_id.clone())))
@@ -747,11 +822,7 @@ priv fn fb_draw_standings_tab(
                     v.text_box("gd", gd_txt, ui.Sizing.fixed(38.0), ui.Sizing.hug(), num_r_st)
                     v.text_box("pts", pts_txt, ui.Sizing.fixed(38.0), ui.Sizing.hug(), pts_r_st)
                     v.row("fm_wrap", ui.Box { w: ui.Sizing.fixed(118.0), align: .Center }) { mut v =>
-                        if spoiler_masked {
-                            v.text_box("fm_h", "Скрыто", ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
-                        } else {
-                            form_badges(mut v, "fm", rows[i].form, p)
-                        }
+                        form_badges(mut v, "fm", rows[i].form, p)
                     }
                 }
             }
@@ -805,10 +876,14 @@ priv fn fb_draw_bracket_tab(
         font: ui.Font.aligned(18.0, ui.FACE_TABULAR_MONO, ui.TextAlign.Right)
     })
 
-    let comp_ties = sportsdesk.domain.build_knockout_bracket(comp_ms)
-    let ties = if !comp_ties.is_empty() { comp_ties } else { s.bracket.clone() }
+    let cur_comp = fb_current_comp(s)
+    if !cur_comp.is_cup {
+        empty_card(mut v, "no_bracket_league", "Сетка плей-офф доступна только для кубков", "Выберите кубковый турнир (ЛЧ, ЛЕ, ЛК или ЧМ), чтобы увидеть пары на вылет.", p)
+        return
+    }
+    let ties = sportsdesk.domain.build_knockout_bracket(comp_ms)
     if ties.is_empty() {
-        empty_card(mut v, "no_bracket", "Сетка плей-офф пока недоступна", "Выберите кубковый турнир (ЛЧ, ЛЕ, ЛК или ЧМ), чтобы увидеть пары на вылет.", p)
+        empty_card(mut v, "no_bracket", "Сетка плей-офф пока недоступна", "Пары плей-офф появятся после жеребьёвки или загрузки матчей стадии на вылет.", p)
         return
     }
 
@@ -978,19 +1053,34 @@ priv fn fb_draw_clubs_tab(
         return
     }
 
-    // Resolve selected club
+    // Resolve selected club (matches provider ID, standings slug, or normalized club key)
     let sel_club = clubs[0u64].clone()
     if s.selected_club_id is .Some(cid) {
-        for i in 0u64..clubs.len() {
-            if clubs[i].id == cid || clubs[i].name == cid {
+        let resolved_nm = s.resolve_team_name(cid)
+        let matched = for i in 0u64..clubs.len() {
+            if fb_club_matches_id_or_name(clubs[i], cid, resolved_nm) {
                 sel_club = clubs[i].clone()
-                break
+                break true
+            }
+        } else {
+            false
+        }
+        if !matched {
+            for si in 0u64..s.standings.len() {
+                if s.standings[si].team_id == cid {
+                    for ci in 0u64..clubs.len() {
+                        if fb_club_matches_id_or_name(clubs[ci], s.standings[si].team_id, s.standings[si].team_name) {
+                            sel_club = clubs[ci].clone()
+                            break
+                        }
+                    }
+                    break
+                }
             }
         }
     }
 
-    // Club selector chips with 24.0 crests (up to 12 clubs in a clean 4-column grid)
-    let lim = if clubs.len() > 12u64 { 12u64 } else { clubs.len() }
+    // Club selector chips with 24.0 crests (all clubs in tournament in a clean 4-column grid)
     let four_cols: [ui.GridTrack; 4] = [
         ui.GridTrack.Fr { n: 1.0 }
         ui.GridTrack.Fr { n: 1.0 }
@@ -998,8 +1088,8 @@ priv fn fb_draw_clubs_tab(
         ui.GridTrack.Fr { n: 1.0 }
     ]
     v.grid("club_picker", ui.Box { w: ui.Sizing.fill(), gap: 8.0 }, four_cols) { mut v =>
-        for i in 0u64..lim {
-            let is_sel = clubs[i].id == sel_club.id
+        for i in 0u64..clubs.len() {
+            let is_sel = fb_club_matches_team(clubs[i], sel_club)
             v.row("cl_$i", ui.Box {
                 w: ui.Sizing.fill()
                 h: ui.Sizing.hug()
@@ -1014,10 +1104,10 @@ priv fn fb_draw_clubs_tab(
         }
     }
 
-    // Find standings row & check spoiler status for this club
+    // Find standings row & check spoiler status for this club (matches by ID or normalized club key)
     let st_row_opt: Option<sportsdesk.domain.StandingRow> = .None
     for i in 0u64..s.standings.len() {
-        if s.standings[i].team_id == sel_club.id {
+        if fb_club_matches_id_or_name(sel_club, s.standings[i].team_id, s.standings[i].team_name) {
             st_row_opt = .Some(s.standings[i].clone())
             break
         }
@@ -1027,7 +1117,9 @@ priv fn fb_draw_clubs_tab(
     let upcoming: Vec<sportsdesk.domain.Match> = []
     let club_has_hidden = false
     for i in 0u64..comp_ms.len() {
-        if comp_ms[i].home.id != sel_club.id && comp_ms[i].away.id != sel_club.id { continue }
+        if !fb_club_matches_team(sel_club, comp_ms[i].home) && !fb_club_matches_team(sel_club, comp_ms[i].away) {
+            continue
+        }
         if comp_ms[i].phase is .Finished || comp_ms[i].phase is .Live {
             if s.spoilers.is_hidden(sportsdesk.domain.football_spoiler_key(comp_ms[i].id), s.now_ms) {
                 club_has_hidden = true
@@ -1038,7 +1130,7 @@ priv fn fb_draw_clubs_tab(
         }
     }
 
-    let (pts_series, calc_form) = fb_club_points_series(comp_ms, sel_club.id)
+    let (pts_series, calc_form) = fb_club_points_series(comp_ms, sel_club)
     let form_list = if st_row_opt is .Some(sr) && !sr.form.is_empty() { sr.form.clone() } else { calc_form }
     let is_fav = fb_is_favorite_team(s, sel_club)
 
@@ -1142,7 +1234,12 @@ priv fn fb_draw_clubs_tab(
     }
 }
 
-priv fn fb_draw_players_tab(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+priv fn fb_draw_players_tab(
+    s: AppState,
+    comp_ms: [sportsdesk.domain.Match],
+    p: Palette,
+    mut v: ui.View<Msg>,
+) {
     let heading_st = st_heading(mut v, p)
     let sub_st = st_subhead(mut v, p)
     let muted_st = st_muted(mut v, p)
@@ -1165,6 +1262,37 @@ priv fn fb_draw_players_tab(s: AppState, p: Palette, mut v: ui.View<Msg>) {
         color: .Some(p.text)
         font: ui.Font.aligned(12.5, ui.FACE_TABULAR_MONO, ui.TextAlign.Right)
     })
+
+    let comp_has_hidden = fb_first_hidden_match_in_comp(s, comp_ms).is_some()
+    let form_has_hidden = if comp_has_hidden {
+        true
+    } else {
+        for fp in s.player_form {
+            if !fp.match_id.is_empty()
+                && s.spoilers.is_hidden(sportsdesk.domain.football_spoiler_key(fp.match_id), s.now_ms)
+            {
+                break true
+            }
+        } else {
+            false
+        }
+    }
+    if comp_has_hidden || form_has_hidden {
+        v.col("pl_sp_card", ui.Box { w: ui.Sizing.fill(), style: card_st, gap: 10.0, align: .Center, pad: ui.Insets.all(24.0) }) { mut v =>
+            pill_badge(mut v, "pl_sp_b", "Без спойлеров", p, .Warn)
+            v.text("pl_sp_h", "Статистика игроков скрыта защитой от спойлеров", heading_st)
+            v.text("pl_sp_d", "Голы, ассисты, рейтинги, график формы и последние матчи игроков раскрывают итоги скрытых встреч турнира.", muted_st)
+            v.button_box(
+                "pl_sp_rev",
+                "Показать статистику",
+                ui.Sizing.hug(),
+                ui.Sizing.hug(),
+                btn_pri,
+                Msg.RevealAllCompetitionSpoilers(s.selected_comp_id.clone()),
+            )
+        }
+        return
+    }
 
     if s.players.is_empty() {
         v.col("no_players_card", ui.Box { style: card_st, gap: 10.0, align: .Center, pad: ui.Insets.all(24.0) }) { mut v =>
@@ -1410,7 +1538,7 @@ pub fn draw_football_view(s: AppState, _p: Palette, mut v: ui.View<Msg>) {
                 v.row("fb_tabs", ui.Box { w: ui.Sizing.hug(), gap: 20.0, align: .Center }) { mut v =>
                     draw_underline_tab(mut v, "ft_m", "Матчи", s.football_tab is .Matches, cp, Msg.SetFootballTab(.Matches))
                     draw_underline_tab(mut v, "ft_s", "Таблица", s.football_tab is .Standings, cp, Msg.SetFootballTab(.Standings))
-                    if cur_comp.is_cup || !s.bracket.is_empty() {
+                    if cur_comp.is_cup {
                         draw_underline_tab(mut v, "ft_b", "Сетка", s.football_tab is .Bracket, cp, Msg.SetFootballTab(.Bracket))
                     }
                     draw_underline_tab(mut v, "ft_c", "Клубы", s.football_tab is .Clubs, cp, Msg.SetFootballTab(.Clubs))
@@ -1483,7 +1611,7 @@ pub fn draw_football_view(s: AppState, _p: Palette, mut v: ui.View<Msg>) {
             .Standings => fb_draw_standings_tab(s, comp_ms.view_of(), cp, mut v)
             .Bracket => fb_draw_bracket_tab(s, comp_ms.view_of(), cp, mut v)
             .Clubs => fb_draw_clubs_tab(s, comp_ms.view_of(), cp, mut v)
-            .Players => fb_draw_players_tab(s, cp, mut v)
+            .Players => fb_draw_players_tab(s, comp_ms.view_of(), cp, mut v)
         }
     }
 }
@@ -1632,7 +1760,13 @@ priv fn fb_draw_detail_overview(
                             }
                             if !bundle.events[i].assist_name.is_empty() {
                                 let side_s = if is_home_ev { h_name } else { a_name }
-                                v.text("as", "$side_s · ассист: ${bundle.events[i].assist_name}", muted_st)
+                                let ev_kind = sportsdesk.domain.ascii_lower(bundle.events[i].event_type.trim())
+                                let role_lbl = if ev_kind == "sub" || ev_kind == "substitution" {
+                                    "вышел"
+                                } else {
+                                    "ассист"
+                                }
+                                v.text("as", "$side_s · $role_lbl: ${bundle.events[i].assist_name}", muted_st)
                             } else {
                                 v.text("as", if is_home_ev { h_name } else { a_name }, muted_st)
                             }
@@ -1908,9 +2042,18 @@ priv fn fb_draw_detail_stats(
         return
     }
 
-    // Period filter pills: ALL / 1ST / 2ND
-    let cur_period = if s.match_stats_period == "1ST" || s.match_stats_period == "2ND" {
-        s.match_stats_period.clone()
+    // Period filter pills: show 1ST/2ND only when native period splits exist in bundle.stats
+    let has_1st = false
+    let has_2nd = false
+    for i in 0u64..bundle.stats.len() {
+        let tag = fb_stat_period_tag(bundle.stats[i])
+        if tag == "1ST" { has_1st = true }
+        if tag == "2ND" { has_2nd = true }
+    }
+    let cur_period = if has_1st && s.match_stats_period == "1ST" {
+        "1ST"
+    } else if has_2nd && s.match_stats_period == "2ND" {
+        "2ND"
     } else {
         "ALL"
     }
@@ -1925,7 +2068,6 @@ priv fn fb_draw_detail_stats(
             filtered.push(bundle.stats[i].clone())
         }
     }
-    let showing_fallback = filtered.is_empty() && cur_period != "ALL"
     let display_stats: [sportsdesk.domain.MatchStat] = if !filtered.is_empty() {
         filtered.view_of()
     } else {
@@ -1942,14 +2084,15 @@ priv fn fb_draw_detail_stats(
         v.row("stats_period_bar", ui.Box { justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
             v.row("sp_pills", ui.Box { w: ui.Sizing.hug(), gap: 6.0, align: .Center }) { mut v =>
                 let st_all = if cur_period == "ALL" { pill_sel } else { pill_idle }
-                let st_1st = if cur_period == "1ST" { pill_sel } else { pill_idle }
-                let st_2nd = if cur_period == "2ND" { pill_sel } else { pill_idle }
                 v.button_box("sp_all", "Весь матч", ui.Sizing.hug(), ui.Sizing.hug(), st_all, Msg.SetMatchStatsPeriod("ALL"))
-                v.button_box("sp_1st", "1-й тайм", ui.Sizing.hug(), ui.Sizing.hug(), st_1st, Msg.SetMatchStatsPeriod("1ST"))
-                v.button_box("sp_2nd", "2-й тайм", ui.Sizing.hug(), ui.Sizing.hug(), st_2nd, Msg.SetMatchStatsPeriod("2ND"))
-            }
-            if showing_fallback {
-                v.text_box("sp_fb", "Разбивка по таймам не передана источником — показан весь матч", ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
+                if has_1st {
+                    let st_1st = if cur_period == "1ST" { pill_sel } else { pill_idle }
+                    v.button_box("sp_1st", "1-й тайм", ui.Sizing.hug(), ui.Sizing.hug(), st_1st, Msg.SetMatchStatsPeriod("1ST"))
+                }
+                if has_2nd {
+                    let st_2nd = if cur_period == "2ND" { pill_sel } else { pill_idle }
+                    v.button_box("sp_2nd", "2-й тайм", ui.Sizing.hug(), ui.Sizing.hug(), st_2nd, Msg.SetMatchStatsPeriod("2ND"))
+                }
             }
         }
 

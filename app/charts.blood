@@ -465,15 +465,15 @@ pub fn draw_momentum_chart<Msg>(
             c.line(ui.canvas.Pt.new(x45, pad_t), ui.canvas.Pt.new(x45, pad_t + plot_h), ht_st)
 
             let n = points.len()
-            let step: u64 = if n > 96u64 { (n + 95u64) / 96u64 } else { 1u64 }
+            let step: u64 = if n > 200u64 { (n + 199u64) / 200u64 } else { 1u64 }
             let eff_bars = if n > 0u64 { (n + step - 1u64) / step } else { 1u64 }
             let bar_w = std.f32.clamp((plot_w / eff_bars.to_f32()) * 0.55, 2.5, 8.0)
 
             let idx: u64 = 0u64
             let drawn: u64 = 0u64
-            while idx < n && drawn < 96u64 {
+            while idx < n && drawn < 200u64 {
                 let pt = points[idx]
-                if std.f64.is_finite(pt.value) {
+                if std.f64.is_finite(pt.value) && std.f64.abs(pt.value) >= 0.01 {
                     let bx = map_x(pt.minute.to_f32(), 0.0, max_min, pad_l, plot_w)
                     let frac = std.f32.clamp((pt.value.to_f32()) / max_abs, -1.0, 1.0)
                     let by = mid_y - frac * half_h
@@ -583,6 +583,14 @@ pub fn draw_points_progression<Msg>(
                 }
                 let dot_st = ui.canvas.StrokeStyle { width: 4.0, ink: p.accent }
                 c.arc(prev, 3.0, 0.0, std.f32.TAU, dot_st)
+            } else if n == 1u64 {
+                let y_max_f = peak.to_f32()
+                let pt = ui.canvas.Pt.new(
+                    pad_l + plot_w * 0.5,
+                    map_y(points[0u64].to_f32(), 0.0, y_max_f, pad_t, plot_h),
+                )
+                let dot_st = ui.canvas.StrokeStyle { width: 4.0, ink: p.accent }
+                c.arc(pt, 3.5, 0.0, std.f32.TAU, dot_st)
             }
         }
     }
@@ -600,6 +608,24 @@ priv fn compound_short_code(compound: str) -> str {
     }
 }
 
+priv fn render_stint_detail_item<Msg>(
+    mut v: ui.View<Msg>,
+    i: u64,
+    stint: sportsdesk.domain.F1Stint,
+    p: Palette,
+    mono_st: ui.StyleId,
+) {
+    let col = tyre_color(p, stint.compound)
+    let code = compound_short_code(stint.compound)
+    let lap_start = stint.lap_start
+    let lap_end = stint.lap_end
+    let dot_st = v.style(ui.Style { bg: .Some(col), radius: 999.0, corners: ui.CornerShape.Circle })
+    v.row_ix(i, ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 5.0, align: .Center }) { mut v =>
+        v.rect("d", ui.Box { w: ui.Sizing.fixed(7.0), h: ui.Sizing.fixed(7.0), style: dot_st })
+        v.text_box("t", "$code кр. $lap_start–$lap_end", ui.Sizing.hug(), ui.Sizing.hug(), mono_st)
+    }
+}
+
 /// Horizontal Formula 1 tyre compound stint timeline bar with official compound colors and lap counts.
 pub fn draw_stint_bars<Msg>(
     mut v: ui.View<Msg>,
@@ -611,9 +637,16 @@ pub fn draw_stint_bars<Msg>(
 ) {
     let safe_w = std.f32.max(width, 180.0)
     let laps_span: u64 = if total_laps > 0u64 { total_laps } else { 1u64 }
+    let stint_laps: Vec<u64> = []
+    let sum_laps: u64 = 0u64
     for st in stints {
         if st.lap_end > laps_span { laps_span = st.lap_end }
+        let laps = if st.lap_end >= st.lap_start { st.lap_end - st.lap_start + 1u64 } else { 1u64 }
+        stint_laps.push(laps)
+        sum_laps += laps
     }
+    let norm_span = if sum_laps > laps_span { sum_laps } else { laps_span }
+    if norm_span == 0u64 { norm_span = 1u64 }
 
     let muted_st = st_muted(mut v, p)
     let mono_st = st_mono_stat(mut v, p)
@@ -623,22 +656,54 @@ pub fn draw_stint_bars<Msg>(
         border_w: 1.0
         radius: 10.0
         pad: ui.Insets.all(3.0)
+        clip_children: true
     })
 
     v.col(key, ui.Box { gap: 6.0 }) { mut v =>
         if stints.is_empty() {
             v.text("no_stints", "Нет данных по стинтам шин", muted_st)
         } else {
+            let n = stints.len()
             let inner_w = std.f32.max(40.0, safe_w - 8.0)
-            let gap_total = if stints.len() > 1u64 { (stints.len() - 1u64).to_f32() * 3.0 } else { 0.0 }
+            let gap_total = if n > 1u64 { (n - 1u64).to_f32() * 3.0 } else { 0.0 }
             let usable_w = std.f32.max(30.0, inner_w - gap_total)
+            let min_seg = std.f32.min(24.0, usable_w / n.to_f32())
+
+            let widths: Vec<f32> = []
+            let sum_w: f32 = 0.0
+            for i in 0u64..n {
+                let raw = usable_w * (stint_laps[i].to_f32() / norm_span.to_f32())
+                let w = if raw < min_seg { min_seg } else { raw }
+                widths.push(w)
+                sum_w += w
+            }
+            if sum_w > usable_w {
+                let excess = sum_w - usable_w
+                let slack: f32 = 0.0
+                for i in 0u64..n {
+                    if widths[i] > min_seg {
+                        slack += widths[i] - min_seg
+                    }
+                }
+                if slack > 0.001 {
+                    let keep_ratio = std.f32.max(0.0, 1.0 - excess / slack)
+                    for i in 0u64..n {
+                        if widths[i] > min_seg {
+                            widths[i] = min_seg + (widths[i] - min_seg) * keep_ratio
+                        }
+                    }
+                } else {
+                    let eq_w = usable_w / n.to_f32()
+                    for i in 0u64..n {
+                        widths[i] = eq_w
+                    }
+                }
+            }
 
             v.row("bar", ui.Box { w: ui.Sizing.fixed(safe_w), h: ui.Sizing.fixed(30.0), gap: 3.0, align: .Center, style: track_st }) { mut v =>
-                for i in 0u64..stints.len() {
-                    let lap_start = stints[i].lap_start
-                    let lap_end = stints[i].lap_end
-                    let laps = if lap_end >= lap_start { lap_end - lap_start + 1u64 } else { 1u64 }
-                    let seg_w = std.f32.max(24.0, usable_w * (laps.to_f32() / laps_span.to_f32()))
+                for i in 0u64..n {
+                    let laps = stint_laps[i]
+                    let seg_w = widths[i]
                     let col = tyre_color(p, stints[i].compound)
                     let code = compound_short_code(stints[i].compound)
                     let seg_box_st = v.style(ui.Style {
@@ -659,16 +724,22 @@ pub fn draw_stint_bars<Msg>(
                 }
             }
 
-            v.row("details", ui.Box { gap: 12.0, align: .Center }) { mut v =>
-                for i in 0u64..stints.len() {
-                    let col = tyre_color(p, stints[i].compound)
-                    let code = compound_short_code(stints[i].compound)
-                    let lap_start = stints[i].lap_start
-                    let lap_end = stints[i].lap_end
-                    let dot_st = v.style(ui.Style { bg: .Some(col), radius: 999.0, corners: ui.CornerShape.Circle })
-                    v.row_ix(i, ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 5.0, align: .Center }) { mut v =>
-                        v.rect("d", ui.Box { w: ui.Sizing.fixed(7.0), h: ui.Sizing.fixed(7.0), style: dot_st })
-                        v.text_box("t", "$code кр. $lap_start–$lap_end", ui.Sizing.hug(), ui.Sizing.hug(), mono_st)
+            if n > 4u64 {
+                let detail_cols: [ui.GridTrack; 4] = [
+                    ui.GridTrack.Fr { n: 1.0 }
+                    ui.GridTrack.Fr { n: 1.0 }
+                    ui.GridTrack.Fr { n: 1.0 }
+                    ui.GridTrack.Fr { n: 1.0 }
+                ]
+                v.grid("details", ui.Box { w: ui.Sizing.fixed(safe_w), gap: 8.0 }, detail_cols) { mut v =>
+                    for i in 0u64..n {
+                        render_stint_detail_item(mut v, i, stints[i], p, mono_st)
+                    }
+                }
+            } else {
+                v.row("details", ui.Box { w: ui.Sizing.fixed(safe_w), gap: 12.0, align: .Center }) { mut v =>
+                    for i in 0u64..n {
+                        render_stint_detail_item(mut v, i, stints[i], p, mono_st)
                     }
                 }
             }
@@ -845,7 +916,9 @@ pub fn draw_f1_compare_chart<Msg>(
                 let mid_r = (first_r + last_r) / 2u64
                 v.text_box("rm", "Этап $mid_r", ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
             }
-            v.text_box("r1", "Этап $last_r", ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
+            if last_r > first_r {
+                v.text_box("r1", "Этап $last_r", ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
+            }
         }
 
         v.row("cmp_legend", ui.Box { gap: 14.0, align: .Center }) { mut v =>

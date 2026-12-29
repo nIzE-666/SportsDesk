@@ -122,10 +122,17 @@ priv fn draw_podium_step<Msg>(
     p: Palette,
 ) {
     let team_col = color_hex(sportsdesk.domain.f1_team_color_hex(entry.constructor_id), 1.0)
-    let pos_col = match entry.position {
-        1u64 => color_hex(0xf5c84cu32, 1.0)
-        2u64 => color_hex(0xc9d2deu32, 1.0)
-        _ => color_hex(0xd49463u32, 1.0)
+    let pos_col = match p.scheme {
+        .Dark => match entry.position {
+            1u64 => color_hex(0xf5c84cu32, 1.0)
+            2u64 => color_hex(0xc9d2deu32, 1.0)
+            _ => color_hex(0xd49463u32, 1.0)
+        }
+        .Light => match entry.position {
+            1u64 => color_hex(0x9a6b00u32, 1.0)
+            2u64 => color_hex(0x475569u32, 1.0)
+            _ => color_hex(0x9a4e1cu32, 1.0)
+        }
     }
     let card_st = v.style(ui.Style {
         bg: .Some(ui.Color.over_srgb(p.surface2, team_col, 0.22))
@@ -143,7 +150,7 @@ priv fn draw_podium_step<Msg>(
     let team_st = st_muted(mut v, p)
     let bar_st = v.style(ui.Style { bg: .Some(team_col), radius: 3.0 })
 
-    v.col(key, ui.Box { w: ui.Sizing.fixed(152.0), min_h: step_h, style: card_st, gap: 4.0, justify: .End }) { mut v =>
+    v.col(key, ui.Box { w: ui.Sizing.fill(), min_h: step_h, style: card_st, gap: 4.0, justify: .End }) { mut v =>
         v.rect("stripe", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.fixed(3.0), style: bar_st })
         v.text("pos", "P${entry.position}", pos_st)
         v.text("drv", entry.driver, drv_st)
@@ -194,17 +201,20 @@ pub fn draw_celebration_overlay<Msg: std.Clone>(
     let sub_st = st_muted(mut v, p)
     let dismiss_st = st_btn_ghost(mut v, p)
 
-    v.col("celebration_overlay", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.hug(), align: .Center, style: overlay_wrap_st }) { mut v =>
-        v.stack("cel_stack", ui.Box { w: ui.Sizing.fixed(540.0), h: ui.Sizing.hug(), align: .Center }) { mut v =>
-            if !reduced_motion {
-                v.canvas("cel_particles", ui.Size { w: 540.0, h: 170.0 }) { mut c, frame_t =>
-                    let eff_ns = if now_ns > 0u64 { now_ns } else { frame_t.ns }
-                    let elapsed_ns = if eff_ns >= banner.started_ns { eff_ns - banner.started_ns } else { 0u64 }
-                    let elapsed_s = (elapsed_ns.to_f64() / 1_000_000_000.0).to_f32()
-                    paint_celebration_particles(mut c, p, banner.kind, banner.accent, elapsed_s)
-                }
-            }
+    let particles_st = v.style(ui.Style {
+        overlay: true
+        blocks_input: false
+    })
+    let eff_elapsed_ns = if now_ns > 0u64 && now_ns >= banner.started_ns {
+        now_ns - banner.started_ns
+    } else {
+        0u64
+    }
+    let show_particles = !reduced_motion && eff_elapsed_ns < 12_000_000_000u64
+    let particles_h: f32 = if !banner.podium.is_empty() { 236.0 } else { 176.0 }
 
+    v.col("celebration_overlay", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.hug(), align: .Center, style: overlay_wrap_st }) { mut v =>
+        v.stack("cel_stack", ui.Box { w: ui.Sizing.fixed(564.0), h: ui.Sizing.hug(), align: .Center }) { mut v =>
             v.col("cel_card", ui.Box { w: ui.Sizing.fixed(508.0), style: glass_card_st, gap: 12.0 }) { mut v =>
                 v.rect("accent_bar", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.fixed(3.0), style: bar_st })
 
@@ -224,7 +234,7 @@ pub fn draw_celebration_overlay<Msg: std.Clone>(
 
                 // Visual 3-step F1 podium: P2 (left) | P1 (center tallest) | P3 (right)
                 if !banner.podium.is_empty() {
-                    v.row("podium_steps", ui.Box { gap: 10.0, align: .End, justify: .Center }) { mut v =>
+                    v.row("podium_steps", ui.Box { w: ui.Sizing.fill(), gap: 10.0, align: .End, justify: .Center }) { mut v =>
                         if find_podium_pos(banner.podium, 2u64) is .Some(p2) {
                             draw_podium_step(mut v, "p2", p2, 86.0, p)
                         }
@@ -235,6 +245,15 @@ pub fn draw_celebration_overlay<Msg: std.Clone>(
                             draw_podium_step(mut v, "p3", p3, 74.0, p)
                         }
                     }
+                }
+            }
+
+            if show_particles {
+                v.canvas_styled("cel_particles", ui.Size { w: 564.0, h: particles_h }, particles_st) { mut c, frame_t =>
+                    let eff_ns = if now_ns > 0u64 { now_ns } else { frame_t.ns }
+                    let elapsed_ns = if eff_ns >= banner.started_ns { eff_ns - banner.started_ns } else { 0u64 }
+                    let elapsed_s = (elapsed_ns.to_f64() / 1_000_000_000.0).to_f32()
+                    paint_celebration_particles(mut c, p, banner.kind, banner.accent, elapsed_s)
                 }
             }
         }

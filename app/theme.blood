@@ -335,6 +335,7 @@ pub fn fmt_f64_fixed(v: f64, decimals: u64) -> str {
     if !std.f64.is_finite(v) { return "—" }
     let neg = v < 0.0
     let abs_v = std.f64.abs(v)
+    if abs_v > 1.0e15 { return "—" }
     let d = if decimals > 3u64 { 3u64 } else { decimals }
     if d == 0u64 {
         let whole = std.f64.round(abs_v).to_u64()
@@ -363,8 +364,9 @@ pub fn fmt_f64_fixed(v: f64, decimals: u64) -> str {
 
 /// Formats an F1 lap duration in seconds as `M:SS.mmm` (or `SS.mmm` under 60s).
 pub fn fmt_lap_time(seconds: f64) -> str {
-    if !std.f64.is_finite(seconds) || seconds <= 0.0 { return "—" }
+    if !std.f64.is_finite(seconds) || seconds <= 0.0 || seconds > 86_400.0 { return "—" }
     let total_ms = std.f64.round(seconds * 1000.0).to_u64()
+    if total_ms == 0u64 { return "—" }
     let mins = total_ms / 60_000u64
     let rem_ms = total_ms % 60_000u64
     let secs = rem_ms / 1_000u64
@@ -502,10 +504,9 @@ pub fn st_pill_active<Msg>(mut v: ui.View<Msg>, p: Palette) -> ui.StyleId {
 
 /// High-contrast LIVE broadcast pill badge.
 pub fn st_pill_live<Msg>(mut v: ui.View<Msg>, p: Palette) -> ui.StyleId {
-    let white = ui.Color.srgb(255u8, 255u8, 255u8, 1.0)
     v.style(ui.Style {
         bg: .Some(p.live)
-        color: .Some(white)
+        color: .Some(p.on_live)
         font: ui.Font.sized(11.0, ui.FACE_BOLD)
         radius: 999.0
         corners: ui.CornerShape.Capsule
@@ -515,11 +516,10 @@ pub fn st_pill_live<Msg>(mut v: ui.View<Msg>, p: Palette) -> ui.StyleId {
 
 /// Semantic pill badge style for `BadgeTone` (intended for `v.button_box` or container styles).
 pub fn st_badge_tone<Msg>(mut v: ui.View<Msg>, p: Palette, tone: BadgeTone) -> ui.StyleId {
-    let white = ui.Color.srgb(255u8, 255u8, 255u8, 1.0)
     let (bg_c, fg_c, brd_c) = match tone {
         .Neutral => (p.surface2, p.text_secondary, p.glass_border)
         .Accent => (p.accent_soft, p.accent, ui.Color.with_alpha(p.accent, 0.35))
-        .Live => (p.live, white, p.live)
+        .Live => (p.live, p.on_live, p.live)
         .Win => (ui.Color.over_srgb(p.surface1, p.win, 0.16), p.win, ui.Color.with_alpha(p.win, 0.36))
         .Warn => (ui.Color.over_srgb(p.surface1, p.warning, 0.16), p.warning, ui.Color.with_alpha(p.warning, 0.36))
         .Loss => (ui.Color.over_srgb(p.surface1, p.loss, 0.16), p.loss, ui.Color.with_alpha(p.loss, 0.36))
@@ -748,11 +748,10 @@ pub fn st_table_row<Msg>(mut v: ui.View<Msg>, p: Palette) -> ui.StyleId {
 /// Renders a compact capsule pill badge in the requested semantic tone.
 /// Uses a styled `v.row` wrapper because `v.text_box` only paints glyphs and ignores `bg`/`border`.
 pub fn pill_badge<Msg>(mut v: ui.View<Msg>, key: str, label: str, p: Palette, tone: BadgeTone) {
-    let white = ui.Color.srgb(255u8, 255u8, 255u8, 1.0)
     let (bg_c, fg_c, brd_c) = match tone {
         .Neutral => (p.surface2, p.text_secondary, p.glass_border)
         .Accent => (p.accent_soft, p.accent, ui.Color.with_alpha(p.accent, 0.35))
-        .Live => (p.live, white, p.live)
+        .Live => (p.live, p.on_live, p.live)
         .Win => (ui.Color.over_srgb(p.surface1, p.win, 0.16), p.win, ui.Color.with_alpha(p.win, 0.36))
         .Warn => (ui.Color.over_srgb(p.surface1, p.warning, 0.16), p.warning, ui.Color.with_alpha(p.warning, 0.36))
         .Loss => (ui.Color.over_srgb(p.surface1, p.loss, 0.16), p.loss, ui.Color.with_alpha(p.loss, 0.36))
@@ -916,7 +915,7 @@ pub fn form_badges<Msg>(mut v: ui.View<Msg>, key: str, form: [str], p: Palette) 
     let start = form.len() - count
     v.row(key, ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 3.0, align: .Center }) { mut v =>
         for i in start..form.len() {
-            let code = sportsdesk.domain.ascii_lower(form[i].trim())
+            let code = sportsdesk.domain.fold_text(form[i])
             let (lbl, cell_bg, txt_st) = if code == "w" || code == "в" {
                 ("В", win_bg, win_txt)
             } else if code == "l" || code == "п" {

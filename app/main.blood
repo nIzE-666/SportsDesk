@@ -202,6 +202,17 @@ priv fn persisted_bundle_has_user_data(b: sportsdesk.core.PersistedBundle) -> bo
 }
 
 priv fn apply_persisted_bundle(mut s: AppState, b: sportsdesk.core.PersistedBundle) {
+    let had_pre_bootstrap_edits = !s.has_bootstrapped && s.pending_pre_bootstrap_dirty
+    let pre_settings = s.settings.clone()
+    let pre_modules = s.modules
+    let pre_atmo = s.atmosphere.clone()
+    let pre_policy = s.policy.clone()
+    let pre_spoilers = s.spoilers.clone()
+    let def_settings = sportsdesk.domain.AppSettings {}
+    let def_modules = sportsdesk.domain.ModulesConfig {}
+    let def_atmo = sportsdesk.domain.AtmosphereConfig {}
+    let def_policy = sportsdesk.domain.NotificationPolicy {}
+
     let replace_all = s.is_live_mode || s.has_bootstrapped || persisted_bundle_has_user_data(b)
 
     s.favorite_players = b.favorite_players.clone()
@@ -266,6 +277,57 @@ priv fn apply_persisted_bundle(mut s: AppState, b: sportsdesk.core.PersistedBund
         s.settings.notifications = s.policy.clone()
     }
 
+    if had_pre_bootstrap_edits {
+        if pre_settings.theme_scheme != def_settings.theme_scheme {
+            s.settings.theme_scheme = pre_settings.theme_scheme.clone()
+        }
+        if pre_settings.density != def_settings.density {
+            s.settings.density = pre_settings.density.clone()
+        }
+        if pre_settings.timezone != def_settings.timezone {
+            s.settings.timezone = pre_settings.timezone.clone()
+        }
+        if pre_settings.close_to_tray != def_settings.close_to_tray {
+            s.settings.close_to_tray = pre_settings.close_to_tray
+        }
+        if pre_settings.live_source != def_settings.live_source {
+            s.settings.live_source = pre_settings.live_source.clone()
+        }
+        if pre_settings.video_preset != def_settings.video_preset {
+            s.settings.video_preset = pre_settings.video_preset.clone()
+        }
+        if pre_modules != def_modules {
+            s.modules = pre_modules
+            s.settings.modules = pre_modules
+        }
+        if pre_atmo != def_atmo {
+            s.atmosphere = pre_atmo.clone()
+            s.settings.atmosphere = pre_atmo
+            s.reduced_motion = s.atmosphere.motion_pref == "reduced" || s.atmosphere.motion_pref == "off"
+        }
+        if pre_policy != def_policy {
+            s.policy = pre_policy.clone()
+            s.settings.notifications = pre_policy
+        }
+        for e in pre_spoilers.entries {
+            if !s.spoilers.is_hidden(e.key, s.now_ms) {
+                s.spoilers.entries.push(e.clone())
+            }
+        }
+        for i in 0u64..pre_settings.favorite_team_ids.len() {
+            let pid = pre_settings.favorite_team_ids[i].trim()
+            let pnm = if i < pre_settings.favorite_team_names.len() {
+                pre_settings.favorite_team_names[i].trim()
+            } else {
+                pid.clone()
+            }
+            if !pid.is_empty() && !s.settings.favorite_team_ids.contains(pid) {
+                s.settings.favorite_team_ids.push(pid)
+                s.settings.favorite_team_names.push(pnm)
+            }
+        }
+    }
+
     if !b.settings.selected_league.is_empty() && sportsdesk.domain.find_competition(b.settings.selected_league).is_some() {
         s.selected_comp_id = b.settings.selected_league.clone()
     }
@@ -275,15 +337,24 @@ priv fn apply_persisted_bundle(mut s: AppState, b: sportsdesk.core.PersistedBund
         s.input_shortcut = b.settings.global_hotkey.clone()
         s.settings.global_hotkey = b.settings.global_hotkey.clone()
     }
-    if b.settings.video_preset == "fast" || b.settings.video_preset == "smooth" || b.settings.video_preset == "max" {
-        s.video_preset = b.settings.video_preset.clone()
+    if s.settings.video_preset == "fast" || s.settings.video_preset == "smooth" || s.settings.video_preset == "max" {
+        s.video_preset = s.settings.video_preset.clone()
     }
+    s.input_quiet_start = s.policy.quiet_start.clone()
+    s.input_quiet_end = s.policy.quiet_end.clone()
     if s.settings.start_section == "today" {
         s.section = .Today
     } else if s.settings.start_section == "home" && s.modules.home {
         s.section = .Home
+    } else if !s.modules.home && (s.section is .Home) {
+        s.section = .Today
     }
     s.has_bootstrapped = true
+    if had_pre_bootstrap_edits {
+        s.pending_pre_bootstrap_dirty = false
+        s.pending_actions.push(PendingIoAction.SaveProfile)
+    }
+    rebuild_search_index(mut s)
 }
 
 priv fn format_diagnostics_report(s: AppState) -> str {
@@ -404,12 +475,23 @@ priv fn maybe_resume_ambient_after_video(
     }
 }
 
-priv fn hide_main_to_tray(
+priv fn try_hide_main_to_tray(
     mut sh: ui.Window,
     mut w: ui.Scene<Msg>,
     mut state: AppState,
     mut main_hidden: bool,
-) needs { ui.WindowHost, sportsdesk.win32.VideoHost, sportsdesk.win32.AudioOut } {
+) -> bool needs {
+    ui.WindowHost,
+    sportsdesk.win32.DesktopHost,
+    sportsdesk.win32.VideoHost,
+    sportsdesk.win32.AudioOut,
+} {
+    if !sportsdesk.win32.DesktopHost.tray_is_ready() {
+        let _ = sportsdesk.win32.DesktopHost.tray_init(true)
+        if !sportsdesk.win32.DesktopHost.tray_is_ready() {
+            return false
+        }
+    }
     if state.video_playing {
         apply_msg(mut state, Msg.VideoStop)
         sportsdesk.win32.VideoHost.stop()
@@ -421,6 +503,7 @@ priv fn hide_main_to_tray(
     main_hidden = true
     sh.set_visible(false)
     w.invalidate()
+    true
 }
 
 priv fn step_mini_window(
@@ -431,6 +514,7 @@ priv fn step_mini_window(
     mut ev_mini: [ui.engine.HostEvent],
     mut state: AppState,
     mut main_hidden: bool,
+    mut mini_lru: Vec<str>,
     text: ui.OutlineText,
 ) needs { ui.WindowHost } {
     if mini_sh is .Some(_) {
@@ -465,6 +549,7 @@ priv fn step_mini_window(
             } else {
                 state.mini_open = false
                 release_image_map(mut msh, mut state.mini_images)
+                mini_lru.clear()
                 msh.close()
             }
         }
@@ -478,25 +563,39 @@ priv fn poll_sportsdesk_window(
     mut w: ui.Scene<Msg>,
     mut state: AppState,
     mut main_hidden: bool,
+    mut main_focused: bool,
     text: ui.OutlineText,
-) -> bool needs { ui.WindowHost, sportsdesk.win32.VideoHost, sportsdesk.win32.AudioOut } {
+) -> bool needs {
+    ui.WindowHost,
+    sportsdesk.win32.DesktopHost,
+    sportsdesk.win32.VideoHost,
+    sportsdesk.win32.AudioOut,
+} {
     let n = sh.poll_window(wait_ms, mut ev, mut w, text)
     for i in 0u64..n {
         let cur = ev[i]
+        if cur.kind == ui.engine.EV_FOCUS {
+            main_focused = true
+        } else if cur.kind == ui.engine.EV_BLUR {
+            main_focused = false
+        }
         if cur.kind == ui.engine.EV_HOTKEY && cur.a.to_u32() == HOTKEY_MINI_ID {
             state.mini_open = !state.mini_open
             w.invalidate()
             continue
         }
         if cur.kind == ui.engine.EV_QUIT {
-            if state.settings.close_to_tray {
-                hide_main_to_tray(mut sh, mut w, mut state, mut main_hidden)
+            if state.settings.close_to_tray
+                && try_hide_main_to_tray(mut sh, mut w, mut state, mut main_hidden)
+            {
                 continue
             } else {
                 return false
             }
         }
         if cur.kind == ui.engine.EV_KEY {
+            let focused_id = w.focused()
+            let in_text_field = !focused_id.is_none() && w.field_route(focused_id).is_some()
             if sh.event_input(cur, 0.0, 0.0) is .Some(ui.Input.Key { key, mods }) {
                 if mods.cmd && !mods.shift && !mods.opt && !mods.ctrl {
                     if key is ui.KeyIn.Char { ch } {
@@ -510,7 +609,7 @@ priv fn poll_sportsdesk_window(
                         }
                     }
                 }
-                if !mods.cmd && !mods.opt && !mods.ctrl {
+                if !mods.cmd && !mods.opt && !mods.ctrl && !in_text_field {
                     if key is ui.KeyIn.Char { ch } {
                         // Watch Mute: 'm' / 'M' / Cyrillic 'ь' / 'Ь' (109 / 77 / 1100 / 1068)
                         if (ch == 109u32 || ch == 77u32 || ch == 1100u32 || ch == 1068u32)
@@ -519,6 +618,7 @@ priv fn poll_sportsdesk_window(
                             && !state.search_open
                             && !state.events_open
                             && !state.wizard_open
+                            && !state.diary_editor_open
                         {
                             if (cur.mods & ui.engine.MOD_REPEAT) == 0u32 {
                                 apply_msg(mut state, Msg.VideoToggleMute)
@@ -535,13 +635,15 @@ priv fn poll_sportsdesk_window(
                         continue
                     }
                 }
-                if key is ui.KeyIn.Space {
+                if key is ui.KeyIn.Space && !in_text_field {
                     if (state.section is .My)
                         && (state.my_tab is .Games)
                         && (state.games_tab is .StartLights)
+                        && state.selected_match_id.is_none()
                         && !state.search_open
                         && !state.events_open
                         && !state.wizard_open
+                        && !state.diary_editor_open
                     {
                         if (cur.mods & ui.engine.MOD_REPEAT) == 0u32 {
                             apply_msg(mut state, Msg.StartLightsClick)
@@ -554,8 +656,10 @@ priv fn poll_sportsdesk_window(
         }
         let alive = sh.route_event_with(cur, mut w, mut state, draw_main_window, on_ui_msg)
         if !alive {
-            if state.settings.close_to_tray {
-                hide_main_to_tray(mut sh, mut w, mut state, mut main_hidden)
+            if state.settings.close_to_tray
+                && try_hide_main_to_tray(mut sh, mut w, mut state, mut main_hidden)
+            {
+                ()
             } else {
                 return false
             }
@@ -565,8 +669,55 @@ priv fn poll_sportsdesk_window(
 }
 
 // ---------------------------------------------------------------------------
-// GPU Image Texture Cache, Image Worker Dispatch & Synthetic Tour Textures
+// GPU Image Texture Cache, Generation Tracking, Retry Backoff & Bounded LRU
 // ---------------------------------------------------------------------------
+
+priv const MAX_GPU_TEXTURES: u64 = 192u64
+priv const MAX_CACHED_RGBA: u64 = 192u64
+priv const IMAGE_RETRY_COOLDOWN_NS: u64 = 30_000_000_000u64
+priv const IMAGE_MAX_RETRIES: u32 = 3u32
+
+priv struct ImageCacheRuntime {
+    gen: u64 = 0u64
+    in_flight: Map<str, u64> = Map.new()
+    failed_retries: Map<str, u32> = Map.new()
+    failed_until_ns: Map<str, u64> = Map.new()
+    main_lru: Vec<str> = []
+    mini_lru: Vec<str> = []
+    cached_rgba: Map<str, (u32, u32, Vec<u8>)> = Map.new()
+    cached_rgba_order: Vec<str> = []
+}
+
+priv fn lru_touch(mut lru: Vec<str>, key: str) {
+    let prev = std.mem.replace<Vec<str>>(mut lru, [])
+    let kept: Vec<str> = []
+    for k in move prev {
+        if k != key {
+            kept.push(move k)
+        }
+    }
+    kept.push(key.clone())
+    lru = kept
+}
+
+priv fn lru_evict_if_needed(
+    mut sh: ui.Window,
+    mut images: Map<str, ui.ImageId>,
+    mut lru: Vec<str>,
+    cap: u64,
+) needs { ui.WindowHost } {
+    while images.len() >= cap && !lru.is_empty() {
+        let oldest = lru[0u64].clone()
+        let rest: Vec<str> = []
+        for i in 1u64..lru.len() {
+            rest.push(lru[i].clone())
+        }
+        lru = rest
+        if images.remove(oldest) is .Some(old_id) && !old_id.is_none() {
+            sh.release_image(old_id)
+        }
+    }
+}
 
 priv fn release_image_map(
     mut sh: ui.Window,
@@ -587,14 +738,17 @@ priv fn upload_one_cached_to_mini(
     h: u32,
     rgba: [u8],
     mut mini_images: Map<str, ui.ImageId>,
+    mut mini_lru: Vec<str>,
 ) needs { ui.WindowHost } {
     if mini_images.contains(url) { return }
     if w == 0u32 || h == 0u32 || rgba.len() != w.to_u64() * h.to_u64() * 4u64 {
         return
     }
+    lru_evict_if_needed(mut msh, mut mini_images, mut mini_lru, MAX_GPU_TEXTURES)
     let id = msh.upload_image(rgba, w.to_u64(), h.to_u64())
     if !id.is_none() {
         mini_images.insert(url.clone(), id)
+        lru_touch(mut mini_lru, url)
     }
 }
 
@@ -602,43 +756,107 @@ priv fn upload_cached_images_to_mini(
     mut msh: ui.Window,
     cached_rgba: Map<str, (u32, u32, Vec<u8>)>,
     mut mini_images: Map<str, ui.ImageId>,
+    mut mini_lru: Vec<str>,
 ) needs { ui.WindowHost } {
     for url in cached_rgba.keys_view() {
         if cached_rgba.get_view(url) is .Some(entry) {
-            upload_one_cached_to_mini(mut msh, url, entry.0, entry.1, entry.2.view_of(), mut mini_images)
+            upload_one_cached_to_mini(mut msh, url, entry.0, entry.1, entry.2.view_of(), mut mini_images, mut mini_lru)
         }
     }
 }
 
 priv fn enqueue_one_image_req(
-    mut requested: Set<str>,
+    mut cache: ImageCacheRuntime,
+    now_ns: u64,
     img_cmd_ch: std.sync.Channel<sportsdesk.core.ImageCmd>,
     move req: sportsdesk.core.ImageFetchReq,
 ) {
-    if requested.contains(req.url) { return }
-    let _ = requested.insert(req.url.clone())
+    let u = req.url.trim()
+    if u.is_empty() { return }
+    if cache.in_flight.contains(u) { return }
+    if cache.failed_retries.lookup(u) is .Some(cnt) {
+        if cnt >= IMAGE_MAX_RETRIES { return }
+        let until = cache.failed_until_ns.lookup(u) ?? 0u64
+        if now_ns < until { return }
+    }
+    cache.in_flight.insert(u, cache.gen)
     let _ = img_cmd_ch.try_send(sportsdesk.core.ImageCmd.Fetch(move req))
 }
 
 priv fn enqueue_missing_images(
     s: AppState,
-    mut requested: Set<str>,
+    mut cache: ImageCacheRuntime,
+    now_ns: u64,
     img_cmd_ch: std.sync.Channel<sportsdesk.core.ImageCmd>,
 ) {
     let reqs = s.collect_needed_image_requests()
     for req in move reqs {
-        enqueue_one_image_req(mut requested, img_cmd_ch, move req)
+        enqueue_one_image_req(mut cache, now_ns, img_cmd_ch, move req)
+    }
+}
+
+priv fn enqueue_missing_mini_images(
+    s: AppState,
+    mut cache: ImageCacheRuntime,
+    now_ns: u64,
+    img_cmd_ch: std.sync.Channel<sportsdesk.core.ImageCmd>,
+) {
+    let seen: Set<str> = Set.new()
+    let queued: u64 = 0u64
+    for m in s.live_matches {
+        if queued >= 48u64 { return }
+        for raw_u in [s.resolve_team_logo(m.home.id, m.home.logo_url), s.resolve_team_logo(m.away.id, m.away.logo_url)] {
+            let u = raw_u.trim()
+            if u.is_empty() || s.mini_images.contains(u) || cache.cached_rgba.contains(u) { continue }
+            if !seen.insert(u.clone()) { continue }
+            enqueue_one_image_req(
+                mut cache,
+                now_ns,
+                img_cmd_ch,
+                sportsdesk.core.ImageFetchReq {
+                    url: move u
+                    target_size: 64u32
+                    fit_mode: sportsdesk.win32.IMAGE_FIT_CONTAIN
+                },
+            )
+            queued += 1u64
+        }
+    }
+    let pool: [sportsdesk.domain.Match] = if !s.all_matches.is_empty() {
+        s.all_matches.view_of()
+    } else {
+        s.matches.view_of()
+    }
+    for m in pool {
+        if queued >= 48u64 { return }
+        for raw_u in [s.resolve_team_logo(m.home.id, m.home.logo_url), s.resolve_team_logo(m.away.id, m.away.logo_url)] {
+            let u = raw_u.trim()
+            if u.is_empty() || s.mini_images.contains(u) || cache.cached_rgba.contains(u) { continue }
+            if !seen.insert(u.clone()) { continue }
+            enqueue_one_image_req(
+                mut cache,
+                now_ns,
+                img_cmd_ch,
+                sportsdesk.core.ImageFetchReq {
+                    url: move u
+                    target_size: 64u32
+                    fit_mode: sportsdesk.win32.IMAGE_FIT_CONTAIN
+                },
+            )
+            queued += 1u64
+        }
     }
 }
 
 priv fn ingest_image_event(
     mut state: AppState,
     move evt: sportsdesk.core.ImageEvt,
+    now_ns: u64,
     mut main_sh: ui.Window,
     mut main_scene: ui.Scene<Msg>,
     mut mini_sh: Option<ui.Window>,
     mut mini_scene: ui.Scene<Msg>,
-    mut cached_rgba: Map<str, (u32, u32, Vec<u8>)>,
+    mut cache: ImageCacheRuntime,
 ) needs { ui.WindowHost } {
     match move evt {
         .Loaded { url, width, height, rgba, fit_mode } => {
@@ -647,26 +865,46 @@ priv fn ingest_image_event(
             if u.is_empty() || width == 0u32 || height == 0u32 || rgba.len() != expected {
                 return
             }
-            if state.loaded_images.lookup(u) is .Some(prev_id) && !prev_id.is_none() {
-                main_sh.release_image(prev_id)
+            // Reject stale image responses from an earlier cache generation (post-ClearCache).
+            let req_gen_opt = cache.in_flight.remove(u)
+            if req_gen_opt is .Some(rg) {
+                if rg < cache.gen { return }
+            } else if cache.gen > 0u64 {
+                return
             }
-            let main_id = main_sh.upload_image(rgba.view_of(), width.to_u64(), height.to_u64())
-            if !main_id.is_none() {
-                state.loaded_images.insert(u.clone(), main_id)
-                main_scene.invalidate()
-            } else {
-                let _ = state.loaded_images.remove(u)
-                main_scene.invalidate()
+            let _ = cache.failed_retries.remove(u)
+            let _ = cache.failed_until_ns.remove(u)
+
+            // Upload to main window (bounded LRU <= MAX_GPU_TEXTURES); skip overwriting 96px crest with 64px mini fetch.
+            let is_mini_only_reload = width <= 64u32 && state.loaded_images.contains(u)
+            if !is_mini_only_reload {
+                if state.loaded_images.lookup(u) is .Some(prev_id) && !prev_id.is_none() {
+                    main_sh.release_image(prev_id)
+                } else {
+                    lru_evict_if_needed(mut main_sh, mut state.loaded_images, mut cache.main_lru, MAX_GPU_TEXTURES)
+                }
+                let main_id = main_sh.upload_image(rgba.view_of(), width.to_u64(), height.to_u64())
+                if !main_id.is_none() {
+                    state.loaded_images.insert(u.clone(), main_id)
+                    lru_touch(mut cache.main_lru, u)
+                    main_scene.invalidate()
+                } else {
+                    let _ = state.loaded_images.remove(u)
+                    main_scene.invalidate()
+                }
             }
             if mini_sh is .Some(_) {
                 let cur_mini = std.mem.replace<Option<ui.Window>>(mut mini_sh, .None)
                 if cur_mini is .Some(msh) {
                     if state.mini_images.lookup(u) is .Some(prev_mid) && !prev_mid.is_none() {
                         msh.release_image(prev_mid)
+                    } else {
+                        lru_evict_if_needed(mut msh, mut state.mini_images, mut cache.mini_lru, MAX_GPU_TEXTURES)
                     }
                     let mini_id = msh.upload_image(rgba.view_of(), width.to_u64(), height.to_u64())
                     if !mini_id.is_none() {
                         state.mini_images.insert(u.clone(), mini_id)
+                        lru_touch(mut cache.mini_lru, u)
                         mini_scene.invalidate()
                     } else {
                         let _ = state.mini_images.remove(u)
@@ -675,15 +913,32 @@ priv fn ingest_image_event(
                     mini_sh = .Some(move msh)
                 }
             }
-            if fit_mode == sportsdesk.win32.IMAGE_FIT_CONTAIN
-                && cached_rgba.len() < 64u64
-                && !cached_rgba.contains(u)
-            {
+            if fit_mode == sportsdesk.win32.IMAGE_FIT_CONTAIN {
+                if !cache.cached_rgba.contains(u) && cache.cached_rgba.len() >= MAX_CACHED_RGBA && !cache.cached_rgba_order.is_empty() {
+                    let evict_u = cache.cached_rgba_order[0u64].clone()
+                    let rest: Vec<str> = []
+                    for i in 1u64..cache.cached_rgba_order.len() {
+                        rest.push(cache.cached_rgba_order[i].clone())
+                    }
+                    cache.cached_rgba_order = rest
+                    let _ = cache.cached_rgba.remove(evict_u)
+                }
                 let entry = (width, height, rgba)
-                cached_rgba.insert(move u, move entry)
+                cache.cached_rgba.insert(u.clone(), move entry)
+                lru_touch(mut cache.cached_rgba_order, u)
             }
         }
-        .Failed { .. } => ()
+        .Failed { url } => {
+            let u = url.trim()
+            if u.is_empty() { return }
+            let req_gen_opt = cache.in_flight.remove(u)
+            if req_gen_opt is .Some(rg) && rg < cache.gen {
+                return
+            }
+            let next_cnt = (cache.failed_retries.lookup(u) ?? 0u32) + 1u32
+            cache.failed_retries.insert(u.clone(), next_cnt)
+            cache.failed_until_ns.insert(u, now_ns + IMAGE_RETRY_COOLDOWN_NS * next_cnt.to_u64())
+        }
     }
 }
 
@@ -1056,16 +1311,36 @@ priv fn setup_render_tour_images(
 // Pending I/O Action Dispatcher (UI Thread -> Channels / Win32 Services)
 // ---------------------------------------------------------------------------
 
+priv fn flush_pending_save_profile(
+    mut s: AppState,
+    cmd_ch: std.sync.Channel<sportsdesk.core.IoCmd>,
+) {
+    let remaining = s.drain_pending_actions()
+    let need_save = false
+    for act in move remaining {
+        if act is .SaveProfile {
+            need_save = true
+        }
+    }
+    if need_save && s.has_bootstrapped {
+        let bundle = state_to_persisted_bundle(s)
+        let _ = cmd_ch.try_send(sportsdesk.core.IoCmd.SaveProfile {
+            bundle
+            gen: s.profile_gen
+        })
+    }
+}
+
 priv fn dispatch_pending_actions(
     mut s: AppState,
     cmd_ch: std.sync.Channel<sportsdesk.core.IoCmd>,
     img_cmd_ch: std.sync.Channel<sportsdesk.core.ImageCmd>,
-    mut requested_imgs: Set<str>,
+    mut img_cache: ImageCacheRuntime,
+    now_ns: u64,
     mut main_sh: ui.Window,
     mut main_scene: ui.Scene<Msg>,
     mut mini_sh: Option<ui.Window>,
     mut mini_scene: ui.Scene<Msg>,
-    mut cached_rgba: Map<str, (u32, u32, Vec<u8>)>,
     mut video_seq: u64,
     mut active_video_url: str,
     main_hidden: bool,
@@ -1122,6 +1397,14 @@ priv fn dispatch_pending_actions(
             }
             .LoadPlayers { comp_id, recent_match_ids } => {
                 let _ = cmd_ch.try_send(sportsdesk.core.IoCmd.LoadPlayers { comp_id, recent_match_ids })
+            }
+            .SyncDetailContext { match_id, is_analysis_tab, spoiler_hidden } => {
+                s.detail_context_dirty = false
+                let _ = cmd_ch.try_send(sportsdesk.core.IoCmd.SetDetailContext {
+                    match_id
+                    is_analysis_tab
+                    spoiler_hidden
+                })
             }
             .UnwatchMatch => {
                 let _ = cmd_ch.try_send(sportsdesk.core.IoCmd.UnwatchMatch)
@@ -1194,7 +1477,25 @@ priv fn dispatch_pending_actions(
                     sportsdesk.win32.AudioOut.stop_ambient()
                     s.ambient_playing = false
                 }
-                if sportsdesk.win32.VideoHost.has_ffmpeg() && !url.is_empty() {
+                if !url.is_empty() && !main_sh.has_cap(ui.CAP_EXTERNAL_TEX) {
+                    sportsdesk.win32.VideoHost.stop()
+                    video_seq = 0u64
+                    active_video_url = ""
+                    s.video_playing = false
+                    let opened = sportsdesk.win32.DesktopHost.open_url(url)
+                    if opened {
+                        s.video_state = .Idle
+                        s.video_error = ""
+                        apply_msg(mut s, Msg.ShowToast {
+                            text: "Видеотекстуры GPU недоступны — поток открыт в браузере"
+                            is_error: false
+                        })
+                    } else {
+                        s.video_state = .Error
+                        s.video_error = "Графический драйвер не поддерживает вывод видеотекстур"
+                    }
+                    maybe_resume_ambient_after_video(mut s, main_hidden)
+                } else if sportsdesk.win32.VideoHost.has_ffmpeg() && !url.is_empty() {
                     sportsdesk.win32.VideoHost.stop()
                     video_seq = 0u64
                     active_video_url = url.clone()
@@ -1232,7 +1533,11 @@ priv fn dispatch_pending_actions(
                 sportsdesk.win32.VideoHost.set_volume(volume.to_f64(), muted)
             }
             .VideoSetPreset { preset } => {
-                if s.video_playing && !active_video_url.is_empty() && sportsdesk.win32.VideoHost.has_ffmpeg() {
+                if s.video_playing
+                    && !active_video_url.is_empty()
+                    && sportsdesk.win32.VideoHost.has_ffmpeg()
+                    && main_sh.has_cap(ui.CAP_EXTERNAL_TEX)
+                {
                     sportsdesk.win32.VideoHost.stop()
                     video_seq = 0u64
                     let ok = sportsdesk.win32.VideoHost.start(
@@ -1369,11 +1674,20 @@ priv fn dispatch_pending_actions(
                         mini_sh = .Some(move msh)
                     }
                 }
-                cached_rgba = Map.new()
-                requested_imgs.clear()
+                img_cache.gen += 1u64
+                img_cache.in_flight = Map.new()
+                img_cache.failed_retries = Map.new()
+                img_cache.failed_until_ns = Map.new()
+                img_cache.main_lru.clear()
+                img_cache.mini_lru.clear()
+                img_cache.cached_rgba = Map.new()
+                img_cache.cached_rgba_order.clear()
                 main_scene.invalidate()
                 mini_scene.invalidate()
-                enqueue_missing_images(s, mut requested_imgs, img_cmd_ch)
+                enqueue_missing_images(s, mut img_cache, now_ns, img_cmd_ch)
+                if mini_sh.is_some() {
+                    enqueue_missing_mini_images(s, mut img_cache, now_ns, img_cmd_ch)
+                }
             }
             .CheckUpdates { endpoint } => {
                 let _ = cmd_ch.try_send(sportsdesk.core.IoCmd.CheckUpdates { endpoint })
@@ -1408,9 +1722,16 @@ priv fn dispatch_pending_actions(
             }
         }
     }
-    if need_save_profile && s.has_bootstrapped {
-        let bundle = state_to_persisted_bundle(s)
-        let _ = cmd_ch.try_send(sportsdesk.core.IoCmd.SaveProfile { bundle })
+    if need_save_profile {
+        if s.has_bootstrapped {
+            let bundle = state_to_persisted_bundle(s)
+            let _ = cmd_ch.try_send(sportsdesk.core.IoCmd.SaveProfile {
+                bundle
+                gen: s.profile_gen
+            })
+        } else {
+            s.pending_pre_bootstrap_dirty = true
+        }
     }
 }
 
@@ -1424,11 +1745,19 @@ priv fn ingest_io_event(
     cmd_ch: std.sync.Channel<sportsdesk.core.IoCmd>,
 ) needs { sportsdesk.win32.DesktopHost } {
     match move evt {
-        .Bootstrapped { bundle, events, catchup, secret_status, offline_list } => {
+        .Bootstrapped { bundle, events, catchup, secret_status, offline_list, profile_gen } => {
+            s.profile_gen = profile_gen
+            let quarantined = bundle.load_quarantined_file.clone()
             apply_persisted_bundle(mut s, bundle)
             s.events = events
             if catchup.is_some() {
                 s.catchup = catchup
+            }
+            if !quarantined.is_empty() {
+                apply_msg(mut s, Msg.ShowToast {
+                    text: "Повреждённый профиль перенесён в карантин: $quarantined"
+                    is_error: true
+                })
             }
             apply_msg(mut s, Msg.SecretsStatusLoaded {
                 pitch: secret_status.pitch
@@ -1476,7 +1805,7 @@ priv fn ingest_io_event(
         }
         .LiveFeedUpdated { matches, stale, .. } => {
             s.is_stale = stale
-            if matches.len() > 0u64 {
+            if !stale || !matches.is_empty() {
                 apply_msg(mut s, Msg.LiveMatchesUpdated(matches))
             }
         }
@@ -1484,14 +1813,16 @@ priv fn ingest_io_event(
             apply_msg(mut s, Msg.HomeWeekLoaded { matches, stale, fetched_at_ms })
         }
         .CompetitionLoaded { comp_id, matches, standings, stale, error } => {
+            if comp_id != s.selected_comp_id {
+                return
+            }
             s.is_stale = stale
-            if comp_id == s.selected_comp_id {
-                if matches.len() > 0u64 {
-                    apply_msg(mut s, Msg.MatchesLoaded(matches))
-                }
-                if standings.len() > 0u64 {
-                    apply_msg(mut s, Msg.StandingsLoaded(standings))
-                }
+            let matches_empty = matches.is_empty()
+            if !matches_empty || (error.is_none() && !stale) {
+                apply_msg(mut s, Msg.MatchesLoaded(matches))
+            }
+            if !standings.is_empty() || (error.is_none() && !stale && matches_empty) {
+                apply_msg(mut s, Msg.StandingsLoaded(standings))
             }
             if error is .Some(msg) {
                 if !msg.is_empty() {
@@ -1499,27 +1830,42 @@ priv fn ingest_io_event(
                 }
             }
         }
-        .MatchDetailLoaded { detail, h2h, error } => {
+        .MatchDetailLoaded { detail, h2h, error, match_id } => {
+            let req_id = if !match_id.is_empty() {
+                match_id.clone()
+            } else if detail is .Some(b) {
+                b.fixture.id.clone()
+            } else {
+                ""
+            }
+            let matches_selected = if s.selected_match_id is .Some(cur_id) {
+                !req_id.is_empty() && cur_id == req_id
+            } else {
+                false
+            }
             if detail is .Some(bundle) {
-                let matches_selected = if s.selected_match_id is .Some(cur_id) {
-                    cur_id == bundle.fixture.id
-                } else {
-                    false
-                }
-                if matches_selected {
+                let bundle_matches = matches_selected
+                    || (s.selected_match_id is .Some(cur_id) && cur_id == bundle.fixture.id)
+                if bundle_matches {
                     let h = build_h2h(bundle.fixture.home.id, bundle.fixture.away.id, h2h.view_of())
                     apply_msg(mut s, Msg.MatchDetailLoaded(bundle))
                     apply_msg(mut s, Msg.MatchH2HLoaded(h))
+                } else if s.predictions.apply_match_result_changed(bundle.fixture) {
+                    s.pending_actions.push(PendingIoAction.SaveProfile)
                 }
-            } else if error is .Some(msg) {
-                apply_msg(mut s, Msg.ShowToast { text: msg, is_error: true })
+            } else if matches_selected {
+                if error is .Some(msg) && !msg.is_empty() {
+                    apply_msg(mut s, Msg.ShowToast { text: msg, is_error: true })
+                }
             }
         }
         .PlayersLoaded { comp_id, players, form } => {
             apply_msg(mut s, Msg.PlayersLoaded { comp_id, players, form })
         }
         .F1Loaded { bundle, stale, error } => {
+            let b_season = bundle.season.clone()
             apply_msg(mut s, Msg.F1SeasonExtendedLoaded {
+                season: b_season.clone()
                 calendar: bundle.calendar
                 drivers: bundle.drivers
                 constructors: bundle.constructors
@@ -1530,35 +1876,46 @@ priv fn ingest_io_event(
                 compare_points: bundle.compare_points
                 stale
             })
-            if error is .Some(msg) {
-                if !msg.is_empty() {
+            if error is .Some(msg) && !msg.is_empty() {
+                if b_season.is_empty() || b_season == s.selected_f1_season {
                     apply_msg(mut s, Msg.ShowToast { text: msg, is_error: true })
                 }
             }
         }
         .F1RoundLoaded { round, error } => {
+            let r_season = round.season.clone()
+            let r_num = round.round
             apply_msg(mut s, Msg.F1RoundLoaded {
-                round: round.round
+                season: r_season.clone()
+                round: r_num
                 results: round.results
                 qualifying: round.qualifying
                 sprint: round.sprint
             })
-            if error is .Some(msg) {
-                if !msg.is_empty() {
+            if error is .Some(msg) && !msg.is_empty() {
+                let match_s = r_season.is_empty() || r_season == s.selected_f1_season
+                let match_r = s.selected_f1_round == 0u64 || r_num == s.selected_f1_round
+                if match_s && match_r {
                     apply_msg(mut s, Msg.ShowToast { text: msg, is_error: true })
                 }
             }
         }
-        .F1SessionLoaded { analysis, error } => {
+        .F1SessionLoaded { analysis, error, year, requested_session_key } => {
+            let req_round = (try std.num.parse_u64(requested_session_key.trim())).ok() ?? 0u64
             if analysis is .Some(a) {
+                let eff_season = if !year.trim().is_empty() { year.trim() } else { a.year.trim() }
                 apply_msg(mut s, Msg.F1SessionLoaded {
+                    season: eff_season
+                    round: req_round
                     laps: a.raw_laps
                     stints: a.stints
                     pits: a.pits
                     drivers: a.drivers
                 })
-            } else if error is .Some(msg) {
-                if !msg.is_empty() {
+            } else if error is .Some(msg) && !msg.is_empty() {
+                let match_s = year.trim().is_empty() || year.trim() == s.selected_f1_season.trim()
+                let match_r = req_round == 0u64 || s.selected_f1_round == 0u64 || req_round == s.selected_f1_round
+                if match_s && match_r {
                     apply_msg(mut s, Msg.ShowToast { text: msg, is_error: true })
                 }
             }
@@ -1583,9 +1940,10 @@ priv fn ingest_io_event(
             }
         }
         .KinoChannelsLoaded { channels, error } => {
-            if channels.len() > 0u64 {
+            if error.is_none() || !channels.is_empty() {
                 apply_msg(mut s, Msg.ChannelsLoaded(channels))
-            } else if error is .Some(err) {
+            }
+            if error is .Some(err) && !err.is_empty() {
                 apply_msg(mut s, Msg.ShowToast { text: err, is_error: true })
             }
         }
@@ -1636,19 +1994,31 @@ priv fn ingest_io_event(
         .IcsExported { ok, message } => {
             apply_msg(mut s, Msg.ShowToast { text: message, is_error: !ok })
         }
-        .DiaryImported { diary } => {
-            apply_msg(mut s, Msg.DiaryImported { diary })
+        .DiaryImported { diary, profile_gen } => {
+            apply_msg(mut s, Msg.DiaryImported { diary, profile_gen })
         }
         .SecretStatusChanged { pitch, kino, kino_client } => {
             apply_msg(mut s, Msg.SecretsStatusLoaded { pitch, kino, kino_client })
         }
         .UpdateChecked { info, error } => {
             if info is .Some(u) {
-                apply_msg(mut s, Msg.UpdateStatusReceived("Доступна версия ${u.latest_version}"))
+                apply_msg(mut s, Msg.UpdateInfoReceived {
+                    status: "Доступна версия ${u.latest_version}"
+                    download_url: u.download_url
+                    notes: u.notes
+                })
             } else if error is .Some(err) {
-                apply_msg(mut s, Msg.UpdateStatusReceived("Ошибка: $err"))
+                apply_msg(mut s, Msg.UpdateInfoReceived {
+                    status: "Ошибка: $err"
+                    download_url: ""
+                    notes: ""
+                })
             } else {
-                apply_msg(mut s, Msg.UpdateStatusReceived("Установлена актуальная версия 3.0.0"))
+                apply_msg(mut s, Msg.UpdateInfoReceived {
+                    status: "Установлена актуальная версия ${sportsdesk.domain.VERSION}"
+                    download_url: ""
+                    notes: ""
+                })
             }
         }
         .StatusToast { message, is_error } => {
@@ -2072,6 +2442,9 @@ priv fn run_desktop(max_frames: u64) -> u8 needs {
     let active_video_url: str = ""
     let last_scheme = init_scheme
     let main_hidden = false
+    let main_focused = true
+    let last_vis_mode: u8 = sportsdesk.core.VISIBILITY_FOREGROUND
+    let last_ambient_sync_ns: u64 = 0u64
 
     let cmd_ch: std.sync.Channel<sportsdesk.core.IoCmd> = std.sync.Channel.unbounded<sportsdesk.core.IoCmd>()
     defer std.sync.Channel.release(move cmd_ch)
@@ -2085,8 +2458,7 @@ priv fn run_desktop(max_frames: u64) -> u8 needs {
     let stop_flag: std.sync.Shared<std.sync.Mutex<bool>> = std.sync.Shared.new_mutex<bool>(false)
     defer std.sync.Shared.release_mutex(move stop_flag)
 
-    let requested_imgs: Set<str> = Set.new()
-    let cached_rgba: Map<str, (u32, u32, Vec<u8>)> = Map.new()
+    let img_cache = ImageCacheRuntime {}
     let img_data_dir = data_dir.clone()
 
     scope {
@@ -2101,6 +2473,7 @@ priv fn run_desktop(max_frames: u64) -> u8 needs {
             sportsdesk.core.run_image_worker_with_stop(img_cmd_ch, img_evt_ch, img_data_dir, img_stop)
         }
         defer {
+            flush_pending_save_profile(mut state, cmd_ch)
             std.sync.Shared.with_mutex(stop_flag) { mut fl => fl = true }
             sportsdesk.win32.NetClient.abort_all()
             sportsdesk.win32.VideoHost.stop()
@@ -2111,6 +2484,7 @@ priv fn run_desktop(max_frames: u64) -> u8 needs {
                 match move old_mini {
                     .Some(msh) => {
                         release_image_map(mut msh, mut state.mini_images)
+                        img_cache.mini_lru.clear()
                         msh.close()
                     }
                     .None => ()
@@ -2127,7 +2501,7 @@ priv fn run_desktop(max_frames: u64) -> u8 needs {
         let _ = cmd_ch.try_send(sportsdesk.core.IoCmd.Bootstrap)
         let _ = cmd_ch.try_send(sportsdesk.core.IoCmd.ReadDiagnostics)
         let _ = cmd_ch.try_send(sportsdesk.core.IoCmd.RefreshLiveFeed)
-        enqueue_missing_images(state, mut requested_imgs, img_cmd_ch)
+        enqueue_missing_images(state, mut img_cache, state.now_ns, img_cmd_ch)
 
         // Initial render frame
         let first_kind = main_scene.step_host_with(state, mut main_sh, draw_main_window)
@@ -2138,7 +2512,7 @@ priv fn run_desktop(max_frames: u64) -> u8 needs {
         let running = true
         let frames: u64 = 0u64
         while running {
-            let active_anim = state.celebration.is_some()
+            let active_anim = (state.celebration.is_some() && !state.reduced_motion)
                 || !(state.start_lights.state is .Idle || state.start_lights.state is .Finished || state.start_lights.state is .FalseStart)
             let wait_ms: u64 = if state.video_playing {
                 8u64
@@ -2150,26 +2524,39 @@ priv fn run_desktop(max_frames: u64) -> u8 needs {
 
             let main_open = {
                 let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev_main, 0u64, 32u64)
-                poll_sportsdesk_window(mut main_sh, wait_ms, mut into, mut main_scene, mut state, mut main_hidden, text)
+                poll_sportsdesk_window(mut main_sh, wait_ms, mut into, mut main_scene, mut state, mut main_hidden, mut main_focused, text)
             }
             if !main_open {
+                flush_pending_save_profile(mut state, cmd_ch)
                 running = false
                 break
             }
 
-            // Clock tick for Start Lights, KinoPub Device Auth auto-poll & spoiler TTL
+            // Clock tick for Start Lights, KinoPub Device Auth auto-poll, celebration auto-dismiss & spoiler TTL
             let now_ms = sportsdesk.core.wall_now_ms()
             let now_ns = std.perf.now_ns()
             apply_msg(mut state, Msg.ClockTick { now_ms, now_ns })
+
+            // Periodically reconcile ambient_playing state with actual waveOut worker status
+            if last_ambient_sync_ns == 0u64 || (now_ns >= last_ambient_sync_ns && (now_ns - last_ambient_sync_ns) >= 500_000_000u64) {
+                last_ambient_sync_ns = now_ns
+                let real_amb = sportsdesk.win32.AudioOut.is_ambient_playing()
+                if state.ambient_playing != real_amb {
+                    state.ambient_playing = real_amb
+                    main_scene.invalidate()
+                }
+            }
 
             // Tray restore / quit polling
             let tray_act = sportsdesk.win32.DesktopHost.tray_poll()
             if tray_act == sportsdesk.win32.TRAY_ACTION_SHOW {
                 main_sh.set_visible(true)
                 main_hidden = false
+                main_focused = true
                 main_scene.invalidate()
                 maybe_resume_ambient_on_show(mut state)
             } else if tray_act == sportsdesk.win32.TRAY_ACTION_QUIT {
+                flush_pending_save_profile(mut state, cmd_ch)
                 running = false
                 break
             }
@@ -2188,7 +2575,10 @@ priv fn run_desktop(max_frames: u64) -> u8 needs {
                 }
             }
             if evt_budget > 0u64 {
-                enqueue_missing_images(state, mut requested_imgs, img_cmd_ch)
+                enqueue_missing_images(state, mut img_cache, now_ns, img_cmd_ch)
+                if mini_sh.is_some() {
+                    enqueue_missing_mini_images(state, mut img_cache, now_ns, img_cmd_ch)
+                }
             }
 
             // Drain background image worker events (non-blocking, up to 8 GPU uploads per frame)
@@ -2199,11 +2589,12 @@ priv fn run_desktop(max_frames: u64) -> u8 needs {
                         ingest_image_event(
                             mut state,
                             move iev,
+                            now_ns,
                             mut main_sh,
                             mut main_scene,
                             mut mini_sh,
                             mut mini_scene,
-                            mut cached_rgba,
+                            mut img_cache,
                         )
                         img_budget += 1u64
                     }
@@ -2216,12 +2607,12 @@ priv fn run_desktop(max_frames: u64) -> u8 needs {
                 mut state,
                 cmd_ch,
                 img_cmd_ch,
-                mut requested_imgs,
+                mut img_cache,
+                now_ns,
                 mut main_sh,
                 mut main_scene,
                 mut mini_sh,
                 mut mini_scene,
-                mut cached_rgba,
                 mut video_seq,
                 mut active_video_url,
                 main_hidden,
@@ -2284,7 +2675,8 @@ priv fn run_desktop(max_frames: u64) -> u8 needs {
                 if msh.is_open() {
                     let _ = msh.font(ui.FACE_USER, "Segoe UI", 2u8)
                     let _ = msh.set_window_level(ui.WindowLevel.Floating)
-                    upload_cached_images_to_mini(mut msh, cached_rgba, mut state.mini_images)
+                    upload_cached_images_to_mini(mut msh, img_cache.cached_rgba, mut state.mini_images, mut img_cache.mini_lru)
+                    enqueue_missing_mini_images(state, mut img_cache, now_ns, img_cmd_ch)
                     mini_sh = .Some(move msh)
                     mini_scene.invalidate()
                 } else {
@@ -2294,6 +2686,7 @@ priv fn run_desktop(max_frames: u64) -> u8 needs {
                 let old_mini = std.mem.replace<Option<ui.Window>>(mut mini_sh, .None)
                 if old_mini is .Some(msh) {
                     release_image_map(mut msh, mut state.mini_images)
+                    img_cache.mini_lru.clear()
                     msh.close()
                 }
             }
@@ -2309,8 +2702,26 @@ priv fn run_desktop(max_frames: u64) -> u8 needs {
                     mut into,
                     mut state,
                     mut main_hidden,
+                    mut img_cache.mini_lru,
                     text,
                 )
+            }
+
+            // Synchronize foreground/background/tray visibility mode with IoActor S0..S7 scheduler
+            let eff_vis: u8 = if main_hidden {
+                if mini_sh.is_some() {
+                    sportsdesk.core.VISIBILITY_BACKGROUND
+                } else {
+                    sportsdesk.core.VISIBILITY_TRAY_HIDDEN
+                }
+            } else if !main_focused && mini_sh.is_none() {
+                sportsdesk.core.VISIBILITY_BACKGROUND
+            } else {
+                sportsdesk.core.VISIBILITY_FOREGROUND
+            }
+            if eff_vis != last_vis_mode {
+                last_vis_mode = eff_vis
+                let _ = cmd_ch.try_send(sportsdesk.core.IoCmd.SetVisibility { mode: eff_vis })
             }
 
             // Step & present Main window
@@ -2321,6 +2732,7 @@ priv fn run_desktop(max_frames: u64) -> u8 needs {
 
             frames += 1u64
             if max_frames > 0u64 && frames >= max_frames {
+                flush_pending_save_profile(mut state, cmd_ch)
                 running = false
             }
         }

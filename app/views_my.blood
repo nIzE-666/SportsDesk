@@ -18,6 +18,149 @@ priv fn my_has_favorite_team(s: AppState, team_id: str, team_name: str) -> bool 
     false
 }
 
+priv fn my_resolve_known_team_name_by_id(s: AppState, team_id: str) -> str {
+    let tid = team_id.trim()
+    if tid.is_empty() { return "" }
+    for t in s.settings.team_catalogue {
+        if t.id == tid && !t.name.trim().is_empty() { return t.name.trim() }
+    }
+    for m in s.all_matches {
+        if m.home.id == tid && !m.home.name.trim().is_empty() { return m.home.name.trim() }
+        if m.away.id == tid && !m.away.name.trim().is_empty() { return m.away.name.trim() }
+    }
+    for m in s.matches {
+        if m.home.id == tid && !m.home.name.trim().is_empty() { return m.home.name.trim() }
+        if m.away.id == tid && !m.away.name.trim().is_empty() { return m.away.name.trim() }
+    }
+    for r in s.standings {
+        if r.team_id == tid && !r.team_name.trim().is_empty() { return r.team_name.trim() }
+    }
+    ""
+}
+
+priv fn my_resolve_known_team_id_by_name(s: AppState, team_name: str) -> str {
+    let tnm = team_name.trim()
+    if tnm.is_empty() { return "" }
+    for t in s.settings.team_catalogue {
+        if !t.id.trim().is_empty() && sportsdesk.domain.team_matches_favorite(t.name, tnm) {
+            return t.id.trim()
+        }
+    }
+    for m in s.all_matches {
+        if !m.home.id.trim().is_empty() && sportsdesk.domain.team_matches_favorite(m.home.name, tnm) {
+            return m.home.id.trim()
+        }
+        if !m.away.id.trim().is_empty() && sportsdesk.domain.team_matches_favorite(m.away.name, tnm) {
+            return m.away.id.trim()
+        }
+    }
+    for m in s.matches {
+        if !m.home.id.trim().is_empty() && sportsdesk.domain.team_matches_favorite(m.home.name, tnm) {
+            return m.home.id.trim()
+        }
+        if !m.away.id.trim().is_empty() && sportsdesk.domain.team_matches_favorite(m.away.name, tnm) {
+            return m.away.id.trim()
+        }
+    }
+    for r in s.standings {
+        if !r.team_id.trim().is_empty() && sportsdesk.domain.team_matches_favorite(r.team_name, tnm) {
+            return r.team_id.trim()
+        }
+    }
+    ""
+}
+
+priv fn my_resolve_quick_club_id(s: AppState, fallback_id: str, club_name: str) -> str {
+    let live_id = my_resolve_known_team_id_by_name(s, club_name)
+    if !live_id.is_empty() { return live_id }
+    if s.is_live_mode { "" } else { fallback_id.clone() }
+}
+
+priv fn my_collect_favorite_clubs(s: AppState) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let used_names: Vec<bool> = Vec.filled<bool>(s.settings.favorite_team_names.len(), false)
+    let same_len = s.settings.favorite_team_ids.len() == s.settings.favorite_team_names.len()
+
+    for i in 0u64..s.settings.favorite_team_ids.len() {
+        let tid = s.settings.favorite_team_ids[i].trim()
+        if tid.is_empty() { continue }
+        let known_nm = my_resolve_known_team_name_by_id(s, tid)
+        let matched_nm = ""
+        let norm_tid = sportsdesk.domain.normalize_club_key(tid)
+
+        for j in 0u64..s.settings.favorite_team_names.len() {
+            if used_names[j] { continue }
+            let cand = s.settings.favorite_team_names[j].trim()
+            if cand.is_empty() { continue }
+            let by_known = !known_nm.is_empty() && sportsdesk.domain.team_matches_favorite(cand, known_nm)
+            let norm_c = sportsdesk.domain.normalize_club_key(cand)
+            let by_id = !norm_c.is_empty() && norm_c == norm_tid
+            if by_known || by_id {
+                matched_nm = cand
+                used_names[j] = true
+                break
+            }
+        }
+        if matched_nm.is_empty() && same_len && i < s.settings.favorite_team_names.len() && !used_names[i] {
+            let cand = s.settings.favorite_team_names[i].trim()
+            if !cand.is_empty() {
+                matched_nm = cand
+                used_names[i] = true
+            }
+        }
+        let eff_nm = if !known_nm.is_empty() {
+            known_nm
+        } else if !matched_nm.is_empty() {
+            matched_nm
+        } else {
+            tid.clone()
+        }
+        let dup = for pair in out {
+            if pair.0 == tid || sportsdesk.domain.team_matches_favorite(pair.1, eff_nm) {
+                break true
+            }
+        } else {
+            false
+        }
+        if !dup {
+            out.push((tid, eff_nm))
+        }
+    }
+
+    for j in 0u64..s.settings.favorite_team_names.len() {
+        if used_names[j] { continue }
+        let nm = s.settings.favorite_team_names[j].trim()
+        if nm.is_empty() { continue }
+        let dup = for pair in out {
+            if sportsdesk.domain.team_matches_favorite(pair.1, nm) {
+                break true
+            }
+        } else {
+            false
+        }
+        if !dup {
+            let resolved_id = my_resolve_known_team_id_by_name(s, nm)
+            out.push((resolved_id, nm))
+        }
+    }
+    out
+}
+
+priv fn my_find_player_idx(players: [sportsdesk.domain.PlayerSeasonStat], id_or_name: str) -> Option<u64> {
+    let raw = id_or_name.trim()
+    let folded = sportsdesk.domain.fold_text(raw)
+    if raw.is_empty() && folded.is_empty() { return .None }
+    for i in 0u64..players.len() {
+        if !raw.is_empty() && players[i].player_id == raw {
+            return .Some(i)
+        }
+        if !folded.is_empty() && sportsdesk.domain.fold_text(players[i].name) == folded {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
 priv fn my_has_favorite_id(favs: [str], id: str) -> bool {
     let want = sportsdesk.domain.ascii_lower(id.trim())
     if want.is_empty() { return false }
@@ -74,27 +217,26 @@ priv fn draw_my_favorites(s: AppState, p: Palette, mut v: ui.View<Msg>) {
         v.button_box("edit_favs", "Изменить", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.ActivateSearchItem(my_fav_settings_item()))
     }
 
-    // 1. КЛУБЫ (resolved team names via `s.resolve_team_name(id)` + `club_crest_image`)
+    // 1. КЛУБЫ (safe alignment across IDs, catalogue/live names, and legacy ID-less names)
+    let fav_clubs = my_collect_favorite_clubs(s)
     v.col("fav_clubs_sec", ui.Box { w: ui.Sizing.fill(), gap: 10.0 }) { mut v =>
         v.text("lbl", "КЛУБЫ", sec_lbl_st)
-        if s.settings.favorite_team_ids.is_empty() {
+        if fav_clubs.is_empty() {
             v.col("empty_c", ui.Box { style: card_st, gap: 6.0 }) { mut v =>
                 v.text("e", "Любимые клубы пока не выбраны. Добавьте клуб ниже, чтобы выделять его матчи и уведомления.", muted_st)
             }
         } else {
             v.grid("club_cards", ui.Box { gap: 12.0 }, [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }]) { mut v =>
-                for i in 0u64..s.settings.favorite_team_ids.len() {
-                    let tid = s.settings.favorite_team_ids[i].clone()
-                    let resolved = s.resolve_team_name(tid)
-                    let tnm = if !resolved.is_empty() && resolved != tid {
-                        resolved
-                    } else if i < s.settings.favorite_team_names.len() && !s.settings.favorite_team_names[i].is_empty() {
-                        s.settings.favorite_team_names[i].clone()
+                for i in 0u64..fav_clubs.len() {
+                    let tid = fav_clubs[i].0.clone()
+                    let tnm = fav_clubs[i].1.clone()
+                    let nav_cid = if !tid.is_empty() {
+                        tid.clone()
                     } else {
-                        resolved
+                        sportsdesk.domain.normalize_club_key(tnm)
                     }
                     v.row_ix(i, ui.Box { style: click_st, justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
-                        v.on_click(Msg.SelectClub(.Some(tid.clone())))
+                        v.on_click(Msg.SelectClub(.Some(nav_cid)))
                         v.row("l", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.hug(), gap: 10.0, align: .Center }) { mut v =>
                             club_crest_image(mut v, "cr", tnm, s.team_image(tid, ""), 28.0, p.accent, p)
                             v.col("nm", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.hug(), gap: 2.0 }) { mut v =>
@@ -131,14 +273,15 @@ priv fn draw_my_favorites(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                 let quick_ids: Vec<str> = ["t_ars", "t_bar", "t_rma", "t_liv", "t_mci", "t_che"]
                 let quick_nms: Vec<str> = ["Arsenal", "Barcelona", "Real Madrid", "Liverpool", "Manchester City", "Chelsea"]
                 for qi in 0u64..quick_ids.len() {
-                    let on = my_has_favorite_team(s, quick_ids[qi], quick_nms[qi])
+                    let qid = my_resolve_quick_club_id(s, quick_ids[qi], quick_nms[qi])
+                    let on = my_has_favorite_team(s, qid, quick_nms[qi])
                     v.button_box(
                         "qc$qi",
                         if on { "✓ ${quick_nms[qi]}" } else { "+ ${quick_nms[qi]}" },
                         ui.Sizing.hug(),
                         ui.Sizing.hug(),
                         if on { pill_act } else { pill_idle },
-                        Msg.ToggleFavoriteTeam { team_id: quick_ids[qi].clone(), team_name: quick_nms[qi].clone() },
+                        Msg.ToggleFavoriteTeam { team_id: qid, team_name: quick_nms[qi].clone() },
                     )
                 }
             }
@@ -154,30 +297,43 @@ priv fn draw_my_favorites(s: AppState, p: Palette, mut v: ui.View<Msg>) {
         if !s.settings.favorite_players_full.is_empty() {
             v.grid("fav_pl_full_grid", ui.Box { gap: 12.0 }, [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }]) { mut v =>
                 for i in 0u64..s.settings.favorite_players_full.len() {
-                    let fp_id = if !s.settings.favorite_players_full[i].id.is_empty() {
-                        s.settings.favorite_players_full[i].id.clone()
+                    let fp = s.settings.favorite_players_full[i].clone()
+                    let click_msg = if !fp.id.trim().is_empty() {
+                        Msg.SelectPlayer(fp.id.trim())
+                    } else if my_find_player_idx(s.players.view_of(), fp.name) is .Some(pi) {
+                        Msg.SelectPlayer(s.players[pi].player_id.clone())
                     } else {
-                        s.settings.favorite_players_full[i].name.clone()
+                        Msg.GoFootballPlayers
                     }
-                    let fp_tm = if !s.settings.favorite_players_full[i].team_name.is_empty() {
-                        s.settings.favorite_players_full[i].team_name.clone()
-                    } else if !s.settings.favorite_players_full[i].team_id.is_empty() {
-                        s.resolve_team_name(s.settings.favorite_players_full[i].team_id)
+                    let fp_tm = if !fp.team_name.is_empty() {
+                        fp.team_name.clone()
+                    } else if !fp.team_id.is_empty() {
+                        s.resolve_team_name(fp.team_id)
                     } else {
                         "Футбол"
                     }
-                    v.row_ix(i, ui.Box { style: click_st, align: .Center, gap: 12.0 }) { mut v =>
-                        v.on_click(Msg.SelectPlayer(fp_id))
-                        player_photo_avatar(mut v, "pav", s.settings.favorite_players_full[i].name, s.image_for_url(s.settings.favorite_players_full[i].photo_url), 40.0, p.accent, p)
-                        v.col("meta", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.hug(), gap: 3.0 }) { mut v =>
-                            v.text("n", s.settings.favorite_players_full[i].name, sub_st)
-                            v.row("tm_r", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), align: .Center, gap: 5.0 }) { mut v =>
-                                if !s.settings.favorite_players_full[i].team_id.is_empty() {
-                                    club_crest_image(mut v, "tcr", fp_tm, s.team_image(s.settings.favorite_players_full[i].team_id, ""), 18.0, p.accent, p)
+                    v.row_ix(i, ui.Box { style: click_st, justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
+                        v.on_click(click_msg)
+                        v.row("l", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.hug(), align: .Center, gap: 10.0 }) { mut v =>
+                            player_photo_avatar(mut v, "pav", fp.name, s.image_for_url(fp.photo_url), 40.0, p.accent, p)
+                            v.col("meta", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.hug(), gap: 3.0 }) { mut v =>
+                                v.text("n", fp.name, sub_st)
+                                v.row("tm_r", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), align: .Center, gap: 5.0 }) { mut v =>
+                                    if !fp.team_id.is_empty() {
+                                        club_crest_image(mut v, "tcr", fp_tm, s.team_image(fp.team_id, ""), 18.0, p.accent, p)
+                                    }
+                                    v.text_box("t", fp_tm, ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
                                 }
-                                v.text_box("t", fp_tm, ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
                             }
                         }
+                        v.button_box(
+                            "rm",
+                            "×",
+                            ui.Sizing.fixed(28.0),
+                            ui.Sizing.hug(),
+                            ghost_st,
+                            Msg.ToggleFavoritePlayer(fp),
+                        )
                     }
                 }
             }
@@ -185,13 +341,61 @@ priv fn draw_my_favorites(s: AppState, p: Palette, mut v: ui.View<Msg>) {
             v.grid("fav_pl_str_grid", ui.Box { gap: 12.0 }, [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }]) { mut v =>
                 for i in 0u64..s.favorite_players.len() {
                     let pname = s.favorite_players[i].clone()
-                    v.row_ix(i, ui.Box { style: click_st, align: .Center, gap: 12.0 }) { mut v =>
-                        v.on_click(Msg.SelectPlayer(pname.clone()))
-                        player_photo_avatar(mut v, "pav", pname, .None, 40.0, p.accent, p)
-                        v.col("meta", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.hug(), gap: 2.0 }) { mut v =>
-                            v.text("n", pname, sub_st)
-                            v.text("t", "Избранный игрок", muted_st)
+                    let resolved_idx = my_find_player_idx(s.players.view_of(), pname)
+                    let disp_name = if resolved_idx is .Some(pi) {
+                        s.players[pi].name.clone()
+                    } else {
+                        pname.clone()
+                    }
+                    let res_id = if resolved_idx is .Some(pi) {
+                        s.players[pi].player_id.clone()
+                    } else {
+                        ""
+                    }
+                    let res_team_id = if resolved_idx is .Some(pi) {
+                        s.players[pi].team_id.clone()
+                    } else {
+                        ""
+                    }
+                    let res_team_name = if resolved_idx is .Some(pi) && !s.players[pi].team_name.is_empty() {
+                        s.players[pi].team_name.clone()
+                    } else {
+                        "Избранный игрок"
+                    }
+                    let res_photo = if resolved_idx is .Some(pi) {
+                        s.players[pi].photo_url.clone()
+                    } else {
+                        ""
+                    }
+                    let click_msg = if !res_id.is_empty() {
+                        Msg.SelectPlayer(res_id.clone())
+                    } else {
+                        Msg.GoFootballPlayers
+                    }
+                    let rm_player = sportsdesk.domain.FavoritePlayer {
+                        id: res_id
+                        name: disp_name.clone()
+                        team_id: res_team_id.clone()
+                        team_name: if resolved_idx.is_some() { res_team_name.clone() } else { "" }
+                        photo_url: res_photo.clone()
+                    }
+                    v.row_ix(i, ui.Box { style: click_st, justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
+                        v.on_click(click_msg)
+                        v.row("l", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.hug(), align: .Center, gap: 10.0 }) { mut v =>
+                            player_photo_avatar(mut v, "pav", disp_name, s.image_for_url(res_photo), 40.0, p.accent, p)
+                            v.col("meta", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.hug(), gap: 2.0 }) { mut v =>
+                                v.text("n", disp_name, sub_st)
+                                v.text("t", res_team_name, muted_st)
+                            }
                         }
+                        v.button_box(
+                            "rm",
+                            "×",
+                            ui.Sizing.fixed(28.0),
+                            ui.Sizing.hug(),
+                            ghost_st,
+                            Msg.ToggleFavoritePlayer(rm_player),
+                        )
                     }
                 }
             }
@@ -566,7 +770,11 @@ priv fn draw_my_diary(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                             }
                         }
                         v.row("btns", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 6.0, align: .Center }) { mut v =>
-                            v.button_box("edit", "Изменить", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.OpenDiaryEdit(entry_id.clone()))
+                            if masked {
+                                v.text_box("edit_hint", "Снимите спойлер для правки", ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
+                            } else {
+                                v.button_box("edit", "Изменить", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.OpenDiaryEdit(entry_id.clone()))
+                            }
                             v.button_box("del", "Удалить", ui.Sizing.hug(), ui.Sizing.hug(), danger_st, Msg.DeleteDiaryEntry(entry_id))
                         }
                     }
@@ -580,7 +788,12 @@ priv fn draw_my_diary(s: AppState, p: Palette, mut v: ui.View<Msg>) {
 // Games Tab (`Стартовые огни` + `Прогнозы`)
 // ---------------------------------------------------------------------------
 
-priv fn draw_my_start_lights(g: sportsdesk.domain.StartLightsGame, p: Palette, mut v: ui.View<Msg>) {
+priv fn draw_my_start_lights(
+    g: sportsdesk.domain.StartLightsGame,
+    allow_space: bool,
+    p: Palette,
+    mut v: ui.View<Msg>,
+) {
     let hero_st = st_hero_card(mut v, p)
     let card_st = st_card(mut v, p)
     let head_st = st_heading(mut v, p)
@@ -667,7 +880,9 @@ priv fn draw_my_start_lights(g: sportsdesk.domain.StartLightsGame, p: Palette, m
 
     // 1. Gantry & Reaction Pad Hero Card
     v.col("lights_hero", ui.Box { style: hero_st, gap: 16.0, align: .Center }) { mut v =>
-        v.key(ui.KeyIn.Space, ui.Mods {}, Msg.StartLightsClick)
+        if allow_space {
+            v.key(ui.KeyIn.Space, ui.Mods {}, Msg.StartLightsClick)
+        }
         v.row("lh_hdr", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
             v.col("lt", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 2.0 }) { mut v =>
                 v.text_box("h", "Стартовые огни Ф1", ui.Sizing.hug(), ui.Sizing.hug(), head_st)
@@ -976,7 +1191,8 @@ priv fn draw_my_games(s: AppState, p: Palette, mut v: ui.View<Msg>) {
     }
 
     if show_lights_body {
-        draw_my_start_lights(s.start_lights, p, mut v)
+        let allow_space = !s.search_open && !s.events_open && !s.wizard_open
+        draw_my_start_lights(s.start_lights, allow_space, p, mut v)
     } else {
         draw_my_predictions(s, p, mut v)
     }
@@ -1019,13 +1235,22 @@ priv fn draw_my_schemes(s: AppState, p: Palette, mut v: ui.View<Msg>) {
     } else {
         ""
     }
+    let has_match_lineups = s.match_detail is .Some(b) && b.lineups.is_some()
+    let new_scheme_msg = if has_match_lineups {
+        Msg.CreateSchemeFromCurrentMatch
+    } else {
+        Msg.CreateBlankTacticScheme
+    }
 
     // 1. Scheme Selector, Rename, Duplicate, Delete & Mode Toolbar
     v.col("schemes_bar", ui.Box { style: card_st, gap: 10.0 }) { mut v =>
         v.row("top", ui.Box { w: ui.Sizing.fill(), justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
             v.text_box("sc_lbl", "Схемы (${s.tactics.schemes.len()})", ui.Sizing.hug(), ui.Sizing.hug(), sub_st)
             v.row("sc_crud", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 6.0, align: .Center }) { mut v =>
-                v.button_box("new_scheme", "+ Новая схема", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.CreateSchemeFromCurrentMatch)
+                v.button_box("new_scheme", "+ Новая схема", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, new_scheme_msg)
+                if has_match_lineups {
+                    v.button_box("blank_scheme", "+ Пустая схема", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.CreateBlankTacticScheme)
+                }
                 if !s.tactics.schemes.is_empty() {
                     v.button_box("dup_scheme", "Дублировать", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.TacticDuplicateScheme)
                     v.button_box("del_scheme", "Удалить", ui.Sizing.hug(), ui.Sizing.hug(), danger_st, Msg.TacticDeleteScheme(active_sid))
@@ -1083,7 +1308,16 @@ priv fn draw_my_schemes(s: AppState, p: Palette, mut v: ui.View<Msg>) {
     }
 
     let .Some(sidx) = my_find_active_scheme_idx(s.tactics, s.selected_scheme_id) else {
-        empty_card(mut v, "no_schemes", "Нет сохранённых тактических схем", "Нажмите «+ Новая схема», чтобы создать расстановку из составов матча.", p)
+        v.col("no_schemes", ui.Box { style: card_st, gap: 10.0, align: .Center }) { mut v =>
+            v.text("empty_title", "Нет сохранённых тактических схем", sub_st)
+            v.text("empty_body", "Создайте пустую расстановку 4-3-3 vs 4-2-3-1 или откройте составы любого матча.", muted_st)
+            v.row("empty_acts", ui.Box { w: ui.Sizing.hug(), h: ui.Sizing.hug(), gap: 8.0, align: .Center }) { mut v =>
+                v.button_box("empty_blank_btn", "+ Пустая схема", ui.Sizing.hug(), ui.Sizing.hug(), prim_st, Msg.CreateBlankTacticScheme)
+                if has_match_lineups {
+                    v.button_box("empty_match_btn", "+ Из текущего матча", ui.Sizing.hug(), ui.Sizing.hug(), ghost_st, Msg.CreateSchemeFromCurrentMatch)
+                }
+            }
+        }
         return
     }
 
@@ -1241,11 +1475,6 @@ priv fn draw_my_schemes(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                     has_bench = true
                     let pk = s.tactics.schemes[sidx].players[i].key.clone()
                     let is_sel = if s.selected_player_key is .Some(sk) { sk == pk } else { false }
-                    let drop_pos = if sel_player_idx is .Some(spi) {
-                        s.tactics.schemes[sidx].players[spi].position ?? sportsdesk.domain.PitchPoint { x: 0.48, y: 0.50 }
-                    } else {
-                        sportsdesk.domain.PitchPoint { x: 0.48, y: 0.50 }
-                    }
                     v.row_ix(i, ui.Box { justify: .SpaceBetween, align: .Center, gap: 6.0 }) { mut v =>
                         v.button_box(
                             "bn_sel",
@@ -1261,7 +1490,7 @@ priv fn draw_my_schemes(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                             ui.Sizing.hug(),
                             ui.Sizing.hug(),
                             ghost_st,
-                            Msg.MoveTacticPlayer { key: pk, pos: .Some(drop_pos) },
+                            Msg.SwapTacticSub { bench_key: pk, pitch_key: s.selected_player_key.clone() },
                         )
                     }
                 }

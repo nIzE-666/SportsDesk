@@ -35,6 +35,33 @@ priv fn mini_comp_short(m: sportsdesk.domain.Match) -> str {
     }
 }
 
+priv fn mini_comp_enabled(s: AppState, comp_id: str) -> bool {
+    if s.settings.disabled_leagues.contains(comp_id) {
+        return false
+    }
+    if !s.modules.europe || !s.modules.ucl {
+        if comp_id == "l_0bfbkO" || comp_id == "l_38d9HA" || comp_id == "l_2WZ2tt" {
+            return false
+        }
+    }
+    true
+}
+
+priv fn mini_compact_utc_offset(tz: str, now_ms: i64) -> str {
+    let off_s = sportsdesk.domain.tz_offset_seconds(tz, now_ms)
+    if off_s == 0 { return "UTC" }
+    let sign = if off_s > 0 { "+" } else { "-" }
+    let abs_s = if off_s < 0 { -off_s } else { off_s }
+    let hrs = abs_s / 3_600
+    let mins = (abs_s % 3_600) / 60
+    if mins == 0 {
+        "UTC$sign$hrs"
+    } else {
+        let m_str = if mins < 10 { "0$mins" } else { "$mins" }
+        "UTC$sign$hrs:$m_str"
+    }
+}
+
 priv struct MiniNextF1Session {
     gp_title: str
     round: u64
@@ -133,7 +160,12 @@ priv fn draw_mini_match_card(
     mut v: ui.View<Msg>,
 ) {
     let hidden = s.spoilers.is_hidden(sportsdesk.domain.football_spoiler_key(m.id), s.now_ms)
-    let is_live = m.phase is .Live
+    let phase = if m.phase is .Unknown {
+        sportsdesk.domain.classify_status(m.status, m.status_text)
+    } else {
+        m.phase
+    }
+    let is_live = phase is .Live
     let home_fav = mini_is_favorite_team(s, m.home)
     let away_fav = mini_is_favorite_team(s, m.away)
 
@@ -175,7 +207,7 @@ priv fn draw_mini_match_card(
         font: ui.Font.sized(11.0, ui.FACE_TABULAR_MONO)
     })
 
-    let score_txt = if m.phase is .Scheduled && !hidden {
+    let score_txt = if phase is .Scheduled && !hidden {
         "— : —"
     } else {
         sportsdesk.domain.mask_score(m.score_home, m.score_away, hidden)
@@ -183,10 +215,10 @@ priv fn draw_mini_match_card(
 
     let minute_txt = if is_live {
         if !m.minute.is_empty() { m.minute.clone() } else { "LIVE" }
-    } else if m.phase is .Scheduled {
+    } else if phase is .Scheduled {
         mini_format_kickoff(m, s.settings.timezone)
     } else {
-        sportsdesk.domain.match_phase_label_ru(m.phase)
+        sportsdesk.domain.match_phase_label_ru(phase)
     }
 
     let home_lbl = if home_fav { "★ ${m.home.name}" } else { m.home.name.clone() }
@@ -233,14 +265,37 @@ pub fn draw_mini_window(s: AppState, mut v: ui.View<Msg>) {
         pad: ui.Insets.xy(12.0, 6.0)
     })
     let div_st = st_divider(mut v, p)
-    let title_st = st_subhead(mut v, p)
+    let title_st = v.style(ui.Style {
+        color: .Some(p.text)
+        font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
+    })
     let sec_lbl_st = v.style(ui.Style {
         color: .Some(p.text_tertiary)
         font: ui.Font.sized(10.5, ui.FACE_BOLD)
     })
     let muted_st = st_muted(mut v, p)
-    let pill_st = st_pill(mut v, p)
-    let pill_act_st = st_pill_active(mut v, p)
+    let pill_st = v.style(ui.Style {
+        bg: .Some(p.surface2)
+        hover_bg: .Some(ui.Color.over_srgb(p.surface2, p.text, 0.06))
+        pressed_bg: .Some(ui.Color.over_srgb(p.surface2, p.text, 0.12))
+        border: .Some(p.glass_border)
+        border_w: 1.0
+        color: .Some(p.text_secondary)
+        font: ui.Font.sized(12.0, ui.FACE_MEDIUM)
+        radius: 999.0
+        corners: ui.CornerShape.Capsule
+        pad: ui.Insets.xy(8.0, 4.0)
+    })
+    let pill_act_st = v.style(ui.Style {
+        bg: .Some(p.accent)
+        hover_bg: .Some(ui.Color.over_srgb(p.accent, p.on_accent, 0.08))
+        pressed_bg: .Some(p.accent)
+        color: .Some(p.on_accent)
+        font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD)
+        radius: 999.0
+        corners: ui.CornerShape.Capsule
+        pad: ui.Insets.xy(8.0, 4.0)
+    })
     let conn_dot_st = v.style(ui.Style {
         bg: .Some(if s.live_connected && !s.is_stale { p.win } else if s.is_stale { p.warning } else { p.text_tertiary })
         radius: 999.0
@@ -256,7 +311,7 @@ pub fn draw_mini_window(s: AppState, mut v: ui.View<Msg>) {
 
     if s.modules.football {
         for m in s.live_matches {
-            if s.settings.disabled_leagues.contains(m.competition_id) { continue }
+            if !mini_comp_enabled(s, m.competition_id) { continue }
             if fav_only && !mini_is_favorite_match(s, m) { continue }
             if !seen_live_ids.contains(m.id) {
                 seen_live_ids.push(m.id.clone())
@@ -271,7 +326,7 @@ pub fn draw_mini_window(s: AppState, mut v: ui.View<Msg>) {
         }
 
         for m in pool {
-            if s.settings.disabled_leagues.contains(m.competition_id) { continue }
+            if !mini_comp_enabled(s, m.competition_id) { continue }
             if fav_only && !mini_is_favorite_match(s, m) { continue }
             let ph = if m.phase is .Unknown {
                 sportsdesk.domain.classify_status(m.status, m.status_text)
@@ -295,6 +350,15 @@ pub fn draw_mini_window(s: AppState, mut v: ui.View<Msg>) {
             let ak: i64 = if a.kickoff_ms > 0 { a.kickoff_ms } else { 9_000_000_000_000_000 }
             let bk: i64 = if b.kickoff_ms > 0 { b.kickoff_ms } else { 9_000_000_000_000_000 }
             ak.cmp(bk)
+        }
+        finished_list.sort_by { a, b =>
+            if a.kickoff_ms > b.kickoff_ms {
+                .Less
+            } else if a.kickoff_ms < b.kickoff_ms {
+                .Greater
+            } else {
+                sportsdesk.domain.cmp_str(b.date, a.date)
+            }
         }
     }
 
@@ -331,7 +395,7 @@ pub fn draw_mini_window(s: AppState, mut v: ui.View<Msg>) {
             align: .Center
             gap: 6.0
         }) { mut v =>
-            v.row("mh_l", ui.Box { w: ui.Sizing.hug(), align: .Center, gap: 7.0 }) { mut v =>
+            v.row("mh_l", ui.Box { w: ui.Sizing.fill(), align: .Center, gap: 6.0 }) { mut v =>
                 v.rect("live_dot", ui.Box { w: ui.Sizing.fixed(8.0), h: ui.Sizing.fixed(8.0), style: live_dot_st })
                 v.text_box("title", "SportsDesk Mini", ui.Sizing.hug(), ui.Sizing.hug(), title_st)
                 if !live_list.is_empty() {
@@ -399,7 +463,8 @@ pub fn draw_mini_window(s: AppState, mut v: ui.View<Msg>) {
             }
         }
 
-        // Compact Footer Strip
+        // Compact Footer Strip (compact UTC+N offset + fill status so hotkey never clips at 330pt)
+        let utc_short = mini_compact_utc_offset(s.settings.timezone, s.now_ms)
         v.rect("mini_bot_div", ui.Box { w: ui.Sizing.fill(), h: ui.Sizing.fixed(1.0), style: div_st })
         v.row("mini_ftr", ui.Box {
             w: ui.Sizing.fill()
@@ -407,10 +472,11 @@ pub fn draw_mini_window(s: AppState, mut v: ui.View<Msg>) {
             style: ftr_st
             justify: .SpaceBetween
             align: .Center
+            gap: 8.0
         }) { mut v =>
-            v.row("mf_l", ui.Box { w: ui.Sizing.hug(), align: .Center, gap: 6.0 }) { mut v =>
+            v.row("mf_l", ui.Box { w: ui.Sizing.fill(), align: .Center, gap: 6.0 }) { mut v =>
                 v.rect("cdot", ui.Box { w: ui.Sizing.fixed(6.0), h: ui.Sizing.fixed(6.0), style: conn_dot_st })
-                v.text_box("clbl", "$conn_lbl · ${sportsdesk.domain.tz_display_label(s.settings.timezone)}", ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
+                v.text_box("clbl", "$conn_lbl · $utc_short", ui.Sizing.fill(), ui.Sizing.hug(), muted_st)
             }
             v.text_box("hk", s.settings.global_hotkey, ui.Sizing.hug(), ui.Sizing.hug(), muted_st)
         }
