@@ -269,17 +269,42 @@ pub fn normalize_club_key(name: str) -> str {
     map_club_alias(stripped)
 }
 
+priv fn is_youth_age_token(w: str) -> bool {
+    match w {
+        "15" | "16" | "17" | "18" | "19" | "20" | "21" | "22" | "23" => true
+        _ => false
+    }
+}
+
 /// Returns true if a club name explicitly designates a women's, youth, or reserve squad.
 pub fn is_women_or_youth_team(name: str) -> bool {
     let folded = fold_text(name)
     if folded.is_empty() { return false }
-    for w in folded.split(" ") {
+    let words = folded.split(" ")
+    let n = words.len()
+    for i in 0u64..n {
+        let w = words[i]
         match w {
-            "w" | "women" | "woman" | "ladies" | "fem" | "femenino" | "feminine"
-            | "u19" | "u20" | "u21" | "u23" | "castilla" | "b" | "ii" | "youth" | "reserves" => {
+            "women" | "woman" | "womens" | "ladies" | "fem" | "femeni" | "femenina"
+            | "femenino" | "feminine" | "feminines" | "femminile" | "frauen" | "wfc"
+            | "u15" | "u16" | "u17" | "u18" | "u19" | "u20" | "u21" | "u22" | "u23"
+            | "castilla" | "youth" | "reserves" => {
                 return true
             }
             _ => ()
+        }
+        if i + 1u64 < n && (w == "u" || w == "under") && is_youth_age_token(words[i + 1u64]) {
+            return true
+        }
+    }
+    if n >= 2u64 {
+        let last = n - 1u64
+        let tail = words[last]
+        if tail == "w" || tail == "b" {
+            return true
+        }
+        if tail == "ii" && words[last - 1u64] != "willem" {
+            return true
         }
     }
     false
@@ -360,6 +385,7 @@ pub fn classify_status(status: str, text: str) -> MatchPhase {
 }
 
 /// Returns true when two fixtures refer to the same clubs (normalized) within a ±3-hour kickoff window.
+/// Sentinel (`<= 0`) timestamps never match.
 pub fn matches_same_fixture(
     home_a: str,
     away_a: str,
@@ -368,6 +394,7 @@ pub fn matches_same_fixture(
     away_b: str,
     ts_b: i64,
 ) -> bool {
+    if ts_a <= 0 || ts_b <= 0 { return false }
     let ha = normalize_club_key(home_a)
     let aa = normalize_club_key(away_a)
     let hb = normalize_club_key(home_b)

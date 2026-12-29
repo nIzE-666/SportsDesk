@@ -56,11 +56,29 @@ pub fn effective_reminder_minutes(policy: NotificationPolicy) -> u64 {
 
 priv fn parse_hhmm_minutes(s: str) -> Option<u64> {
     let t = s.trim()
-    if t.len() != 5 || t.byte(2) != ':' { return .None }
-    let .Some(h) = parse_fixed_digits(t, 0, 2) else { return .None }
-    let .Some(m) = parse_fixed_digits(t, 3, 2) else { return .None }
+    let (h, m) = if t.len() == 5u64 && t.byte(2u64) == ':' {
+        let .Some(hh) = parse_fixed_digits(t, 0u64, 2u64) else { return .None }
+        let .Some(mm) = parse_fixed_digits(t, 3u64, 2u64) else { return .None }
+        (hh, mm)
+    } else if t.len() == 4u64 && t.byte(1u64) == ':' {
+        let .Some(hh) = parse_fixed_digits(t, 0u64, 1u64) else { return .None }
+        let .Some(mm) = parse_fixed_digits(t, 2u64, 2u64) else { return .None }
+        (hh, mm)
+    } else {
+        return .None
+    }
     if h < 0 || h > 23 || m < 0 || m > 59 { return .None }
     .Some((h * 60 + m).to_u64())
+}
+
+/// Validates and normalizes `"H:MM"` / `"HH:MM"` strings into zero-padded `"HH:MM"`.
+pub fn normalize_hhmm(raw: str) -> Option<str> {
+    let .Some(total) = parse_hhmm_minutes(raw) else { return .None }
+    let out = std.bytes.Bytes.with_capacity(5u64)
+    push_2digits(mut out, (total / 60u64).to_i64())
+    out.push_byte(':')
+    push_2digits(mut out, (total % 60u64).to_i64())
+    .Some(out.into_str() ?? "")
 }
 
 /// Returns true iff `local_hhmm` (`"HH:MM"`) falls inside quiet hours,
@@ -81,7 +99,7 @@ pub fn is_quiet_time(policy: NotificationPolicy, local_hhmm: str) -> bool {
 priv fn allows_event_kind(goals: bool, start: bool, end: bool, reminder: bool, kind: str) -> bool {
     let k = ascii_lower(kind.trim())
     match k {
-        "goal" | "goals" => goals
+        "goal" | "goals" | "var_disallowed" | "var" | "red_card" | "redcard" | "shootout" => goals
         "start" => start
         "end" => end
         "reminder" => reminder
@@ -485,17 +503,46 @@ priv fn transliterate_cyrillic_to_latin(folded: str) -> str {
     out.into_str() ?? ""
 }
 
-priv fn search_cyrillic_alt_query(norm_q: str) -> str {
-    let canon = canonical_team_name(norm_q)
-    if !canon.is_empty() && canon != norm_q {
+priv fn search_cyrillic_bigram_alias(bigram: str) -> str {
+    let canon = canonical_team_name(bigram)
+    if !canon.is_empty() && canon != bigram {
         return canon
     }
-    let aliased = match norm_q {
+    match bigram {
+        "ред булл" => "red bull"
+        "астон мартин" => "aston martin"
+        "манчестер юнайтед" | "манчестер юнаитед" => "manchester united"
+        "макс ферстаппен" => "max verstappen"
+        "шарль леклер" => "charles leclerc"
+        "ландо норрис" => "lando norris"
+        "оскар пиастри" => "oscar piastri"
+        "льюис хэмилтон" | "льюис хемилтон" => "lewis hamilton"
+        "джордж расселл" | "джордж рассел" => "george russell"
+        "карлос сайнс" | "карлос саинс" => "carlos sainz"
+        "фернандо алонсо" => "fernando alonso"
+        "пьер гасли" => "pierre gasly"
+        "килиан мбаппе" => "kylian mbappe"
+        "букайо сака" | "букаио сака" => "bukayo saka"
+        "ламин ямаль" => "lamine yamal"
+        "мохаммед салах" | "мохамед салах" => "mohamed salah"
+        "эрлинг холанн" | "эрлинг холанд" => "erling haaland"
+        "вест хэм" | "вест хем" => "west ham"
+        _ => ""
+    }
+}
+
+priv fn search_cyrillic_token_alias(tok: str) -> str {
+    let canon = canonical_team_name(tok)
+    if !canon.is_empty() && canon != tok {
+        return canon
+    }
+    let aliased = match tok {
         "реал" => "real"
         "барса" => "barcelona"
         "бавария" => "bayern"
         "сити" => "city"
-        "юнайтед" => "united"
+        "юнайтед" | "юнаитед" => "united"
+        "манчестер" => "manchester"
         "псж" => "psg"
         "интер" => "inter"
         "милан" => "milan"
@@ -506,24 +553,88 @@ priv fn search_cyrillic_alt_query(norm_q: str) -> str {
         "борусссия" | "боруссия" => "borussia"
         "наполи" => "napoli"
         "рома" => "roma"
+        "лацио" => "lazio"
+        "аталанта" => "atalanta"
+        "фиорентина" => "fiorentina"
+        "севилья" => "sevilla"
+        "валенсия" => "valencia"
+        "вильярреал" => "villarreal"
+        "байер" => "bayer"
+        "леверкузен" => "leverkusen"
+        "лейпциг" => "leipzig"
+        "лион" => "lyon"
+        "марсель" => "marseille"
+        "ньюкасл" => "newcastle"
+        "эвертон" => "everton"
+        "фулхэм" | "фулхем" => "fulham"
+        "брентфорд" => "brentford"
         "феррари" => "ferrari"
         "макларен" => "mclaren"
         "мерседес" => "mercedes"
-        "ред булл" => "red bull"
-        "астон мартин" => "aston martin"
+        "альпин" => "alpine"
         "уильямс" | "вильямс" => "williams"
+        "хаас" => "haas"
+        "заубер" => "sauber"
+        "ауди" => "audi"
+        "кадиллак" => "cadillac"
+        "макс" => "max"
         "ферстаппен" => "verstappen"
+        "шарль" => "charles"
         "леклер" => "leclerc"
+        "ландо" => "lando"
         "норрис" => "norris"
+        "оскар" => "oscar"
         "пиастри" => "piastri"
+        "льюис" => "lewis"
         "хэмилтон" | "хемилтон" => "hamilton"
+        "джордж" => "george"
         "расселл" | "рассел" => "russell"
+        "карлос" => "carlos"
+        "сайнс" | "саинс" => "sainz"
+        "алонсо" => "alonso"
+        "сака" => "saka"
+        "салах" => "salah"
+        "холанн" | "холанд" => "haaland"
+        "мбаппе" => "mbappe"
+        "ямаль" => "yamal"
+        "винициус" | "винисиус" => "vinicius"
+        "беллингем" => "bellingham"
+        "педри" => "pedri"
+        "родри" => "rodri"
         _ => ""
     }
     if !aliased.is_empty() {
         return aliased
     }
-    transliterate_cyrillic_to_latin(norm_q)
+    let tr = transliterate_cyrillic_to_latin(tok)
+    if !tr.is_empty() { tr } else { tok.clone() }
+}
+
+priv fn search_cyrillic_alt_query(norm_q: str) -> str {
+    if norm_q.is_empty() { return "" }
+    let canon = canonical_team_name(norm_q)
+    if !canon.is_empty() && canon != norm_q {
+        return canon
+    }
+    let words = norm_q.split(" ")
+    let n = words.len()
+    let resolved: Vec<str> = []
+    let i: u64 = 0u64
+    while i < n {
+        if i + 1u64 < n {
+            let bigram = "${words[i]} ${words[i + 1u64]}"
+            let bg = search_cyrillic_bigram_alias(bigram)
+            if !bg.is_empty() {
+                resolved.push(move bg)
+                i += 2u64
+                continue
+            }
+        }
+        resolved.push(search_cyrillic_token_alias(words[i]))
+        i += 1u64
+    }
+    let joined = std.text.join(resolved, " ")
+    if joined == norm_q { "" } else { joined }
 }
 
 priv fn score_search_variant(

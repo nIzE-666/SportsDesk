@@ -10,6 +10,12 @@ pub const IMAGE_TIMEOUT_MS: u32 = 8_000
 /// Maximum session deduplication set size in `run_image_worker` to bound memory.
 pub const IMAGE_SEEN_CAP: u64 = 512
 
+/// Default disk cache byte budget for `<data_dir>/img-cache/` (128 MiB).
+pub const IMAGE_CACHE_MAX_BYTES: u64 = 134_217_728
+
+/// Maximum cached image files retained in `<data_dir>/img-cache/`.
+pub const IMAGE_CACHE_MAX_FILES: u64 = 2_000
+
 /// Request payload for fetching and decoding a remote image into RGBA pixels.
 @derive(Eq, Show)
 pub struct ImageFetchReq {
@@ -86,33 +92,53 @@ priv fn is_numeric_ip_host(host: str) -> bool {
     true
 }
 
+priv fn is_valid_ascii_ldh_host(host: str) -> bool {
+    let n = host.len()
+    if n == 0 || n > 253 {
+        return false
+    }
+    for i in 0u64..n {
+        let b = host.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '.'
+        if !ok {
+            return false
+        }
+    }
+    let labels = host.split(".")
+    if labels.len() < 2 {
+        return false
+    }
+    for label in labels {
+        let ln = label.len()
+        if ln == 0 || ln > 63 {
+            return false
+        }
+        if label.byte(0) == '-' || label.byte(ln - 1) == '-' {
+            return false
+        }
+    }
+    true
+}
+
 priv fn is_unsafe_image_host(raw_host: str) -> bool {
     if raw_host.is_empty() {
         return true
     }
-    let end = raw_host.len()
-    while end > 0 && raw_host.byte(end - 1) == '.' {
-        end -= 1
+    // Allow at most one optional trailing FQDN dot; multiple trailing dots produce an empty label and fail.
+    let host = if raw_host.ends_with(".") {
+        let v: view str = raw_host[0..(raw_host.len() - 1)]
+        v.to_owned()
+    } else {
+        raw_host.clone()
     }
-    if end == 0 {
-        return true
-    }
-    let host_v: view str = raw_host[0..end]
-    let host = host_v.to_owned()
-
-    if host.starts_with(".") || host.contains("..") {
+    if !is_valid_ascii_ldh_host(host) {
         return true
     }
     if host == "localhost"
         || host.ends_with(".localhost")
         || host.ends_with(".local")
         || host.ends_with(".internal")
-        || host == "::1"
-        || host == "[::1]"
     {
-        return true
-    }
-    if !host.contains(".") {
         return true
     }
     if is_numeric_ip_host(host) {
@@ -122,9 +148,10 @@ priv fn is_unsafe_image_host(raw_host: str) -> bool {
 }
 
 /// Validates that `url` is a safe public `https://` or `http://` image URL:
-/// length `10..=1024`, zero whitespace/control chars/backslash/userinfo, and rejects
-/// all bracketed IPv6 literals, all numeric/octal/hex IPv4 literals, and local hosts
-/// (`localhost`, `*.localhost`, `*.local`, `*.internal`) to prevent local SSRF.
+/// length `10..=1024`, zero whitespace/control chars/backslash/userinfo, strict ASCII LDH
+/// hostnames (rejecting IDNA/UTS#46 Unicode homographs, non-ASCII bytes, empty or leading/trailing
+/// hyphen labels), strict `1..=65535` optional port range, and rejects all bracketed IPv6 literals,
+/// numeric/octal/hex IPv4 literals, and local hosts (`localhost`, `*.localhost`, `*.local`, `*.internal`).
 pub fn is_safe_image_url(url: str) -> bool {
     let n = url.len()
     if n < 10 || n > 1024 {
@@ -180,7 +207,13 @@ pub fn is_safe_image_url(url: str) -> bool {
             let p_v: view str = auth[(colon_idx + 1)..]
             p_v.to_owned()
         }
-        if !is_ascii_digits(p_owned) {
+        if !is_ascii_digits(p_owned) || p_owned.len() > 5 {
+            return false
+        }
+        let .Some(port) = (try std.num.parse_u64(p_owned)).ok() else {
+            return false
+        }
+        if port < 1u64 || port > 65535u64 {
             return false
         }
         h_owned
@@ -279,6 +312,61 @@ pub fn fetch_and_decode_image(
 // Dedicated Non-Blocking Background Image Worker
 // ---------------------------------------------------------------------------
 
+priv struct CachedImageFile {
+    path: str
+    len: u64
+    modified_ns: i64
+}
+
+/// Bounds `<data_dir>/img-cache/` on disk to at most `max_bytes` total bytes and
+/// `IMAGE_CACHE_MAX_FILES` (2,000) files by pruning the oldest files first.
+pub fn prune_image_cache(data_dir: str, max_bytes: u64) needs { std.sys.Fs } {
+    let img_cache_dir = std.path.join(data_dir, "img-cache")
+    let .Some(entries) = (try std.sys.Fs.list(img_cache_dir)).ok() else {
+        return
+    }
+    let files: Vec<CachedImageFile> = []
+    let total_bytes: u64 = 0
+    for e in entries {
+        if !(e.kind is .File) { continue }
+        let full = std.path.join(img_cache_dir, e.name)
+        let .Some(st) = (try std.sys.Fs.stat(full)).ok() else { continue }
+        total_bytes += st.len
+        files.push(CachedImageFile {
+            path: full
+            len: st.len
+            modified_ns: st.modified.ns
+        })
+    }
+    if total_bytes <= max_bytes && files.len() <= IMAGE_CACHE_MAX_FILES {
+        return
+    }
+    files.sort_by { a, b =>
+        if a.modified_ns < b.modified_ns {
+            .Less
+        } else if a.modified_ns > b.modified_ns {
+            .Greater
+        } else {
+            sportsdesk.domain.cmp_str(a.path, b.path)
+        }
+    }
+    let remaining = files.len()
+    for f in files {
+        if total_bytes <= max_bytes && remaining <= IMAGE_CACHE_MAX_FILES {
+            break
+        }
+        let _ = (try std.sys.Fs.remove(f.path)).is_ok()
+        if total_bytes >= f.len {
+            total_bytes -= f.len
+        } else {
+            total_bytes = 0
+        }
+        if remaining > 0 {
+            remaining -= 1
+        }
+    }
+}
+
 priv fn clear_image_disk_cache(data_dir: str) needs { std.sys.Fs } {
     let img_cache_dir = std.path.join(data_dir, "img-cache")
     let .Some(entries) = (try std.sys.Fs.list(img_cache_dir)).ok() else {
@@ -328,27 +416,27 @@ priv fn process_image_fetch(
     if is_stopped(stop_flag) {
         return
     }
-    if seen.contains(req.url) {
-        return
-    }
-    if seen.len() >= IMAGE_SEEN_CAP {
-        seen.clear()
-    }
-    let _ = seen.insert(req.url.clone())
-    if is_stopped(stop_flag) {
+    let seen_key = "${req.target_size}|${req.fit_mode}|${req.url}"
+    if seen.contains(seen_key) {
         return
     }
     let decoded_opt = fetch_and_decode_image(data_dir, req)
     if is_stopped(stop_flag) {
         return
     }
+    if decoded_opt.is_some() {
+        if seen.len() >= IMAGE_SEEN_CAP {
+            seen.clear()
+        }
+        let _ = seen.insert(seen_key)
+    }
     let evt = image_evt_from_decoded(req.url, req.fit_mode, move decoded_opt)
     let _ = evt_ch.send(move evt)
 }
 
 /// Runs the dedicated background image fetch/decode worker with a cooperative shutdown flag.
-/// Checks `stop_flag` before blocking on `cmd_ch.recv()` and before every image fetch/decode
-/// so application shutdown exits immediately without draining queued image requests.
+/// Prunes oversized `<data_dir>/img-cache/` once on startup, checks `stop_flag` before blocking
+/// on `cmd_ch.recv()` and before every image fetch/decode so application shutdown exits immediately.
 pub fn run_image_worker_with_stop(
     cmd_ch: std.sync.Channel<ImageCmd>,
     evt_ch: std.sync.Channel<ImageEvt>,
@@ -360,6 +448,9 @@ pub fn run_image_worker_with_stop(
     sportsdesk.win32.CryptoHost,
     sportsdesk.win32.ImageDecoder,
 } {
+    if !is_stopped(stop_flag) {
+        prune_image_cache(data_dir, IMAGE_CACHE_MAX_BYTES)
+    }
     let seen: Set<str> = Set.new()
     loop {
         if is_stopped(stop_flag) {

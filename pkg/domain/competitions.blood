@@ -135,7 +135,7 @@ pub fn all_competitions() -> Vec<Competition> {
             espn_slug: "fifa.world"
             livescore_country: ""
             livescore_stage: ""
-            sportscore_slug: ""
+            sportscore_slug: "world-cup"
             prediction_eligible: false
         }
     ]
@@ -158,6 +158,44 @@ pub fn find_competition_by_espn(slug: str) -> Option<Competition> {
     .None
 }
 
+priv fn is_stage_prefix_word(w: str) -> bool {
+    match w {
+        "group" | "pool" | "phase" | "stage" | "round" | "zone" | "matchday" | "division" => true
+        _ => false
+    }
+}
+
+priv fn is_women_or_youth_stage(raw: str) -> bool {
+    let folded = fold_text(raw)
+    if folded.is_empty() { return false }
+    let words = folded.split(" ")
+    let n = words.len()
+    for i in 0u64..n {
+        let w = words[i]
+        match w {
+            "women" | "woman" | "womens" | "ladies" | "fem" | "femeni" | "femenina"
+            | "femenino" | "feminine" | "feminines" | "femminile" | "frauen" | "damen"
+            | "feminino" | "girls" | "wfc"
+            | "u15" | "u16" | "u17" | "u18" | "u19" | "u20" | "u21" | "u22" | "u23"
+            | "castilla" | "youth" | "junior" | "juniors" | "reserves" | "reserve"
+            | "academy" | "primavera" => {
+                return true
+            }
+            _ => ()
+        }
+        if i + 1u64 < n && (w == "u" || w == "under") && is_youth_age_token(words[i + 1u64]) {
+            return true
+        }
+    }
+    if n >= 2u64 {
+        let tail = words[n - 1u64]
+        if tail == "w" && !is_stage_prefix_word(words[n - 2u64]) {
+            return true
+        }
+    }
+    false
+}
+
 priv fn is_lower_division_stage(folded: str) -> bool {
     if folded.is_empty() { return false }
     folded.contains("hypermotion")
@@ -171,9 +209,15 @@ priv fn is_lower_division_stage(folded: str) -> bool {
         || folded.contains("next pro")
         || folded.contains("2nd division")
         || folded.contains("second division")
+        || folded.contains("u15")
         || folded.contains("u16")
         || folded.contains("u17")
         || folded.contains("u18")
+        || folded.contains("u19")
+        || folded.contains("u20")
+        || folded.contains("u21")
+        || folded.contains("u22")
+        || folded.contains("u23")
         || folded.contains("primavera")
         || folded.contains("club world cup")
         || folded.contains("futsal")
@@ -181,9 +225,10 @@ priv fn is_lower_division_stage(folded: str) -> bool {
 }
 
 /// Maps LiveScore `(CompD/Cnm, CompN/Snm)` pair to a SportsDesk competition ID,
-/// rejecting women's, youth, reserve, and 2nd-division stages.
+/// rejecting women's, youth, reserve, and 2nd-division stages while preserving stage headers
+/// such as `"Group B"` or `"Phase II"`.
 pub fn find_competition_id_by_livescore(comp_d: str, comp_n: str) -> Option<str> {
-    if is_women_or_youth_team(comp_d) || is_women_or_youth_team(comp_n) {
+    if is_women_or_youth_stage(comp_d) || is_women_or_youth_stage(comp_n) {
         return .None
     }
     let group = fold_text(comp_d)
@@ -192,10 +237,18 @@ pub fn find_competition_id_by_livescore(comp_d: str, comp_n: str) -> Option<str>
         return .None
     }
 
-    if name == "world cup"
-        || name == "fifa world cup"
-        || ((group == "world cup" || group == "fifa world cup")
-            && !name.contains("qualif"))
+    let is_wc_group = group.is_empty()
+        || group == "fifa"
+        || group == "world"
+        || group == "international"
+        || group == "world cup"
+        || group == "fifa world cup"
+    let is_wc_stage_group = group == "world cup"
+        || group == "fifa world cup"
+        || ((group.starts_with("world cup 20") || group.starts_with("fifa world cup 20"))
+            && !group.contains("qualif"))
+    if (is_wc_group && (name == "world cup" || name == "fifa world cup"))
+        || (is_wc_stage_group && !name.contains("qualif") && !name.contains("club"))
     {
         return .Some("l_1XLtP0")
     }

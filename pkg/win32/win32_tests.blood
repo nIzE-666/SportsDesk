@@ -570,3 +570,168 @@ test "image decoder wic decodes embedded png contain cover-top and rejects corru
         assert ImageDecoder.decode_rgba(corrupt.view_of(), 32, IMAGE_FIT_COVER_TOP) == .None
     }
 }
+
+test "net response defaults and conditional header parsing" {
+    // Additive NetResponse fields have backward-compatible defaults.
+    let def_resp = NetResponse { status: 200, body: [] }
+    assert def_resp.etag == ""
+    assert def_resp.last_modified == ""
+    assert def_resp.cache_control == ""
+    assert def_resp.age_s == -1
+    assert def_resp.retry_after_s == -1
+    assert def_resp.date_hdr == ""
+    assert def_resp.rate_limit_remaining == -1
+
+    // Full 7-header parse (mixed-case names + multi-line Cache-Control + numeric headers).
+    let parsed = NetResponse { status: 304, body: [] }
+    let raw_hdrs: str =
+        "ETag: W/\"abc-123\"\n"
+    let full_hdrs: str =
+        "${raw_hdrs}Last-Modified: Wed, 21 Oct 2026 07:28:00 GMT\nCache-Control: public\ncache-control: max-age=10\nAge: 4\nRetry-After: 30\nDate: Wed, 21 Oct 2026 07:28:04 GMT\nX-RateLimit-Remaining: 598"
+    apply_response_headers(mut parsed, full_hdrs)
+    assert parsed.etag == "W/\"abc-123\""
+    assert parsed.last_modified == "Wed, 21 Oct 2026 07:28:00 GMT"
+    assert parsed.cache_control == "public, max-age=10"
+    assert parsed.age_s == 4
+    assert parsed.retry_after_s == 30
+    assert parsed.date_hdr == "Wed, 21 Oct 2026 07:28:04 GMT"
+    assert parsed.rate_limit_remaining == 598
+
+    // Retry-After as IMF-fixdate computes delta relative to Date header.
+    let date_retry = NetResponse { status: 429, body: [] }
+    apply_response_headers(
+        mut date_retry,
+        "Date: Wed, 21 Oct 2026 07:28:00 GMT\nRetry-After: Wed, 21 Oct 2026 07:29:15 GMT",
+    )
+    assert date_retry.retry_after_s == 75
+
+    // Invalid numeric headers remain -1 and malformed lines are ignored safely.
+    let bad_nums = NetResponse { status: 200, body: [] }
+    apply_response_headers(
+        mut bad_nums,
+        "NoColonLine\n:emptyname\nAge: -5\nRetry-After: bogus\nX-RateLimit-Remaining: NaN\nETag: \"ok\"",
+    )
+    assert bad_nums.etag == "\"ok\""
+    assert bad_nums.age_s == -1
+    assert bad_nums.retry_after_s == -1
+    assert bad_nums.rate_limit_remaining == -1
+}
+
+test "net client cancel_inflight and stub full headers" {
+    provide { Win32Sys, NetClient.WinHttp } {
+        // Non-sticky cancel_inflight is a safe no-op with zero active requests.
+        Win32Sys.http_cancel_inflight()
+        NetClient.cancel_inflight()
+        Win32Sys.http_cancel_inflight()
+
+        // Verify http_request_ex validates headers and zeroes out_hdr_tok on failure.
+        let m_bs: Vec<u8> = std.bytes.of_str("GET")
+        let u_bs: Vec<u8> = std.bytes.of_str("https://example.com/live")
+        let bad_hdr: Vec<u8> = std.bytes.of_str("BadHeaderNoColon")
+        let empty: Vec<u8> = []
+        let st = OutU32 { val: 99 }
+        let tok = OutU64 { val: 99 }
+        let htok = OutU64 { val: 99 }
+        assert Win32Sys.http_request_ex(
+            m_bs.view_of(), u_bs.view_of(), bad_hdr.view_of(), empty.view_of(),
+            1000, 1024, 0, mut st, mut tok, mut htok
+        ) == 6
+        assert st.val == 0 && tok.val == 0 && htok.val == 0
+    }
+
+    provide { NetClient.Stub } {
+        assert NetStubControl.stub_cancel_count() == 0
+        NetClient.cancel_inflight()
+        NetClient.cancel_inflight()
+        assert NetStubControl.stub_cancel_count() == 2
+
+        NetStubControl.stub_response_full(
+            "https://api.example.com/v1/live",
+            NetResponse {
+                status: 304
+                body: []
+                etag: "\"v42\""
+                cache_control: "max-age=10"
+                age_s: 3
+                rate_limit_remaining: 599
+            },
+        )
+        let r304 = NetClient.request(NetRequest { url: "https://api.example.com/v1/live" })?
+        assert r304.status == 304
+        assert r304.body.is_empty()
+        assert r304.etag == "\"v42\""
+        assert r304.cache_control == "max-age=10"
+        assert r304.age_s == 3
+        assert r304.rate_limit_remaining == 599
+
+        NetStubControl.stub_prefix_full(
+            "https://api.example.com/v1/",
+            NetResponse {
+                status: 204
+                body: []
+                retry_after_s: 12
+            },
+        )
+        let r204 = NetClient.request(NetRequest { url: "https://api.example.com/v1/other" })?
+        assert r204.status == 204
+        assert r204.body.is_empty()
+        assert r204.retry_after_s == 12
+
+        NetStubControl.stub_clear()
+        assert NetStubControl.stub_cancel_count() == 0
+    }
+}
+
+test "tray_is_ready and ambient_is_playing health checks" {
+    provide { DesktopHost.Memory, AudioOut.Silent } {
+        // DesktopHost.Memory tray_is_ready lifecycle and simulated failure override.
+        assert !DesktopHost.tray_is_ready()
+        assert DesktopHost.tray_init(false)
+        assert !DesktopHost.tray_is_ready()
+        assert DesktopHost.tray_init(true)
+        assert DesktopHost.tray_is_ready()
+        DesktopMemoryControl.set_tray_ready(false)
+        assert !DesktopHost.tray_is_ready()
+        DesktopHost.tray_shutdown()
+        assert !DesktopHost.tray_is_ready()
+
+        // AudioOut.Silent is_ambient_playing lifecycle.
+        assert !AudioOut.is_ambient_playing()
+        let pcm: Vec<u8> = [0, 0, 0, 0]
+        let bad: Vec<u8> = [0, 1, 2]
+        assert !AudioOut.start_ambient(bad.view_of(), 44100, 1, 0.5)
+        assert !AudioOut.is_ambient_playing()
+        assert AudioOut.start_ambient(pcm.view_of(), 44100, 1, 0.5)
+        assert AudioOut.is_ambient_playing()
+        AudioOut.stop_ambient()
+        assert !AudioOut.is_ambient_playing()
+        assert AudioOut.start_ambient(pcm.view_of(), 44100, 2, 0.25)
+        assert AudioOut.is_ambient_playing()
+        AudioOut.shutdown()
+        assert !AudioOut.is_ambient_playing()
+    }
+
+    provide { Win32Sys, DesktopHost.Win32, AudioOut.WaveOut } {
+        // Win32 tray_is_ready stays false when icon is not requested and after shutdown.
+        DesktopHost.tray_shutdown()
+        assert !DesktopHost.tray_is_ready()
+        assert DesktopHost.tray_init(false)
+        assert !DesktopHost.tray_is_ready()
+        DesktopHost.tray_shutdown()
+        assert !DesktopHost.tray_is_ready()
+
+        // Win32 ambient_is_playing tracks real worker state cleanly.
+        AudioOut.stop_ambient()
+        assert !AudioOut.is_ambient_playing()
+        let silence: Vec<u8> = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        let started: bool = AudioOut.start_ambient(silence.view_of(), 44100, 2, 0.0)
+        if started {
+            assert AudioOut.is_ambient_playing()
+        } else {
+            assert !AudioOut.is_ambient_playing()
+        }
+        AudioOut.stop_ambient()
+        assert !AudioOut.is_ambient_playing()
+        AudioOut.shutdown()
+    }
+}

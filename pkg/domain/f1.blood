@@ -308,11 +308,30 @@ pub fn f1_team_name(constructor_id: str) -> str {
 // ---------------------------------------------------------------------------
 
 priv fn jolpica_session_start_ms(date: str, time: str) -> i64 {
-    if date.is_empty() { return 0 }
-    if !time.is_empty() {
-        parse_utc_ms("${date}T$time") ?? parse_date_midnight_ms(date) ?? 0
+    let d = date.trim()
+    let t = time.trim()
+    if d.is_empty() || t.is_empty() { return 0 }
+    parse_utc_ms("${d}T$t") ?? 0
+}
+
+priv fn f1_session_sort_rank(sid: str) -> u64 {
+    match sid {
+        "fp1" => 0
+        "fp2" => 1
+        "sprint-qualifying" => 2
+        "fp3" => 3
+        "sprint" => 4
+        "qualifying" => 5
+        "race" => 6
+        _ => 9
+    }
+}
+
+priv fn f1_session_sort_key_ms(s: F1Session) -> i64 {
+    if s.start_ms > 0 {
+        s.start_ms
     } else {
-        parse_date_midnight_ms(date) ?? 0
+        parse_date_midnight_ms(s.date) ?? 0
     }
 }
 
@@ -323,6 +342,9 @@ priv fn push_jolpica_session(
     sid: str,
     label_ru: str,
 ) {
+    for existing in sessions {
+        if existing.id == sid { return }
+    }
     let .Some(sc) = j_field(race_cur, field) else { return }
     if !j_is_object(sc) { return }
     let date = j_str_field(sc, "date")
@@ -387,6 +409,29 @@ pub fn parse_jolpica_schedule(json: str) -> Vec<F1RaceWeekend> {
                 time_utc: time_utc.clone()
                 start_ms: race_start_ms
             })
+        }
+
+        sessions.sort_by { a, b =>
+            let ka = f1_session_sort_key_ms(a)
+            let kb = f1_session_sort_key_ms(b)
+            if ka > 0 && kb > 0 && ka != kb {
+                if ka < kb { .Less } else { .Greater }
+            } else {
+                let dc = cmp_str(a.date, b.date)
+                if !(dc is .Equal) {
+                    dc
+                } else {
+                    let ra = f1_session_sort_rank(a.id)
+                    let rb = f1_session_sort_rank(b.id)
+                    if ra < rb {
+                        .Less
+                    } else if ra > rb {
+                        .Greater
+                    } else {
+                        .Equal
+                    }
+                }
+            }
         }
 
         out.push(F1RaceWeekend {
@@ -508,25 +553,9 @@ pub fn parse_jolpica_constructor_standings(json: str) -> Vec<F1ConstructorStandi
     out
 }
 
-/// Parses Jolpica race or sprint results (`MRData.RaceTable.Races[0].Results` or `SprintResults`).
-pub fn parse_jolpica_race_results(json: str) -> Vec<F1RaceResultRow> {
-    let out: Vec<F1RaceResultRow> = []
-    let root = std.json.Cursor.new(json)
-    let .Some(mr) = j_field(root, "MRData") else { return out }
-    let .Some(rt) = j_field(mr, "RaceTable") else { return out }
-    let .Some(races_c) = j_field(rt, "Races") else { return out }
-    if !j_is_array(races_c) { return out }
-    let races = races_c
-    let .Some(race) = j_next_elem(mut races) else { return out }
-    let res_opt: Option<std.json.Cursor> = if j_field(race, "Results") is .Some(rc) {
-        .Some(rc)
-    } else {
-        j_field(race, "SprintResults")
-    }
-    let .Some(res_c) = res_opt else { return out }
-    if !j_is_array(res_c) { return out }
+priv fn append_jolpica_race_result_rows(mut out: Vec<F1RaceResultRow>, res_c: std.json.Cursor) {
+    if !j_is_array(res_c) { return }
     let rows = res_c
-
     while j_next_elem(mut rows) is .Some(r) {
         if !j_is_object(r) { continue }
         let .Some(drv) = j_field(r, "Driver") else { continue }
@@ -567,6 +596,28 @@ pub fn parse_jolpica_race_results(json: str) -> Vec<F1RaceResultRow> {
             time_text
             points: j_f64_field(r, "points") ?? 0.0
         })
+    }
+}
+
+/// Parses Jolpica race or sprint results (`MRData.RaceTable.Races[0].Results` or `SprintResults`).
+/// Requires a non-empty `Results` array before skipping `SprintResults`.
+pub fn parse_jolpica_race_results(json: str) -> Vec<F1RaceResultRow> {
+    let out: Vec<F1RaceResultRow> = []
+    let root = std.json.Cursor.new(json)
+    let .Some(mr) = j_field(root, "MRData") else { return out }
+    let .Some(rt) = j_field(mr, "RaceTable") else { return out }
+    let .Some(races_c) = j_field(rt, "Races") else { return out }
+    if !j_is_array(races_c) { return out }
+    let races = races_c
+    let .Some(race) = j_next_elem(mut races) else { return out }
+
+    if j_field(race, "Results") is .Some(rc) {
+        append_jolpica_race_result_rows(mut out, rc)
+    }
+    if out.is_empty() {
+        if j_field(race, "SprintResults") is .Some(sc) {
+            append_jolpica_race_result_rows(mut out, sc)
+        }
     }
     out
 }
@@ -853,6 +904,18 @@ pub fn parse_openf1_drivers(json: str) -> Vec<F1OpenF1Driver> {
         }
         if found_idx is .Some(idx) {
             let prev = std.mem.replace(mut out[idx], move drv)
+            if out[idx].acronym.is_empty() && !prev.acronym.is_empty() {
+                out[idx].acronym = std.mem.replace(mut prev.acronym, "")
+            }
+            if out[idx].full_name.is_empty() && !prev.full_name.is_empty() {
+                out[idx].full_name = std.mem.replace(mut prev.full_name, "")
+            }
+            if out[idx].team_name.is_empty() && !prev.team_name.is_empty() {
+                out[idx].team_name = std.mem.replace(mut prev.team_name, "")
+            }
+            if out[idx].team_colour.is_empty() && !prev.team_colour.is_empty() {
+                out[idx].team_colour = std.mem.replace(mut prev.team_colour, "")
+            }
             if out[idx].headshot_url.is_empty() && !prev.headshot_url.is_empty() {
                 out[idx].headshot_url = std.mem.replace(mut prev.headshot_url, "")
             }
@@ -863,9 +926,11 @@ pub fn parse_openf1_drivers(json: str) -> Vec<F1OpenF1Driver> {
     out
 }
 
-/// Parses OpenF1 `/laps` array JSON.
+/// Parses OpenF1 `/laps` array JSON, deduplicating late updates by `(driver_number, lap_number)`
+/// and sorting ascending by `(driver_number, lap_number)`.
 pub fn parse_openf1_laps(json: str) -> Vec<F1LapPoint> {
     let out: Vec<F1LapPoint> = []
+    let key_to_idx: Map<str, u64> = Map.new()
     let root = std.json.Cursor.new(json)
     if !j_is_array(root) { return out }
     let arr = root
@@ -873,19 +938,88 @@ pub fn parse_openf1_laps(json: str) -> Vec<F1LapPoint> {
         if !j_is_object(row) { continue }
         let .Some(drv_num) = j_u64_field(row, "driver_number") else { continue }
         let lap_num = j_u64_field(row, "lap_number") ?? 0
-        let dur = j_f64_field(row, "lap_duration") ?? 0.0
-        out.push(F1LapPoint {
+        let pt = F1LapPoint {
             driver_number: drv_num
             lap_number: lap_num
-            duration_s: dur
+            duration_s: j_f64_field(row, "lap_duration") ?? 0.0
             sector1_s: j_f64_field(row, "duration_sector_1") ?? 0.0
             sector2_s: j_f64_field(row, "duration_sector_2") ?? 0.0
             sector3_s: j_f64_field(row, "duration_sector_3") ?? 0.0
             is_pit_out: j_bool_field(row, "is_pit_out_lap")
             is_pit_in: j_bool_field(row, "is_pit_in_lap")
-        })
+        }
+        let key = "$drv_num|$lap_num"
+        if key_to_idx.lookup(key) is .Some(idx) {
+            let prev = out[idx]
+            let merged = F1LapPoint {
+                driver_number: drv_num
+                lap_number: lap_num
+                duration_s: if pt.duration_s > 0.0 { pt.duration_s } else { prev.duration_s }
+                sector1_s: if pt.sector1_s > 0.0 { pt.sector1_s } else { prev.sector1_s }
+                sector2_s: if pt.sector2_s > 0.0 { pt.sector2_s } else { prev.sector2_s }
+                sector3_s: if pt.sector3_s > 0.0 { pt.sector3_s } else { prev.sector3_s }
+                is_pit_out: prev.is_pit_out || pt.is_pit_out
+                is_pit_in: prev.is_pit_in || pt.is_pit_in
+            }
+            out[idx] = merged
+        } else {
+            key_to_idx.insert(key, out.len())
+            out.push(pt)
+        }
+    }
+    out.sort_by { a, b =>
+        if a.driver_number < b.driver_number {
+            .Less
+        } else if a.driver_number > b.driver_number {
+            .Greater
+        } else if a.lap_number < b.lap_number {
+            .Less
+        } else if a.lap_number > b.lap_number {
+            .Greater
+        } else {
+            .Equal
+        }
     }
     out
+}
+
+/// Backfills open tyre stints (`lap_end == 0`) using the next stint start or the driver's
+/// maximum recorded `lap_number` in `laps`.
+pub fn backfill_open_stint_ends(mut stints: Vec<F1Stint>, laps: [F1LapPoint]) {
+    let max_laps: Map<u64, u64> = Map.new()
+    for l in laps {
+        let prev = max_laps.lookup(l.driver_number) ?? 0u64
+        if l.lap_number > prev {
+            max_laps.insert(l.driver_number, l.lap_number)
+        }
+    }
+
+    let n = stints.len()
+    for i in 0u64..n {
+        if stints[i].lap_end != 0u64 { continue }
+        let dnum = stints[i].driver_number
+        let snum = stints[i].stint_number
+        let lstart = stints[i].lap_start
+
+        let next_start: u64 = 0u64
+        for j in 0u64..n {
+            if i == j { continue }
+            if stints[j].driver_number == dnum
+                && stints[j].stint_number > snum
+                && stints[j].lap_start > lstart
+            {
+                if next_start == 0u64 || stints[j].lap_start < next_start {
+                    next_start = stints[j].lap_start
+                }
+            }
+        }
+
+        if next_start > 1u64 {
+            stints[i].lap_end = next_start - 1u64
+        } else if max_laps.lookup(dnum) is .Some(ml) && ml > 0u64 && ml >= lstart {
+            stints[i].lap_end = ml
+        }
+    }
 }
 
 /// Parses OpenF1 `/stints` array JSON.

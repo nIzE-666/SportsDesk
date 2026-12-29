@@ -5,13 +5,25 @@ pub const FORCE_MIN_AGE_MS: i64 = 5_000
 
 /// OpenF1 minimum spacing between consecutive requests (500ms).
 pub const OPENF1_MIN_SPACING_MS: i64 = 500
+pub const OPENF1_MIN_SPACING_NS: u64 = 500_000_000
 
 /// OpenF1 sliding window request limit (30 requests per 60 seconds).
 pub const OPENF1_WINDOW_MS: i64 = 60_000
+pub const OPENF1_WINDOW_NS: u64 = 60_000_000_000
 pub const OPENF1_MAX_PER_WINDOW: u64 = 30
 
 /// Maximum recent sanitized error records retained in `ApiBridge`.
 pub const MAX_BRIDGE_DIAGNOSTICS: u64 = 32
+
+/// Circuit breaker thresholds and backoff bounds.
+pub const CIRCUIT_FAILURE_THRESHOLD: u32 = 3
+pub const CIRCUIT_MIN_BACKOFF_MS: i64 = 5_000
+pub const CIRCUIT_MAX_BACKOFF_MS: i64 = 300_000
+
+/// Per-tier HTTP request timeouts.
+pub const TIMEOUT_LIVE_MS: u32 = 5_000
+pub const TIMEOUT_DETAIL_MS: u32 = 8_000
+pub const TIMEOUT_BULK_MS: u32 = 20_000
 
 /// Upstream HTTP API providers allowed by SportsDesk.
 @derive(std.Json, Copy, Eq, Show)
@@ -41,7 +53,7 @@ pub fn ApiSource.base_url(s: ApiSource) -> str {
     match s {
         .Pitch => "https://api.pitchapi.dev/v1/"
         .LiveScore => "https://prod-public-api.livescore.com/v1/api/app/"
-        .Espn => "https://site.api.espn.com/apis/site/v2/sports/soccer/"
+        .Espn => "https://site.web.api.espn.com/apis/site/v2/sports/soccer/"
         .SportScore => "https://sportscore.com/api/widget/"
         .Jolpica => "https://api.jolpi.ca/ergast/f1/"
         .OpenF1 => "https://api.openf1.org/v1/"
@@ -71,13 +83,14 @@ pub struct ApiFailure {
     pub retryable: bool = false
 }
 
-/// Reply returned by `ApiBridge.fetch`, including stale-cache fallback metadata.
+/// Reply returned by `ApiBridge.fetch`, including stale-cache fallback and 304/hash-match metadata.
 @derive(std.Json, Eq, Show)
 pub struct ApiReply {
     pub payload: str
     pub source: ApiSource
     pub fetched_at_ms: i64
     pub stale: bool = false
+    pub not_modified: bool = false
     pub failure: Option<ApiFailure> = .None
 }
 
@@ -91,22 +104,140 @@ pub struct ApiDiagnosticEntry {
     pub status: u32 = 0
 }
 
-/// Stateful API bridge managing OpenF1 rate limiting and sanitized diagnostics.
+/// Per-provider circuit breaker state.
+@derive(std.Json, Copy, Eq, Show)
+pub enum CircuitState {
+    Closed
+    Open
+    HalfOpen
+}
+
+/// Per-provider circuit breaker record tracked inside `ApiBridge`.
+@derive(std.Json, Eq, Show)
+pub struct ProviderCircuit {
+    pub source: ApiSource
+    pub state: CircuitState = .Closed
+    pub consecutive_failures: u32 = 0
+    pub open_until_ms: i64 = 0
+    pub backoff_ms: i64 = 5_000
+    pub last_status: u32 = 0
+    pub last_reason: str = ""
+    pub is_auth_blocked: bool = false
+}
+
+/// Stateful API bridge managing monotonic OpenF1 rate limiting, per-provider circuits,
+/// PitchAPI `/live` capability latching, and sanitized diagnostics.
 pub struct ApiBridge {
     pub last_openf1_ms: i64 = 0
     pub openf1_window_ms: Vec<i64> = []
+    pub last_openf1_mono_ns: u64 = 0
+    pub openf1_window_mono_ns: Vec<u64> = []
     pub recent_errors: Vec<ApiDiagnosticEntry> = []
     pub source_last_ok_ms: Vec<(str, i64)> = []
     pub source_last_err: Vec<(str, str)> = []
+    pub circuits: Vec<ProviderCircuit> = []
+    pub pitch_live_unsupported: bool = false
+    pub pitch_live_key_hash: str = ""
 }
 
-/// Creates a fresh `ApiBridge`.
+/// Creates a fresh `ApiBridge` with closed circuits for all 6 upstream providers.
 pub fn ApiBridge.new() -> ApiBridge {
-    ApiBridge {}
+    ApiBridge {
+        circuits: [
+            ProviderCircuit { source: .Pitch }
+            ProviderCircuit { source: .LiveScore }
+            ProviderCircuit { source: .Espn }
+            ProviderCircuit { source: .SportScore }
+            ProviderCircuit { source: .Jolpica }
+            ProviderCircuit { source: .OpenF1 }
+        ]
+    }
 }
 
 // ---------------------------------------------------------------------------
-// Path Security & LiveScore Strict Allowlist Grammar (2.3.0 Parity)
+// 64-bit FNV-1a Hashing & HTTP Cache-Control Helpers
+// ---------------------------------------------------------------------------
+
+@overflow(wrap)
+priv fn fnv1a_64_bytes_raw(bytes: [u8]) -> u64 {
+    let h: u64 = 0xcbf29ce484222325u64
+    let prime: u64 = 0x00000100000001b3u64
+    for i in 0u64..bytes.len() {
+        h = h ^ bytes[i].to_u64()
+        h = h * prime
+    }
+    h
+}
+
+priv fn u64_to_hex16(h: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(16)
+    for i in 0u64..16u64 {
+        let shift = (15u64 - i) * 4u64
+        let nib = ((h >> shift) & 0x0Fu64).to_u8()
+        let ch: u8 = if nib < 10u8 { '0' + nib } else { 'a' + (nib - 10u8) }
+        out.push_byte(ch)
+    }
+    out.into_str() ?? "0000000000000000"
+}
+
+priv fn fnv1a_64_bytes_hex(bytes: [u8]) -> str {
+    u64_to_hex16(fnv1a_64_bytes_raw(bytes))
+}
+
+/// Computes the 16-char lowercase hexadecimal 64-bit FNV-1a hash of UTF-8 text `s`.
+pub fn fnv1a_64_hex(s: str) -> str {
+    let raw = std.bytes.of_str(s)
+    fnv1a_64_bytes_hex(raw.view_of())
+}
+
+/// Extracts `max-age=N` (in seconds) from an HTTP `Cache-Control` header value.
+pub fn parse_cache_control_max_age_s(cc: str) -> Option<i64> {
+    let trimmed = cc.trim()
+    if trimmed.is_empty() {
+        return .None
+    }
+    let parts = trimmed.split(",")
+    for part in parts {
+        let dir = sportsdesk.domain.ascii_lower(part.trim())
+        if dir.starts_with("max-age=") {
+            let val_v: view str = dir[8..]
+            let val = val_v.to_owned().trim()
+            let clean = if val.len() >= 2 && val.byte(0) == '"' && val.byte(val.len() - 1) == '"' {
+                let inner_v: view str = val[1..(val.len() - 1)]
+                inner_v.to_owned().trim()
+            } else {
+                val
+            }
+            if is_ascii_digits(clean) {
+                if (try std.num.parse_i64(clean)).ok() is .Some(n) {
+                    if n >= 0 {
+                        return .Some(n)
+                    }
+                }
+            }
+        }
+    }
+    .None
+}
+
+priv fn compute_effective_ttl_ms(
+    default_ttl_ms: i64,
+    cache_control: str,
+    age_s: i64,
+) -> (i64, i64) {
+    if parse_cache_control_max_age_s(cache_control) is .Some(max_age_s) {
+        let safe_age: i64 = if age_s > 0 { age_s } else { 0 }
+        let rem_s: i64 = if max_age_s > safe_age { max_age_s - safe_age } else { 0 }
+        let clamped_s: i64 = if rem_s > 86_400 { 86_400 } else { rem_s }
+        let server_ttl_ms = clamped_s * 1_000
+        let eff_ttl = if server_ttl_ms > default_ttl_ms { default_ttl_ms } else { server_ttl_ms }
+        return (eff_ttl, server_ttl_ms)
+    }
+    (default_ttl_ms, 0)
+}
+
+// ---------------------------------------------------------------------------
+// Path Security, URL Builder & LiveScore Strict Allowlist Grammar
 // ---------------------------------------------------------------------------
 
 priv fn is_ascii_digits(s: str) -> bool {
@@ -149,6 +280,21 @@ priv fn valid_livescore_slug(s: str) -> bool {
     true
 }
 
+priv fn valid_espn_standings_slug(s: str) -> bool {
+    if s.is_empty() || s.len() > 64 { return false }
+    if s.starts_with(".") || s.ends_with(".") || s.contains("..") { return false }
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        let ok = (b >= 'a' && b <= 'z')
+            || (b >= '0' && b <= '9')
+            || b == '.'
+            || b == '-'
+            || b == '_'
+        if !ok { return false }
+    }
+    true
+}
+
 priv fn valid_livescore_event_id(s: str) -> bool {
     !s.is_empty() && s.len() <= 24 && is_ascii_digits(s)
 }
@@ -181,12 +327,37 @@ priv fn valid_livescore_path(path: str) -> bool {
     false
 }
 
+priv fn is_pitch_live_path(path: str) -> bool {
+    let q_idx = (try path.find("?")).ok() ?? path.len()
+    let path_v: view str = path[0..q_idx]
+    let p = sportsdesk.domain.ascii_lower(path_v.to_owned())
+    p.starts_with("matches/") && p.ends_with("/live")
+}
+
+/// Builds the full allowlisted HTTPS URL for `(source, path)`, routing ESPN `v2/standings/{slug}`
+/// cleanly to `https://site.web.api.espn.com/apis/v2/sports/soccer/{slug}/standings`.
+pub fn build_api_url(source: ApiSource, path: str) -> str {
+    if source is .Espn && path.starts_with("v2/standings/") {
+        let q_idx = (try path.find("?")).ok() ?? path.len()
+        let slug_v: view str = path[13..q_idx]
+        let slug = slug_v.to_owned()
+        let q_part = if q_idx < path.len() {
+            let qv: view str = path[q_idx..]
+            qv.to_owned()
+        } else {
+            ""
+        }
+        return "https://site.web.api.espn.com/apis/v2/sports/soccer/$slug/standings$q_part"
+    }
+    "${source.base_url()}$path"
+}
+
 /// Validates a relative upstream API path for `source`:
 /// - Rejects empty, `> 2048` bytes, leading `/`/`\`, URL schemes (`://` or `:` before `/`),
-///   `..`, `\`, `//`, control characters, and whitespace.
+///   `..`, `\`, `//`, `#` fragments, control characters, and whitespace.
 /// - Checks `%2e`, `%2f`, `%5c`, `%25` ONLY in the path portion before `?` so query values
 ///   such as `season=2026%2F2027` remain valid!
-/// - Enforces LiveScore's strict endpoint allowlist grammar.
+/// - Enforces LiveScore's strict endpoint allowlist grammar and strict ESPN `v2/standings/{slug}` validation.
 pub fn validate_api_path(source: ApiSource, path: str) -> bool {
     if path.is_empty() || path.len() > 2048 {
         return false
@@ -198,10 +369,10 @@ pub fn validate_api_path(source: ApiSource, path: str) -> bool {
         return false
     }
 
-    // Reject control characters and whitespace anywhere in the path.
+    // Reject control characters, whitespace, and `#` fragment smuggling anywhere in the path.
     for i in 0u64..path.len() {
         let b = path.byte(i)
-        if b <= 32 || b == 127 {
+        if b <= 32 || b == 127 || b == '#' {
             return false
         }
     }
@@ -232,11 +403,23 @@ pub fn validate_api_path(source: ApiSource, path: str) -> bool {
     if source is .LiveScore {
         return valid_livescore_path(path)
     }
+    if source is .Espn {
+        if path_only == "scorepanel" {
+            return true
+        }
+        if path_only.starts_with("v2/standings/") {
+            let slug_v: view str = path_only[13..]
+            return valid_espn_standings_slug(slug_v.to_owned())
+        }
+    }
     true
 }
 
-/// Returns SportsDesk 2.3.0-compatible cache TTL in milliseconds for `(source, path)`.
+/// Returns cache TTL in milliseconds for `(source, path)`.
 pub fn cache_ttl_ms(source: ApiSource, path: str) -> i64 {
+    let q_idx = (try path.find("?")).ok() ?? path.len()
+    let path_v: view str = path[0..q_idx]
+    let p_only = sportsdesk.domain.ascii_lower(path_v.to_owned())
     let p = sportsdesk.domain.ascii_lower(path)
     match source {
         .LiveScore => {
@@ -255,7 +438,7 @@ pub fn cache_ttl_ms(source: ApiSource, path: str) -> i64 {
             }
         }
         .Espn => {
-            if p.contains("/summary") {
+            if p.contains("/summary") || p_only == "scorepanel" {
                 15_000
             } else if p.contains("scoreboard") || p.contains("matches") {
                 20_000
@@ -275,7 +458,13 @@ pub fn cache_ttl_ms(source: ApiSource, path: str) -> i64 {
         .Jolpica => 900_000
         .OpenF1 => 86_400_000
         .Pitch => {
-            if p.starts_with("matches/") || p.starts_with("date/") {
+            if p_only.starts_with("matches/") && p_only.ends_with("/live") {
+                10_000
+            } else if p_only.starts_with("matches/") && p_only.ends_with("/h2h") {
+                86_400_000
+            } else if p_only.starts_with("matches/") && p_only.ends_with("/shots") {
+                3_600_000
+            } else if p.starts_with("matches/") || p.starts_with("date/") {
                 60_000
             } else {
                 300_000
@@ -284,12 +473,101 @@ pub fn cache_ttl_ms(source: ApiSource, path: str) -> i64 {
     }
 }
 
+/// Returns per-tier HTTP timeout in milliseconds:
+/// - `5_000` ms for live feeds
+/// - `8_000` ms for match detail / summary / standings
+/// - `20_000` ms for bulk / season / F1 endpoints
+pub fn request_timeout_ms(source: ApiSource, path: str) -> u32 {
+    let q_idx = (try path.find("?")).ok() ?? path.len()
+    let path_v: view str = path[0..q_idx]
+    let p_only = sportsdesk.domain.ascii_lower(path_v.to_owned())
+    match source {
+        .LiveScore => {
+            if p_only.starts_with("live/") || p_only.starts_with("scoreboard/") {
+                TIMEOUT_LIVE_MS
+            } else if p_only.starts_with("incidents/")
+                || p_only.starts_with("statistics/")
+                || p_only.starts_with("lineups/")
+            {
+                TIMEOUT_DETAIL_MS
+            } else {
+                TIMEOUT_BULK_MS
+            }
+        }
+        .Espn => {
+            if p_only == "scorepanel" || p_only.ends_with("/scoreboard") {
+                TIMEOUT_LIVE_MS
+            } else {
+                TIMEOUT_DETAIL_MS
+            }
+        }
+        .Pitch => {
+            if p_only.starts_with("matches/") && p_only.ends_with("/live") {
+                TIMEOUT_LIVE_MS
+            } else if p_only.starts_with("matches/") {
+                TIMEOUT_DETAIL_MS
+            } else {
+                TIMEOUT_BULK_MS
+            }
+        }
+        .SportScore => {
+            if p_only.contains("standing") {
+                TIMEOUT_DETAIL_MS
+            } else {
+                TIMEOUT_BULK_MS
+            }
+        }
+        .Jolpica | .OpenF1 => TIMEOUT_BULK_MS
+    }
+}
+
 // ---------------------------------------------------------------------------
-// OpenF1 Rate Limiter & Sanitized Diagnostics
+// Monotonic OpenF1 Rate Limiter
 // ---------------------------------------------------------------------------
 
-/// Computes how many milliseconds must elapse before the next OpenF1 request is permitted
-/// under the 500ms spacing and 30 requests / 60 seconds limits.
+/// Computes monotonic nanoseconds remaining before the next OpenF1 request is permitted
+/// under the 500ms spacing and 30 requests / 60 seconds sliding window.
+/// Immune to wall-clock NTP jumps because it depends strictly on monotonic `now_ns`.
+pub fn ApiBridge.openf1_wait_ns(mut b: ApiBridge, now_ns: u64) -> u64 {
+    let kept: Vec<u64> = []
+    for ts in b.openf1_window_mono_ns {
+        if now_ns >= ts && (now_ns - ts) < OPENF1_WINDOW_NS {
+            kept.push(ts)
+        }
+    }
+    b.openf1_window_mono_ns = kept
+
+    let spacing_wait: u64 = if b.last_openf1_mono_ns > 0u64 {
+        if now_ns >= b.last_openf1_mono_ns {
+            let elapsed = now_ns - b.last_openf1_mono_ns
+            if elapsed < OPENF1_MIN_SPACING_NS {
+                OPENF1_MIN_SPACING_NS - elapsed
+            } else {
+                0u64
+            }
+        } else {
+            OPENF1_MIN_SPACING_NS
+        }
+    } else {
+        0u64
+    }
+
+    let window_wait: u64 = if b.openf1_window_mono_ns.len() >= OPENF1_MAX_PER_WINDOW {
+        let oldest = b.openf1_window_mono_ns[0]
+        if now_ns >= oldest && (now_ns - oldest) < OPENF1_WINDOW_NS {
+            OPENF1_WINDOW_NS - (now_ns - oldest)
+        } else {
+            0u64
+        }
+    } else {
+        0u64
+    }
+
+    if spacing_wait > window_wait { spacing_wait } else { window_wait }
+}
+
+/// Computes wall-clock milliseconds remaining before the next OpenF1 request is permitted
+/// (used in stateless `Clock.Fixed` tests where `std.sys.Clock.now() == 0`).
 pub fn ApiBridge.openf1_wait_ms(mut b: ApiBridge, now_ms: i64) -> i64 {
     let kept: Vec<i64> = []
     for ts in b.openf1_window_ms {
@@ -324,6 +602,182 @@ pub fn ApiBridge.openf1_wait_ms(mut b: ApiBridge, now_ms: i64) -> i64 {
         0
     }
     if spacing_wait > window_wait { spacing_wait } else { window_wait }
+}
+
+/// Returns the wait in milliseconds using the monotonic `std.sys.Clock.now()` when active,
+/// falling back to wall-clock `openf1_wait_ms` only under stateless `Clock.Fixed` (`now() == 0`).
+pub fn ApiBridge.openf1_wait_current_ms(
+    mut b: ApiBridge,
+    now_ms: i64,
+) -> i64 needs { std.sys.Clock } {
+    let mono_ns = std.sys.Clock.now()
+    if mono_ns > 0u64 || b.last_openf1_mono_ns > 0u64 {
+        let wait_ns = b.openf1_wait_ns(mono_ns)
+        if wait_ns == 0u64 {
+            0
+        } else {
+            ((wait_ns + 999_999u64) / 1_000_000u64).to_i64()
+        }
+    } else {
+        b.openf1_wait_ms(now_ms)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Per-Provider Circuit Breaker & Sanitized Diagnostics
+// ---------------------------------------------------------------------------
+
+priv fn ensure_circuit_idx(mut b: ApiBridge, source: ApiSource) -> u64 {
+    for i in 0u64..b.circuits.len() {
+        if b.circuits[i].source == source {
+            return i
+        }
+    }
+    let idx = b.circuits.len()
+    b.circuits.push(ProviderCircuit { source })
+    idx
+}
+
+/// Returns a snapshot of the `ProviderCircuit` for `source`.
+pub fn ApiBridge.circuit_for(b: ApiBridge, source: ApiSource) -> ProviderCircuit {
+    for c in b.circuits {
+        if c.source == source {
+            return c.clone()
+        }
+    }
+    ProviderCircuit { source }
+}
+
+/// Returns true iff `source`'s circuit is currently `Open` and not yet due for a `HalfOpen` probe.
+pub fn ApiBridge.is_circuit_open(b: ApiBridge, source: ApiSource, now_ms: i64) -> bool {
+    let c = b.circuit_for(source)
+    if !(c.state is .Open) {
+        return false
+    }
+    if now_ms >= c.open_until_ms {
+        return false
+    }
+    // Guard against huge backward clock jumps stranding a circuit indefinitely.
+    if c.open_until_ms - now_ms > CIRCUIT_MAX_BACKOFF_MS + 60_000 {
+        return false
+    }
+    true
+}
+
+priv fn circuit_check_and_transition(mut b: ApiBridge, source: ApiSource, now_ms: i64) -> bool {
+    let idx = ensure_circuit_idx(mut b, source)
+    match b.circuits[idx].state {
+        .Closed | .HalfOpen => true
+        .Open => {
+            let overdue = now_ms >= b.circuits[idx].open_until_ms
+                || (b.circuits[idx].open_until_ms - now_ms > CIRCUIT_MAX_BACKOFF_MS + 60_000)
+            if overdue {
+                b.circuits[idx].state = .HalfOpen
+                true
+            } else {
+                false
+            }
+        }
+    }
+}
+
+priv fn circuit_record_success(mut b: ApiBridge, source: ApiSource) {
+    let idx = ensure_circuit_idx(mut b, source)
+    b.circuits[idx].state = .Closed
+    b.circuits[idx].consecutive_failures = 0
+    b.circuits[idx].open_until_ms = 0
+    b.circuits[idx].backoff_ms = CIRCUIT_MIN_BACKOFF_MS
+    b.circuits[idx].last_status = 0
+    b.circuits[idx].last_reason = ""
+    b.circuits[idx].is_auth_blocked = false
+}
+
+priv fn circuit_record_failure(
+    mut b: ApiBridge,
+    f: ApiFailure,
+    retry_after_s: i64,
+    now_ms: i64,
+) {
+    let idx = ensure_circuit_idx(mut b, f.source)
+    let is_immediate_open = f.status == 403 || f.status == 429 || (f.kind is .RateLimited)
+    let is_transient = match f.kind {
+        .Timeout | .Network => true
+        .Upstream => f.status == 0 || f.status >= 500
+        _ => false
+    }
+    if !is_immediate_open && !is_transient {
+        return
+    }
+
+    b.circuits[idx].consecutive_failures += 1
+    b.circuits[idx].last_status = f.status
+    b.circuits[idx].last_reason = failure_user_message(f.kind)
+
+    if is_immediate_open {
+        let base_delay = if retry_after_s > 0 {
+            if retry_after_s > 300 { CIRCUIT_MAX_BACKOFF_MS } else { retry_after_s * 1_000 }
+        } else {
+            b.circuits[idx].backoff_ms
+        }
+        let clamped_delay = if base_delay > CIRCUIT_MAX_BACKOFF_MS {
+            CIRCUIT_MAX_BACKOFF_MS
+        } else if base_delay <= 0 {
+            CIRCUIT_MIN_BACKOFF_MS
+        } else {
+            base_delay
+        }
+        b.circuits[idx].state = .Open
+        b.circuits[idx].open_until_ms = now_ms + clamped_delay
+        b.circuits[idx].is_auth_blocked = f.status == 403
+        let next_bo = b.circuits[idx].backoff_ms * 2
+        b.circuits[idx].backoff_ms = if next_bo > CIRCUIT_MAX_BACKOFF_MS { CIRCUIT_MAX_BACKOFF_MS } else { next_bo }
+        return
+    }
+
+    // Transient failure: open after 3 consecutive failures or immediately on a failed HalfOpen probe.
+    if (b.circuits[idx].state is .HalfOpen) || b.circuits[idx].consecutive_failures >= CIRCUIT_FAILURE_THRESHOLD {
+        let delay = if b.circuits[idx].backoff_ms < CIRCUIT_MIN_BACKOFF_MS {
+            CIRCUIT_MIN_BACKOFF_MS
+        } else if b.circuits[idx].backoff_ms > CIRCUIT_MAX_BACKOFF_MS {
+            CIRCUIT_MAX_BACKOFF_MS
+        } else {
+            b.circuits[idx].backoff_ms
+        }
+        b.circuits[idx].state = .Open
+        b.circuits[idx].open_until_ms = now_ms + delay
+        let next_bo = delay * 2
+        b.circuits[idx].backoff_ms = if next_bo > CIRCUIT_MAX_BACKOFF_MS { CIRCUIT_MAX_BACKOFF_MS } else { next_bo }
+    }
+}
+
+/// Resets all transient (non-auth-blocked) open circuits, e.g. after Windows sleep/resume.
+pub fn ApiBridge.reset_transient_circuits(mut b: ApiBridge) {
+    for i in 0u64..b.circuits.len() {
+        if !b.circuits[i].is_auth_blocked {
+            b.circuits[i].state = .Closed
+            b.circuits[i].consecutive_failures = 0
+            b.circuits[i].open_until_ms = 0
+            b.circuits[i].backoff_ms = CIRCUIT_MIN_BACKOFF_MS
+            b.circuits[i].last_status = 0
+            b.circuits[i].last_reason = ""
+        }
+    }
+}
+
+/// Resets the per-key PitchAPI `/matches/{id}/live` capability latch and Pitch auth circuit.
+pub fn ApiBridge.reset_pitch_live_latch(mut b: ApiBridge) {
+    b.pitch_live_unsupported = false
+    b.pitch_live_key_hash = ""
+    let idx = ensure_circuit_idx(mut b, .Pitch)
+    if b.circuits[idx].is_auth_blocked {
+        b.circuits[idx].state = .Closed
+        b.circuits[idx].consecutive_failures = 0
+        b.circuits[idx].open_until_ms = 0
+        b.circuits[idx].backoff_ms = CIRCUIT_MIN_BACKOFF_MS
+        b.circuits[idx].last_status = 0
+        b.circuits[idx].last_reason = ""
+        b.circuits[idx].is_auth_blocked = false
+    }
 }
 
 priv fn failure_user_message(kind: ApiFailureKind) -> str {
@@ -392,6 +846,7 @@ pub fn ApiBridge.record_error(mut b: ApiBridge, f: ApiFailure, now_ms: i64) {
 
 /// Records a successful fetch for `source` at `now_ms`.
 pub fn ApiBridge.record_ok(mut b: ApiBridge, source: ApiSource, now_ms: i64) {
+    circuit_record_success(mut b, source)
     let src_name = source.as_str()
     let found = for i in 0u64..b.source_last_ok_ms.len() {
         if b.source_last_ok_ms[i].0 == src_name {
@@ -414,7 +869,8 @@ pub fn ApiBridge.record_ok(mut b: ApiBridge, source: ApiSource, now_ms: i64) {
     b.source_last_err = kept_err
 }
 
-/// Builds a `SourceHealth` list across all 6 upstream sources for `DiagnosticsSnapshot`.
+/// Builds a `SourceHealth` list across all 6 upstream sources for `DiagnosticsSnapshot`,
+/// including active `ProviderCircuit` state.
 pub fn ApiBridge.source_health_list(
     b: ApiBridge,
     cache_counts: Vec<(str, u64)>,
@@ -435,11 +891,30 @@ pub fn ApiBridge.source_health_list(
         for p in cache_counts {
             if p.0 == name { count = p.1; break }
         }
+        let circ = b.circuit_for(src)
+        let eff_err = match circ.state {
+            .Closed => last_err
+            .Open => {
+                if !last_err.is_empty() {
+                    "[пауза провайдера] $last_err"
+                } else {
+                    "[пауза провайдера] Повторная попытка отложена."
+                }
+            }
+            .HalfOpen => {
+                if !last_err.is_empty() {
+                    "[проверка провайдера] $last_err"
+                } else {
+                    "[проверка провайдера]"
+                }
+            }
+        }
+        let is_ok = eff_err.is_empty() && (circ.state is .Closed)
         out.push(sportsdesk.domain.SourceHealth {
             source: name
-            ok: last_err.is_empty()
+            ok: is_ok
             last_ok_ms: last_ok
-            last_error: last_err
+            last_error: eff_err
             cache_entries: count
         })
     }
@@ -464,11 +939,14 @@ priv fn should_fallback_stale(kind: ApiFailureKind) -> bool {
 }
 
 /// Fetches a JSON endpoint from `source` at relative `path` through `CacheDb` and `NetClient`:
-/// 1. Validates `path` against traversal & source grammar.
+/// 1. Validates `path` against traversal, `#` smuggling, and source grammar.
 /// 2. Serves fresh cache hits (respecting 5s throttle on `force: true`).
-/// 3. Attaches DPAPI `x-api-key` for `Pitch` (fails `.MissingKey` if absent).
-/// 4. Enforces OpenF1 rate limits (>=500ms spacing, <=30 req/min).
-/// 5. Caches HTTP 200 JSON responses and falls back to stale cache (<=24h) on transient errors.
+/// 3. Enforces per-provider `ProviderCircuit` and PitchAPI `/matches/{id}/live` 403 latch.
+/// 4. Attaches DPAPI `x-api-key` for `Pitch` and conditional `If-None-Match` / `If-Modified-Since`.
+/// 5. Enforces monotonic OpenF1 rate limits (>=500ms spacing, <=30 req/min).
+/// 6. Handles Layer-A HTTP `304` and Layer-B 64-bit FNV-1a unchanged body hash via `touch_cache`
+///    (returning `not_modified: true`), respects `Cache-Control: max-age` / `Age`, stores metadata
+///    via `put_cache_meta`, and falls back to stale cache (<=24h) on transient errors.
 pub fn ApiBridge.fetch(
     mut bridge: ApiBridge,
     mut cache: CacheDb,
@@ -498,10 +976,13 @@ pub fn ApiBridge.fetch(
                 source
                 fetched_at_ms: entry.fetched_at
                 stale: false
+                not_modified: false
                 failure: .None
             }
         }
     }
+
+    let is_pitch_live = (source is .Pitch) && is_pitch_live_path(path)
 
     // Read PitchAPI secret before hitting the network (never cached in SQLite or logged).
     let headers: Vec<sportsdesk.win32.NetHeader> = [
@@ -532,49 +1013,205 @@ pub fn ApiBridge.fetch(
             bridge.record_error(f, now_ms)
             fail f
         }
+        let kh = fnv1a_64_hex(trimmed_key)
+        if bridge.pitch_live_key_hash != kh {
+            bridge.pitch_live_key_hash = kh
+            bridge.pitch_live_unsupported = false
+            let pidx = ensure_circuit_idx(mut bridge, .Pitch)
+            if bridge.circuits[pidx].is_auth_blocked {
+                circuit_record_success(mut bridge, .Pitch)
+            }
+        }
+        if is_pitch_live && bridge.pitch_live_unsupported {
+            fail make_failure(source, .Unauthorized, 403)
+        }
         headers.push(sportsdesk.win32.NetHeader { name: "x-api-key", value: trimmed_key })
     }
 
-    // OpenF1 rate-limit enforcement.
-    if source is .OpenF1 {
-        let wait = bridge.openf1_wait_ms(now_ms)
-        if wait > 0 {
-            let f = make_failure(source, .RateLimited, 429)
-            bridge.record_error(f, now_ms)
+    // Per-provider circuit breaker gate (fast-fail when Open; allows single HalfOpen probe on expiry).
+    if !circuit_check_and_transition(mut bridge, source, now_ms) {
+        let circ = bridge.circuit_for(source)
+        let c_kind: ApiFailureKind = if circ.is_auth_blocked {
+            .Unauthorized
+        } else if circ.last_status == 429 {
+            .RateLimited
+        } else {
+            .Upstream
+        }
+        let f = make_failure(source, c_kind, circ.last_status)
+        if should_fallback_stale(f.kind) {
             if cached is .Some(entry) {
                 return ApiReply {
                     payload: entry.payload.clone()
                     source
                     fetched_at_ms: entry.fetched_at
                     stale: true
+                    not_modified: false
                     failure: .Some(f)
                 }
             }
-            fail f
         }
-        bridge.last_openf1_ms = now_ms
-        bridge.openf1_window_ms.push(now_ms)
+        fail f
+    }
+
+    // Layer-A Conditional GET validators from cached entry.
+    if cached is .Some(entry) && !entry.payload.is_empty() {
+        let et = entry.etag.trim()
+        if !et.is_empty() {
+            headers.push(sportsdesk.win32.NetHeader { name: "If-None-Match", value: et })
+        }
+        let lm = entry.last_modified.trim()
+        if !lm.is_empty() {
+            headers.push(sportsdesk.win32.NetHeader { name: "If-Modified-Since", value: lm })
+        }
+    }
+
+    // OpenF1 monotonic rate-limit enforcement (falls back to wall-clock only under Clock.Fixed).
+    let openf1_used_mono = false
+    let openf1_mono_start: u64 = 0u64
+    if source is .OpenF1 {
+        let mono_now = std.sys.Clock.now()
+        if mono_now > 0u64 || bridge.last_openf1_mono_ns > 0u64 {
+            let wait_ns = bridge.openf1_wait_ns(mono_now)
+            if wait_ns > 0u64 {
+                let f = make_failure(source, .RateLimited, 429)
+                bridge.record_error(f, now_ms)
+                if cached is .Some(entry) {
+                    return ApiReply {
+                        payload: entry.payload.clone()
+                        source
+                        fetched_at_ms: entry.fetched_at
+                        stale: true
+                        not_modified: false
+                        failure: .Some(f)
+                    }
+                }
+                fail f
+            }
+            openf1_used_mono = true
+            openf1_mono_start = mono_now
+            bridge.last_openf1_mono_ns = mono_now
+            bridge.openf1_window_mono_ns.push(mono_now)
+        } else {
+            let wait = bridge.openf1_wait_ms(now_ms)
+            if wait > 0 {
+                let f = make_failure(source, .RateLimited, 429)
+                bridge.record_error(f, now_ms)
+                if cached is .Some(entry) {
+                    return ApiReply {
+                        payload: entry.payload.clone()
+                        source
+                        fetched_at_ms: entry.fetched_at
+                        stale: true
+                        not_modified: false
+                        failure: .Some(f)
+                    }
+                }
+                fail f
+            }
+            bridge.last_openf1_ms = now_ms
+            bridge.openf1_window_ms.push(now_ms)
+        }
     }
 
     let req = sportsdesk.win32.NetRequest {
         method: "GET"
-        url: "${source.base_url()}$path"
+        url: build_api_url(source, path)
         headers
         body: []
-        timeout_ms: 20000
+        timeout_ms: request_timeout_ms(source, path)
         max_bytes: 12582912
         allow_http: false
     }
 
     let net_res = try sportsdesk.win32.NetClient.request(req)
+    if openf1_used_mono {
+        let mono_done = std.sys.Clock.now()
+        bridge.last_openf1_mono_ns = if mono_done > openf1_mono_start { mono_done } else { openf1_mono_start }
+    }
+
+    let default_ttl = cache_ttl_ms(source, path)
+    let retry_after_s: i64 = -1
+    let skip_circuit_trip = false
     let failure_opt: Option<ApiFailure> = match move net_res {
         .Ok(resp) => {
-            if resp.status >= 200 && resp.status <= 299 {
+            retry_after_s = resp.retry_after_s
+            if resp.status == 304 {
+                if cached is .Some(entry) && !entry.payload.is_empty() {
+                    let (eff_ttl, server_ttl_ms) = compute_effective_ttl_ms(
+                        default_ttl,
+                        resp.cache_control,
+                        resp.age_s,
+                    )
+                    let touched = (try cache.touch_cache(
+                        src_name,
+                        path,
+                        now_ms,
+                        eff_ttl,
+                        resp.etag,
+                        resp.last_modified,
+                        server_ttl_ms,
+                    )).is_ok()
+                    let _ = touched
+                    bridge.record_ok(source, now_ms)
+                    return ApiReply {
+                        payload: entry.payload.clone()
+                        source
+                        fetched_at_ms: now_ms
+                        stale: false
+                        not_modified: true
+                        failure: .None
+                    }
+                }
+                .Some(make_failure(source, .Upstream, 304))
+            } else if resp.status >= 200 && resp.status <= 299 {
+                // Layer-B 64-bit FNV-1a raw body hash BEFORE UTF-8 / JSON parse and WAL blob rewrite.
+                let body_hash = fnv1a_64_bytes_hex(resp.body.view_of())
+                let (eff_ttl, server_ttl_ms) = compute_effective_ttl_ms(
+                    default_ttl,
+                    resp.cache_control,
+                    resp.age_s,
+                )
+                if cached is .Some(entry)
+                    && !entry.body_hash.is_empty()
+                    && entry.body_hash == body_hash
+                    && !entry.payload.is_empty()
+                {
+                    let touched = (try cache.touch_cache(
+                        src_name,
+                        path,
+                        now_ms,
+                        eff_ttl,
+                        resp.etag,
+                        resp.last_modified,
+                        server_ttl_ms,
+                    )).is_ok()
+                    let _ = touched
+                    bridge.record_ok(source, now_ms)
+                    return ApiReply {
+                        payload: entry.payload.clone()
+                        source
+                        fetched_at_ms: now_ms
+                        stale: false
+                        not_modified: true
+                        failure: .None
+                    }
+                }
+
                 let text_res = try std.text.from_utf8(resp.body)
                 if text_res is .Ok(text) {
                     if is_complete_json(text) {
-                        let ttl = cache_ttl_ms(source, path)
-                        let cached_ok = (try cache.put_cache(src_name, path, text, now_ms, ttl)).is_ok()
+                        let cached_ok = (try cache.put_cache_meta(
+                            src_name,
+                            path,
+                            text,
+                            now_ms,
+                            eff_ttl,
+                            resp.etag,
+                            resp.last_modified,
+                            body_hash,
+                            server_ttl_ms,
+                        )).is_ok()
                         let _ = cached_ok
                         bridge.record_ok(source, now_ms)
                         return ApiReply {
@@ -582,11 +1219,17 @@ pub fn ApiBridge.fetch(
                             source
                             fetched_at_ms: now_ms
                             stale: false
+                            not_modified: false
                             failure: .None
                         }
                     }
                 }
                 .Some(make_failure(source, .ParseError, resp.status))
+            } else if resp.status == 403 && is_pitch_live {
+                // Free PitchAPI key plan latch: do NOT trip provider-wide circuit!
+                bridge.pitch_live_unsupported = true
+                skip_circuit_trip = true
+                .Some(make_failure(source, .Unauthorized, resp.status))
             } else if resp.status == 401 || resp.status == 403 {
                 .Some(make_failure(source, .Unauthorized, resp.status))
             } else if resp.status == 429 {
@@ -608,6 +1251,9 @@ pub fn ApiBridge.fetch(
     }
 
     let f = failure_opt ?? make_failure(source, .Upstream, 0)
+    if !skip_circuit_trip {
+        circuit_record_failure(mut bridge, f, retry_after_s, now_ms)
+    }
     bridge.record_error(f, now_ms)
 
     if should_fallback_stale(f.kind) {
@@ -617,6 +1263,7 @@ pub fn ApiBridge.fetch(
                 source
                 fetched_at_ms: entry.fetched_at
                 stale: true
+                not_modified: false
                 failure: .Some(f)
             }
         }

@@ -34,6 +34,19 @@ pub shareable extern service Win32Sys {
         mut out_status: OutU32,
         mut out_tok: OutU64,
     ) -> i32 = "sd_win32_http_request"
+    fn http_request_ex(
+        method: [u8],
+        url: [u8],
+        headers: [u8],
+        body: [u8],
+        timeout_ms: u32,
+        max_bytes: u32,
+        allow_http: u32,
+        mut out_status: OutU32,
+        mut out_tok: OutU64,
+        mut out_hdr_tok: OutU64,
+    ) -> i32 = "sd_win32_http_request_ex"
+    fn http_cancel_inflight() = "sd_win32_http_cancel_inflight"
     fn http_abort_all() = "sd_win32_http_abort_all"
 
     fn dpapi_protect(plain: [u8], mut out_tok: OutU64) -> i32 = "sd_win32_dpapi_protect"
@@ -55,12 +68,14 @@ pub shareable extern service Win32Sys {
     fn pick_folder(title: [u8], mut out_tok: OutU64) -> i32 = "sd_win32_pick_folder"
 
     fn tray_init(show_icon: u32) -> i32 = "sd_win32_tray_init"
+    fn tray_is_ready() -> u32 = "sd_win32_tray_is_ready"
     fn tray_notify(title: [u8], body: [u8]) -> i32 = "sd_win32_tray_notify"
     fn tray_poll_action() -> i32 = "sd_win32_tray_poll_action"
     fn tray_shutdown() = "sd_win32_tray_shutdown"
 
     fn play_pcm(pcm: [u8], sample_rate: u32, channels: u32) -> i32 = "sd_win32_play_pcm"
     fn ambient_start(pcm: [u8], sample_rate: u32, channels: u32, volume: f64) -> i32 = "sd_win32_ambient_start"
+    fn ambient_is_playing() -> u32 = "sd_win32_ambient_is_playing"
     fn ambient_set_volume(volume: f64) = "sd_win32_ambient_set_volume"
     fn ambient_stop() = "sd_win32_ambient_stop"
     fn audio_shutdown() = "sd_win32_audio_shutdown"
@@ -237,14 +252,188 @@ pub struct NetRequest {
     pub allow_http: bool = false
 }
 
+priv fn ascii_lower_byte(b: u8) -> u8 {
+    if b >= 'A' && b <= 'Z' {
+        b + 32
+    } else {
+        b
+    }
+}
+
+priv fn ascii_eq_ignore_case(a: str, b: str) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if ascii_lower_byte(a.byte(i)) != ascii_lower_byte(b.byte(i)) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn parse_nonneg_i64(raw: str) -> Option<i64> {
+    let t: str = raw.trim()
+    if t.is_empty() {
+        return .None
+    }
+    for i in 0..t.len() {
+        let b: u8 = t.byte(i)
+        if b < '0' || b > '9' {
+            return .None
+        }
+    }
+    let val: i64 = try {
+        std.num.parse_i64(t)?
+    } catch {
+        std.Malformed { .. } => return .None
+        std.Overflow { .. } => return .None
+    }
+    if val < 0 {
+        return .None
+    }
+    .Some(val)
+}
+
+priv fn parse_http_month(mon: str) -> Option<i64> {
+    if ascii_eq_ignore_case(mon, "Jan") { .Some(1) }
+    else if ascii_eq_ignore_case(mon, "Feb") { .Some(2) }
+    else if ascii_eq_ignore_case(mon, "Mar") { .Some(3) }
+    else if ascii_eq_ignore_case(mon, "Apr") { .Some(4) }
+    else if ascii_eq_ignore_case(mon, "May") { .Some(5) }
+    else if ascii_eq_ignore_case(mon, "Jun") { .Some(6) }
+    else if ascii_eq_ignore_case(mon, "Jul") { .Some(7) }
+    else if ascii_eq_ignore_case(mon, "Aug") { .Some(8) }
+    else if ascii_eq_ignore_case(mon, "Sep") { .Some(9) }
+    else if ascii_eq_ignore_case(mon, "Oct") { .Some(10) }
+    else if ascii_eq_ignore_case(mon, "Nov") { .Some(11) }
+    else if ascii_eq_ignore_case(mon, "Dec") { .Some(12) }
+    else { .None }
+}
+
+// Parses RFC 9110 IMF-fixdate ("Wed, 21 Oct 2015 07:28:00 GMT") to UTC Unix seconds.
+priv fn parse_http_date_epoch_s(raw: str) -> Option<i64> {
+    let t: str = raw.trim()
+    let parts: Vec<str> = t.split(" ")
+    let toks: Vec<str> = []
+    for i in 0..parts.len() {
+        let p: str = parts[i].trim()
+        if !p.is_empty() {
+            toks.push(move p)
+        }
+    }
+    if toks.len() != 6 {
+        return .None
+    }
+    if !ascii_eq_ignore_case(toks[5], "GMT") && !ascii_eq_ignore_case(toks[5], "UTC") {
+        return .None
+    }
+    let .Some(day) = parse_nonneg_i64(toks[1]) else { return .None }
+    let .Some(month) = parse_http_month(toks[2]) else { return .None }
+    let .Some(year) = parse_nonneg_i64(toks[3]) else { return .None }
+    if day < 1 || day > 31 || year < 1970 || year > 9999 {
+        return .None
+    }
+    let hms: Vec<str> = toks[4].split(":")
+    if hms.len() != 3 {
+        return .None
+    }
+    let .Some(hh) = parse_nonneg_i64(hms[0]) else { return .None }
+    let .Some(mm) = parse_nonneg_i64(hms[1]) else { return .None }
+    let .Some(ss) = parse_nonneg_i64(hms[2]) else { return .None }
+    if hh > 23 || mm > 59 || ss > 60 {
+        return .None
+    }
+    // Howard Hinnant civil-to-days algorithm (UTC, proleptic Gregorian).
+    let y: i64 = if month <= 2 { year - 1 } else { year }
+    let era: i64 = y / 400
+    let yoe: i64 = y - era * 400
+    let mp: i64 = if month > 2 { month - 3 } else { month + 9 }
+    let doy: i64 = (153 * mp + 2) / 5 + day - 1
+    let doe: i64 = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    let days: i64 = era * 146097 + doe - 719468
+    .Some(days * 86400 + hh * 3600 + mm * 60 + ss)
+}
+
+pub fn apply_response_headers(mut resp: NetResponse, raw_headers: str) {
+    if raw_headers.is_empty() {
+        return
+    }
+    let retry_raw: str = ""
+    let lines: Vec<str> = raw_headers.lines()
+    for i in 0..lines.len() {
+        let line: str = lines[i]
+        let colon_opt: Option<u64> = .None
+        for j in 0..line.len() {
+            if line.byte(j) == ':' {
+                colon_opt = .Some(j)
+                break
+            }
+        }
+        let .Some(colon) = colon_opt else {
+            continue
+        }
+        if colon == 0 {
+            continue
+        }
+        let name: str = line[0..colon].trim()
+        let val: str = line[(colon + 1)..line.len()].trim()
+        if val.is_empty() {
+            continue
+        }
+        if ascii_eq_ignore_case(name, "etag") {
+            resp.etag = move val
+        } else if ascii_eq_ignore_case(name, "last-modified") {
+            resp.last_modified = move val
+        } else if ascii_eq_ignore_case(name, "cache-control") {
+            if resp.cache_control.is_empty() {
+                resp.cache_control = move val
+            } else {
+                resp.cache_control.push(", ")
+                resp.cache_control.push(val)
+            }
+        } else if ascii_eq_ignore_case(name, "age") {
+            if parse_nonneg_i64(val) is .Some(v) {
+                resp.age_s = v
+            }
+        } else if ascii_eq_ignore_case(name, "retry-after") {
+            retry_raw = val.clone()
+            if parse_nonneg_i64(val) is .Some(v) {
+                resp.retry_after_s = v
+            }
+        } else if ascii_eq_ignore_case(name, "date") {
+            resp.date_hdr = move val
+        } else if ascii_eq_ignore_case(name, "x-ratelimit-remaining") {
+            if parse_nonneg_i64(val) is .Some(v) {
+                resp.rate_limit_remaining = v
+            }
+        }
+    }
+    if resp.retry_after_s < 0 && !retry_raw.is_empty() && !resp.date_hdr.is_empty() {
+        if parse_http_date_epoch_s(retry_raw) is .Some(retry_ep) {
+            if parse_http_date_epoch_s(resp.date_hdr) is .Some(date_ep) {
+                resp.retry_after_s = if retry_ep > date_ep { retry_ep - date_ep } else { 0 }
+            }
+        }
+    }
+}
+
 @derive(Eq, Show)
 pub struct NetResponse {
     pub status: u32
     pub body: Vec<u8>
+    pub etag: str = ""
+    pub last_modified: str = ""
+    pub cache_control: str = ""
+    pub age_s: i64 = -1
+    pub retry_after_s: i64 = -1
+    pub date_hdr: str = ""
+    pub rate_limit_remaining: i64 = -1
 }
 
 pub shareable service NetClient {
     fn request(req: NetRequest) -> NetResponse fails { NetError }
+    fn cancel_inflight()
     fn abort_all()
 }
 
@@ -256,8 +445,9 @@ pub layer NetClient.WinHttp: NetClient needs { Win32Sys } {
         let allow: u32 = if req.allow_http { 1 } else { 0 }
         let out_status = OutU32 { val: 0 }
         let out_tok = OutU64 { val: 0 }
+        let out_hdr_tok = OutU64 { val: 0 }
 
-        let rc: i32 = Win32Sys.http_request(
+        let rc: i32 = Win32Sys.http_request_ex(
             method_bs.view_of(),
             url_bs.view_of(),
             hdr_bs.view_of(),
@@ -267,12 +457,18 @@ pub layer NetClient.WinHttp: NetClient needs { Win32Sys } {
             allow,
             mut out_status,
             mut out_tok,
+            mut out_hdr_tok,
         )
 
         match rc {
-            0 => NetResponse {
-                status: out_status.val
-                body: take_token_bytes(out_tok.val)
+            0 => {
+                let raw_hdrs: str = take_token_str(out_hdr_tok.val) ?? ""
+                let resp = NetResponse {
+                    status: out_status.val
+                    body: take_token_bytes(out_tok.val)
+                }
+                apply_response_headers(mut resp, raw_hdrs)
+                resp
             }
             1 => fail .InvalidUrl
             2 => fail .Timeout
@@ -283,13 +479,17 @@ pub layer NetClient.WinHttp: NetClient needs { Win32Sys } {
         }
     }
 
+    fn cancel_inflight() {
+        Win32Sys.http_cancel_inflight()
+    }
+
     fn abort_all() {
         Win32Sys.http_abort_all()
     }
 }
 
 priv enum StubOutcome {
-    Reply { status: u32, body: Vec<u8> }
+    Reply(NetResponse)
     Fail(NetError)
 }
 
@@ -302,14 +502,18 @@ priv struct StubRoute {
 priv struct StubNetState {
     routes: Vec<StubRoute>
     calls: Vec<NetRequest>
+    cancel_count: u64
 }
 
 pub shareable service NetStubControl {
     fn stub_response(url: str, status: u32, body: Vec<u8>)
+    fn stub_response_full(url: str, resp: NetResponse)
     fn stub_text(url: str, status: u32, text: str)
     fn stub_prefix(prefix: str, status: u32, body: Vec<u8>)
+    fn stub_prefix_full(prefix: str, resp: NetResponse)
     fn stub_error(url: str, err: NetError)
     fn stub_calls() -> Vec<NetRequest>
+    fn stub_cancel_count() -> u64
     fn stub_clear()
 }
 
@@ -342,7 +546,7 @@ priv fn stub_dispatch(
         for i in 0..st.routes.len() {
             if !st.routes[i].is_prefix && st.routes[i].pattern == req.url {
                 return match st.routes[i].outcome {
-                    .Reply { status, body } => NetResponse { status, body: body.clone() }
+                    .Reply(resp) => resp.clone()
                     .Fail(err) => fail err
                 }
             }
@@ -350,7 +554,7 @@ priv fn stub_dispatch(
         for i in 0..st.routes.len() {
             if st.routes[i].is_prefix && req.url.starts_with(st.routes[i].pattern) {
                 return match st.routes[i].outcome {
-                    .Reply { status, body } => NetResponse { status, body: body.clone() }
+                    .Reply(resp) => resp.clone()
                     .Fail(err) => fail err
                 }
             }
@@ -361,10 +565,20 @@ priv fn stub_dispatch(
 
 pub layer NetClient.Stub: NetClient, NetStubControl {
     let state: std.sync.Shared<std.sync.Mutex<StubNetState>> =
-        std.sync.Shared.new_mutex<StubNetState>(StubNetState { routes: [], calls: [] })
+        std.sync.Shared.new_mutex<StubNetState>(StubNetState {
+            routes: []
+            calls: []
+            cancel_count: 0
+        })
 
     fn request(req: NetRequest) -> NetResponse fails { NetError } {
         stub_dispatch(state, req)?
+    }
+
+    fn cancel_inflight() {
+        std.sync.Shared.with_mutex(state) { mut st =>
+            st.cancel_count += 1
+        }
     }
 
     fn abort_all() {
@@ -373,19 +587,46 @@ pub layer NetClient.Stub: NetClient, NetStubControl {
 
     fn stub_response(url: str, status: u32, body: Vec<u8>) {
         std.sync.Shared.with_mutex(state) { mut st =>
-            stub_upsert_route(mut st, url, false, .Reply { status, body: body.clone() })
+            stub_upsert_route(
+                mut st,
+                url,
+                false,
+                .Reply(NetResponse { status, body: body.clone() }),
+            )
+        }
+    }
+
+    fn stub_response_full(url: str, resp: NetResponse) {
+        std.sync.Shared.with_mutex(state) { mut st =>
+            stub_upsert_route(mut st, url, false, .Reply(resp.clone()))
         }
     }
 
     fn stub_text(url: str, status: u32, text: str) {
         std.sync.Shared.with_mutex(state) { mut st =>
-            stub_upsert_route(mut st, url, false, .Reply { status, body: std.bytes.of_str(text) })
+            stub_upsert_route(
+                mut st,
+                url,
+                false,
+                .Reply(NetResponse { status, body: std.bytes.of_str(text) }),
+            )
         }
     }
 
     fn stub_prefix(prefix: str, status: u32, body: Vec<u8>) {
         std.sync.Shared.with_mutex(state) { mut st =>
-            stub_upsert_route(mut st, prefix, true, .Reply { status, body: body.clone() })
+            stub_upsert_route(
+                mut st,
+                prefix,
+                true,
+                .Reply(NetResponse { status, body: body.clone() }),
+            )
+        }
+    }
+
+    fn stub_prefix_full(prefix: str, resp: NetResponse) {
+        std.sync.Shared.with_mutex(state) { mut st =>
+            stub_upsert_route(mut st, prefix, true, .Reply(resp.clone()))
         }
     }
 
@@ -401,10 +642,17 @@ pub layer NetClient.Stub: NetClient, NetStubControl {
         }
     }
 
+    fn stub_cancel_count() -> u64 {
+        std.sync.Shared.with_mutex(state) { mut st =>
+            st.cancel_count
+        }
+    }
+
     fn stub_clear() {
         std.sync.Shared.with_mutex(state) { mut st =>
             st.routes.clear()
             st.calls.clear()
+            st.cancel_count = 0
         }
     }
 }
@@ -622,6 +870,7 @@ pub shareable service DesktopHost {
     fn open_file_dialog(title: str, ext: str) -> Option<str>
     fn pick_folder(title: str) -> Option<str>
     fn tray_init(show: bool) -> bool
+    fn tray_is_ready() -> bool
     fn tray_poll() -> u32
     fn tray_shutdown()
 }
@@ -690,6 +939,10 @@ pub layer DesktopHost.Win32: DesktopHost needs { Win32Sys } {
         Win32Sys.tray_init(flag) == 0
     }
 
+    fn tray_is_ready() -> bool {
+        Win32Sys.tray_is_ready() != 0
+    }
+
     fn tray_poll() -> u32 {
         let act: i32 = Win32Sys.tray_poll_action()
         if act < 0 { 0 } else { act.to_u32() }
@@ -715,6 +968,7 @@ priv struct MemDesktopState {
     open_reply: Option<str>
     folder_reply: Option<str>
     tray_visible: bool
+    tray_ready: bool
     tray_queue: Vec<u32>
 }
 
@@ -723,6 +977,7 @@ pub shareable service DesktopMemoryControl {
     fn set_save_reply(path: Option<str>)
     fn set_open_reply(path: Option<str>)
     fn set_folder_reply(path: Option<str>)
+    fn set_tray_ready(ready: bool)
     fn push_tray_action(action: u32)
     fn opened_urls() -> Vec<str>
     fn notifications() -> Vec<DesktopNotification>
@@ -739,6 +994,7 @@ pub layer DesktopHost.Memory: DesktopHost, DesktopMemoryControl {
             open_reply: .None
             folder_reply: .None
             tray_visible: false
+            tray_ready: false
             tray_queue: []
         })
 
@@ -785,8 +1041,13 @@ pub layer DesktopHost.Memory: DesktopHost, DesktopMemoryControl {
     fn tray_init(show: bool) -> bool {
         std.sync.Shared.with_mutex(state) { mut st =>
             st.tray_visible = show
+            st.tray_ready = show
         }
         true
+    }
+
+    fn tray_is_ready() -> bool {
+        std.sync.Shared.with_mutex(state) { mut st => st.tray_ready }
     }
 
     fn tray_poll() -> u32 {
@@ -808,6 +1069,7 @@ pub layer DesktopHost.Memory: DesktopHost, DesktopMemoryControl {
     fn tray_shutdown() {
         std.sync.Shared.with_mutex(state) { mut st =>
             st.tray_visible = false
+            st.tray_ready = false
             st.tray_queue.clear()
         }
     }
@@ -829,6 +1091,10 @@ pub layer DesktopHost.Memory: DesktopHost, DesktopMemoryControl {
 
     fn set_folder_reply(path: Option<str>) {
         std.sync.Shared.with_mutex(state) { mut st => st.folder_reply = path.clone() }
+    }
+
+    fn set_tray_ready(ready: bool) {
+        std.sync.Shared.with_mutex(state) { mut st => st.tray_ready = ready }
     }
 
     fn push_tray_action(action: u32) {
@@ -859,6 +1125,7 @@ priv fn clamp_unit_volume(volume: f64) -> f64 {
 pub shareable service AudioOut {
     fn play_pcm(pcm: [u8], sample_rate: u32, channels: u32) -> bool
     fn start_ambient(pcm: [u8], sample_rate: u32, channels: u32, volume: f64) -> bool
+    fn is_ambient_playing() -> bool
     fn set_ambient_volume(volume: f64)
     fn stop_ambient()
     fn shutdown()
@@ -871,6 +1138,10 @@ pub layer AudioOut.WaveOut: AudioOut needs { Win32Sys } {
 
     fn start_ambient(pcm: [u8], sample_rate: u32, channels: u32, volume: f64) -> bool {
         Win32Sys.ambient_start(pcm, sample_rate, channels, volume) == 0
+    }
+
+    fn is_ambient_playing() -> bool {
+        Win32Sys.ambient_is_playing() != 0
     }
 
     fn set_ambient_volume(volume: f64) {
@@ -886,7 +1157,17 @@ pub layer AudioOut.WaveOut: AudioOut needs { Win32Sys } {
     }
 }
 
+@derive(Copy)
+priv struct SilentAudioState {
+    ambient_playing: bool
+}
+
 pub layer AudioOut.Silent: AudioOut {
+    let state: std.sync.Shared<std.sync.Mutex<SilentAudioState>> =
+        std.sync.Shared.new_mutex<SilentAudioState>(SilentAudioState {
+            ambient_playing: false
+        })
+
     fn play_pcm(pcm: [u8], sample_rate: u32, channels: u32) -> bool {
         if pcm.len() == 0 || sample_rate < 8000 || sample_rate > 192000 {
             return false
@@ -904,7 +1185,17 @@ pub layer AudioOut.Silent: AudioOut {
         if channels != 1 && channels != 2 {
             return false
         }
-        (pcm.len() % (channels.to_u64() * 2)) == 0
+        let ok: bool = (pcm.len() % (channels.to_u64() * 2)) == 0
+        if ok {
+            std.sync.Shared.with_mutex(state) { mut st =>
+                st.ambient_playing = true
+            }
+        }
+        ok
+    }
+
+    fn is_ambient_playing() -> bool {
+        std.sync.Shared.with_mutex(state) { mut st => st.ambient_playing }
     }
 
     fn set_ambient_volume(_volume: f64) {
@@ -912,11 +1203,15 @@ pub layer AudioOut.Silent: AudioOut {
     }
 
     fn stop_ambient() {
-        ()
+        std.sync.Shared.with_mutex(state) { mut st =>
+            st.ambient_playing = false
+        }
     }
 
     fn shutdown() {
-        ()
+        std.sync.Shared.with_mutex(state) { mut st =>
+            st.ambient_playing = false
+        }
     }
 }
 

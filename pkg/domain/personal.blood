@@ -57,12 +57,14 @@ pub fn SpoilerStore.new() -> SpoilerStore {
 }
 
 /// Returns true iff `key` is currently hidden and has not exceeded the 7-day TTL.
+/// Scans all matching entries so an expired duplicate never hides a later active entry.
 pub fn SpoilerStore.is_hidden(s: SpoilerStore, key: str, now_ms: i64) -> bool {
     let norm = normalize_spoiler_key(key)
     for e in s.entries {
         if normalize_spoiler_key(e.key) == norm {
-            if now_ms < e.hidden_at_ms { return true }
-            return (now_ms - e.hidden_at_ms) < SPOILER_TTL_MS
+            if now_ms < e.hidden_at_ms || (now_ms - e.hidden_at_ms) < SPOILER_TTL_MS {
+                return true
+            }
         }
     }
     false
@@ -177,6 +179,7 @@ pub struct DiaryStore {
     pub version: u64 = 1
     pub entries: Vec<DiaryEntry> = []
     pub read_only: bool = false
+    pub raw_forward_json: str = ""
 }
 
 /// Errors raised by `DiaryStore` validation, persistence, or forward-version guards.
@@ -364,13 +367,17 @@ pub fn DiaryStore.summarize(s: DiaryStore, spoilers: SpoilerStore, now_ms: i64) 
     }
 }
 
-/// Exports the `DiaryStore` to JSON.
+/// Exports the `DiaryStore` to JSON, preserving raw forward-version payloads verbatim.
 pub fn DiaryStore.to_json(s: DiaryStore) -> str {
+    if (s.read_only || s.version > DIARY_VERSION) && !s.raw_forward_json.trim().is_empty() {
+        return s.raw_forward_json.clone()
+    }
     std.json.encode(s)
 }
 
 /// Imports a `DiaryStore` from JSON.
-/// Preserves forward-version payloads (`version > 1`) in `read_only: true` mode so newer data is never overwritten.
+/// Preserves forward-version payloads (`version > 1`) in `read_only: true` mode with `raw_forward_json`
+/// so newer data is never overwritten or lost.
 pub fn DiaryStore.from_json(json: str) -> DiaryStore fails { DiaryError } {
     if json.len() > MAX_DIARY_BYTES {
         fail DiaryError.SizeLimitExceeded
@@ -384,6 +391,7 @@ pub fn DiaryStore.from_json(json: str) -> DiaryStore fails { DiaryError } {
             version: ver
             entries: []
             read_only: true
+            raw_forward_json: json.clone()
         }
     }
 
@@ -498,7 +506,69 @@ priv fn normalized_point_from_lineup(px: f64, py: f64) -> Option<PitchPoint> {
     }
 }
 
-/// Creates a fresh `TacticScheme` seeded from confirmed/projected `MatchLineups`.
+priv fn scheme_lineup_coord_mode(home: [LineupPlayer], away: [LineupPlayer]) -> u8 {
+    // 0 = single-team 0..100 / 0..1 scale (map home -> [0.06..0.47], away -> [0.53..0.94])
+    // 1 = already full-pitch (home <= 0.55, away >= 0.45)
+    // 2 = both teams in 0..0.5 half-scale (mirror away -> [0.53..0.95])
+    let any_gt_one = false
+    let h_max: f64 = 0.0
+    let h_any = false
+    for p in home {
+        if std.f64.is_finite(p.pitch_x) && std.f64.is_finite(p.pitch_y) && (p.pitch_x > 0.0 || p.pitch_y > 0.0) {
+            if p.pitch_x > 1.0 || p.pitch_y > 1.0 { any_gt_one = true }
+            let nx = if p.pitch_x > 1.0 { p.pitch_x / 100.0 } else { p.pitch_x }
+            if nx > h_max { h_max = nx }
+            h_any = true
+        }
+    }
+    let a_min: f64 = 1.0
+    let a_max: f64 = 0.0
+    let a_any = false
+    for p in away {
+        if std.f64.is_finite(p.pitch_x) && std.f64.is_finite(p.pitch_y) && (p.pitch_x > 0.0 || p.pitch_y > 0.0) {
+            if p.pitch_x > 1.0 || p.pitch_y > 1.0 { any_gt_one = true }
+            let nx = if p.pitch_x > 1.0 { p.pitch_x / 100.0 } else { p.pitch_x }
+            if nx < a_min { a_min = nx }
+            if nx > a_max { a_max = nx }
+            a_any = true
+        }
+    }
+    if any_gt_one { return 0u8 }
+    if h_any && h_max > 0.55 { return 0u8 }
+    if a_any && a_min < 0.45 && a_max > 0.55 { return 0u8 }
+    if h_any && a_any && h_max <= 0.55 && a_max <= 0.55 { return 2u8 }
+    if h_max <= 0.55 && (!a_any || a_min >= 0.45) { return 1u8 }
+    2u8
+}
+
+priv fn scheme_point_for_starter(px: f64, py: f64, is_away: bool, mode: u8) -> Option<PitchPoint> {
+    let .Some(raw) = normalized_point_from_lineup(px, py) else { return .None }
+    let ny = std.f64.clamp(raw.y, 0.08, 0.92)
+    let pt = if mode == 0u8 {
+        if !is_away {
+            PitchPoint { x: std.f64.clamp(0.06 + raw.x * 0.41, 0.05, 0.47), y: ny }
+        } else {
+            PitchPoint {
+                x: std.f64.clamp(0.94 - raw.x * 0.41, 0.53, 0.95)
+                y: std.f64.clamp(1.0 - ny, 0.08, 0.92)
+            }
+        }
+    } else if mode == 1u8 {
+        PitchPoint { x: std.f64.clamp(raw.x, 0.05, 0.95), y: raw.y }
+    } else if !is_away {
+        PitchPoint { x: std.f64.clamp(raw.x, 0.05, 0.47), y: ny }
+    } else {
+        PitchPoint {
+            x: std.f64.clamp(1.0 - raw.x, 0.53, 0.95)
+            y: std.f64.clamp(1.0 - ny, 0.08, 0.92)
+        }
+    }
+    if is_valid_pitch_point(pt) { .Some(pt) } else { .None }
+}
+
+/// Creates a fresh `TacticScheme` seeded from confirmed/projected `MatchLineups`,
+/// applying deterministic Opta/formation coordinates when provider coords are missing and
+/// mirroring PitchAPI single-team away coordinates cleanly onto the right half `[0.53..0.95]`.
 pub fn scheme_from_lineup(
     id: str,
     title: str,
@@ -509,8 +579,34 @@ pub fn scheme_from_lineup(
     away_team: str,
     lineups: MatchLineups,
 ) -> TacticScheme {
+    let home_starters = lineups.home_starters.clone()
+    let away_starters = lineups.away_starters.clone()
+    let coord_mode = scheme_lineup_coord_mode(home_starters.view_of(), away_starters.view_of())
+
+    // Normalize existing coordinates onto full pitch first, then fill any missing (0, 0) slots via formation layout.
+    for i in 0u64..home_starters.len() {
+        if scheme_point_for_starter(home_starters[i].pitch_x, home_starters[i].pitch_y, false, coord_mode) is .Some(pt) {
+            home_starters[i].pitch_x = pt.x
+            home_starters[i].pitch_y = pt.y
+        } else {
+            home_starters[i].pitch_x = 0.0
+            home_starters[i].pitch_y = 0.0
+        }
+    }
+    for i in 0u64..away_starters.len() {
+        if scheme_point_for_starter(away_starters[i].pitch_x, away_starters[i].pitch_y, true, coord_mode) is .Some(pt) {
+            away_starters[i].pitch_x = pt.x
+            away_starters[i].pitch_y = pt.y
+        } else {
+            away_starters[i].pitch_x = 0.0
+            away_starters[i].pitch_y = 0.0
+        }
+    }
+    layout_lineup_positions(mut home_starters, lineups.home_formation, false)
+    layout_lineup_positions(mut away_starters, lineups.away_formation, true)
+
     let players: Vec<TacticPlayer> = []
-    for p in lineups.home_starters {
+    for p in home_starters {
         let pt = normalized_point_from_lineup(p.pitch_x, p.pitch_y)
         players.push(TacticPlayer {
             key: "$home_team_id:${p.player_id}"
@@ -535,7 +631,7 @@ pub fn scheme_from_lineup(
             original: .None
         })
     }
-    for p in lineups.away_starters {
+    for p in away_starters {
         let pt = normalized_point_from_lineup(p.pitch_x, p.pitch_y)
         players.push(TacticPlayer {
             key: "$away_team_id:${p.player_id}"
@@ -1036,37 +1132,66 @@ priv fn is_extra_time_or_pens(status: str, status_text: str) -> bool {
     }
 }
 
-/// Applies an observed match update to any stored prediction for `m.id` (auto-settling or voiding).
-pub fn PredictionsStore.apply_match_result(mut s: PredictionsStore, m: Match) {
+/// Applies an observed match update to any stored prediction for `m.id` (auto-settling or voiding),
+/// returning `true` iff any stored entry was modified.
+pub fn PredictionsStore.apply_match_result_changed(mut s: PredictionsStore, m: Match) -> bool {
     let ph = if m.phase is .Unknown { classify_status(m.status, m.status_text) } else { m.phase }
+    let changed = false
     for i in 0..s.entries.len() {
         if s.entries[i].match_id != m.id { continue }
         if ph is .Cancelled {
-            s.entries[i].void_reason = "cancelled"
-            s.entries[i].actual_home = .None
-            s.entries[i].actual_away = .None
-        } else if ph is .Finished {
-            if is_extra_time_or_pens(m.status, m.status_text) {
-                s.entries[i].void_reason = "extra_time"
+            if s.entries[i].void_reason != "cancelled"
+                || s.entries[i].actual_home.is_some()
+                || s.entries[i].actual_away.is_some()
+            {
+                s.entries[i].void_reason = "cancelled"
                 s.entries[i].actual_home = .None
                 s.entries[i].actual_away = .None
+                changed = true
+            }
+        } else if ph is .Finished {
+            if is_extra_time_or_pens(m.status, m.status_text) {
+                if s.entries[i].void_reason != "extra_time"
+                    || s.entries[i].actual_home.is_some()
+                    || s.entries[i].actual_away.is_some()
+                {
+                    s.entries[i].void_reason = "extra_time"
+                    s.entries[i].actual_home = .None
+                    s.entries[i].actual_away = .None
+                    changed = true
+                }
             } else if m.score_home is .Some(sh) && m.score_away is .Some(sa) {
-                s.entries[i].void_reason = ""
-                s.entries[i].actual_home = .Some(sh)
-                s.entries[i].actual_away = .Some(sa)
+                if !s.entries[i].void_reason.is_empty()
+                    || s.entries[i].actual_home != .Some(sh)
+                    || s.entries[i].actual_away != .Some(sa)
+                {
+                    s.entries[i].void_reason = ""
+                    s.entries[i].actual_home = .Some(sh)
+                    s.entries[i].actual_away = .Some(sa)
+                    changed = true
+                }
             }
         } else if (ph is .Scheduled || ph is .Postponed)
             && m.kickoff_ms > 0
             && s.entries[i].actual_home.is_none()
+            && s.entries[i].void_reason.is_empty()
             && !m.time_utc.trim().is_empty()
         {
-            s.entries[i].kickoff_ms = m.kickoff_ms
-            s.entries[i].void_reason = ""
+            if s.entries[i].kickoff_ms != m.kickoff_ms {
+                s.entries[i].kickoff_ms = m.kickoff_ms
+                changed = true
+            }
         }
     }
+    changed
 }
 
-/// Summarizes prediction scores while hiding settled matches currently protected by `spoilers`.
+/// Applies an observed match update to any stored prediction for `m.id` (auto-settling or voiding).
+pub fn PredictionsStore.apply_match_result(mut s: PredictionsStore, m: Match) {
+    let _ = s.apply_match_result_changed(m)
+}
+
+/// Summarizes prediction scores while hiding settled and voided matches currently protected by `spoilers`.
 pub fn PredictionsStore.stats(s: PredictionsStore, spoilers: SpoilerStore, now_ms: i64) -> PredictionStats {
     let scored: u64 = 0
     let points: u64 = 0
@@ -1081,7 +1206,13 @@ pub fn PredictionsStore.stats(s: PredictionsStore, spoilers: SpoilerStore, now_m
         let (st, pts) = settle_prediction(e)
         match st {
             .Pending => { pending += 1 }
-            .VoidCancelled | .VoidExtraTime | .VoidLate => { voided += 1 }
+            .VoidCancelled | .VoidExtraTime | .VoidLate => {
+                if spoilers.is_hidden(football_spoiler_key(e.match_id), now_ms) {
+                    hidden += 1
+                } else {
+                    voided += 1
+                }
+            }
             .Exact | .Outcome | .Miss => {
                 if spoilers.is_hidden(football_spoiler_key(e.match_id), now_ms) {
                     hidden += 1

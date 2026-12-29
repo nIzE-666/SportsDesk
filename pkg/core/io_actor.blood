@@ -14,9 +14,12 @@ pub enum MatchDiffKind {
     Goal
     Start
     End
+    VarDisallowed
+    RedCard
+    Shootout
 }
 
-/// Single football match transition emitted by `diff_match_snapshots`.
+/// Single football match transition emitted by `diff_match_snapshots` / `diff_match_snapshots_v2`.
 @derive(std.Json, Eq, Show)
 pub struct MatchDiffEvent {
     pub id: str
@@ -28,6 +31,40 @@ pub struct MatchDiffEvent {
     pub hidden: bool
     pub notify: bool
     pub occurred_at_ms: i64
+}
+
+/// Adaptive real-time football polling phase (`S0..S7`).
+@derive(std.Json, Copy, Eq, Show)
+pub enum PollPhase {
+    Sleep
+    IdleToday
+    Prematch
+    Imminent
+    LiveFeed
+    Halftime
+    WatchLive
+    Settle
+}
+
+/// Application window visibility modes passed to `IoCmd.SetVisibility`.
+pub const VISIBILITY_FOREGROUND: u8 = 0
+pub const VISIBILITY_BACKGROUND: u8 = 1
+pub const VISIBILITY_TRAY_HIDDEN: u8 = 2
+
+/// Per-match provider-scoped anti-flicker watermark and VAR epoch state for Snapshot Diff v2.
+@derive(std.Json, Eq, Show)
+pub struct MatchScoreWatermark {
+    pub match_id: str
+    pub provider: str
+    pub score_home: u64 = 0
+    pub score_away: u64 = 0
+    pub pen_home: Option<u64> = .None
+    pub pen_away: Option<u64> = .None
+    pub red_cards_seen: u64 = 0
+    pub goal_epoch: u64 = 0
+    pub updated_at_ms: i64 = 0
+    pub missing_polls: u32 = 0
+    pub last_minute_num: u64 = 0
 }
 
 /// Commands sent from the UI thread to the background single-owner I/O worker.
@@ -44,7 +81,9 @@ pub enum IoCmd {
     LoadF1Session { year: str, session_key: str }
     WatchMatch { match_id: str }
     UnwatchMatch
-    SaveProfile { bundle: PersistedBundle }
+    SetVisibility { mode: u8 }
+    SetDetailContext { match_id: str, is_analysis_tab: bool, spoiler_hidden: bool }
+    SaveProfile { bundle: PersistedBundle, gen: u64 = 0 }
     SavePitchKey { key: str }
     SaveKinoClient { base_url: str, client_id: str, client_secret: str }
     KinoStartAuth
@@ -78,6 +117,7 @@ pub enum IoEvt {
         catchup: Option<sportsdesk.domain.CatchUpSummary>
         secret_status: SecretStatus
         offline_list: Vec<OfflineSeasonSummary>
+        profile_gen: u64 = 0
     }
     LiveFeedUpdated {
         matches: Vec<sportsdesk.domain.Match>
@@ -100,6 +140,7 @@ pub enum IoEvt {
         detail: Option<sportsdesk.domain.MatchDetailBundle>
         h2h: Vec<sportsdesk.domain.Match>
         error: Option<str>
+        match_id: str = ""
     }
     PlayersLoaded {
         comp_id: str
@@ -118,6 +159,8 @@ pub enum IoEvt {
     F1SessionLoaded {
         analysis: Option<F1SessionAnalysis>
         error: Option<str>
+        year: str = ""
+        requested_session_key: str = ""
     }
     KinoAuthStarted {
         device: Option<KinoDeviceCode>
@@ -165,6 +208,7 @@ pub enum IoEvt {
     }
     DiaryImported {
         diary: sportsdesk.domain.DiaryStore
+        profile_gen: u64 = 0
     }
     SecretStatusChanged {
         pitch: bool
@@ -182,7 +226,291 @@ pub enum IoEvt {
 }
 
 // ---------------------------------------------------------------------------
-// Pure Poller Match Diffing (100% Unit-Testable Without Threads)
+// Adaptive Polling Phase Machine (S0..S7), Sleep/Resume & F1 Radio Helpers
+// ---------------------------------------------------------------------------
+
+priv const ANTI_FLICKER_WINDOW_MS: i64 = 60_000
+priv const CATCHUP_MAX_WINDOW_MS: i64 = 259_200_000
+priv const SCORER_BURST_BUDGET_NS: u64 = 1_500_000_000
+priv const SLEEP_RESUME_THRESHOLD_MS: i64 = 30_000
+priv const SLEEP_TOAST_SUPPRESS_MS: i64 = 900_000
+
+@overflow(wrap)
+priv fn splitmix_jitter(seed: u64) -> u64 {
+    let z = seed + 0x9E3779B97F4A7C15u64
+    let a = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9u64
+    let b = (a ^ (a >> 27)) * 0x94D049BB133111EBu64
+    b ^ (b >> 31)
+}
+
+priv fn apply_deterministic_jitter(base_ms: u64, seed: u64) -> u64 {
+    if base_ms == 0u64 { return 0u64 }
+    let mixed = splitmix_jitter(seed)
+    let pct_offset: i64 = (mixed % 31u64).to_i64() - 15
+    let delta: i64 = (base_ms.to_i64() * pct_offset) / 100
+    let res = base_ms.to_i64() + delta
+    if res < 1_000 { 1_000u64 } else { res.to_u64() }
+}
+
+priv fn is_halftime_match(m: sportsdesk.domain.Match) -> bool {
+    let st = sportsdesk.domain.ascii_lower(m.status.trim())
+    let mn = sportsdesk.domain.ascii_lower(m.minute.trim())
+    let tx = sportsdesk.domain.ascii_lower(m.status_text.trim())
+    st == "ht"
+        || mn == "ht"
+        || st == "halftime"
+        || st == "status_halftime"
+        || tx == "ht"
+        || tx == "halftime"
+        || tx == "half time"
+}
+
+priv fn parse_minute_number(raw: str) -> u64 {
+    let s = raw.trim()
+    if s.is_empty() { return 0 }
+    let acc: u64 = 0
+    let extra: u64 = 0
+    let in_extra = false
+    let saw_digit = false
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if b >= '0' && b <= '9' {
+            saw_digit = true
+            let d = (b - '0').to_u64()
+            if in_extra {
+                if extra < 100 { extra = extra * 10 + d }
+            } else if acc < 200 {
+                acc = acc * 10 + d
+            }
+        } else if b == '+' && saw_digit && !in_extra {
+            in_extra = true
+        } else if saw_digit {
+            break
+        }
+    }
+    acc + extra
+}
+
+/// Computes the adaptive real-time football polling phase (`S0..S7`) and deterministic
+/// jittered `(global_interval_ms, watch_interval_ms)` intervals (`0` = OFF).
+/// Honors visibility (`0 = Foreground`, `1 = Background`, `2 = TrayHidden`), `spoiler_hidden`
+/// (`0 req/min` on watched match), `notifications_enabled` (Tray OFF when disabled), and `±15%` jitter.
+pub fn compute_football_poll_phase(
+    known_matches: [sportsdesk.domain.Match],
+    watched_match_id: str,
+    visibility_mode: u8,
+    spoiler_hidden: bool,
+    notifications_enabled: bool,
+    has_espn_watch: bool,
+    now_ms: i64,
+    jitter_seed: u64,
+) -> (PollPhase, u64, u64) {
+    let live_count: u64 = 0
+    let halftime_count: u64 = 0
+    let watched_is_live = false
+    let watched_is_finished = false
+    let has_imminent = false
+    let has_prematch = false
+    let has_today_later = false
+    let nearest_future_delta: i64 = 0
+
+    let watched_trim = watched_match_id.trim()
+    for m in known_matches {
+        let ph = effective_phase(m)
+        let is_watched = !watched_trim.is_empty() && m.id == watched_trim
+        if ph is .Live {
+            live_count += 1
+            if is_halftime_match(m) {
+                halftime_count += 1
+            }
+            if is_watched {
+                watched_is_live = true
+            }
+        } else if ph is .Finished {
+            if is_watched {
+                watched_is_finished = true
+            }
+        } else if ph is .Scheduled && m.kickoff_ms > 0 {
+            let delta = m.kickoff_ms - now_ms
+            if delta >= -600_000 && delta <= 600_000 {
+                has_imminent = true
+            } else if delta > 600_000 && delta <= 4_500_000 {
+                has_prematch = true
+            } else if delta > 4_500_000 && delta <= 21_600_000 {
+                has_today_later = true
+            } else if delta > 21_600_000 {
+                if nearest_future_delta == 0 || delta < nearest_future_delta {
+                    nearest_future_delta = delta
+                }
+            }
+        }
+    }
+
+    let phase: PollPhase = if !watched_trim.is_empty() && watched_is_live {
+        .WatchLive
+    } else if live_count > 0 {
+        if halftime_count == live_count { .Halftime } else { .LiveFeed }
+    } else if !watched_trim.is_empty() && watched_is_finished {
+        .Settle
+    } else if has_imminent {
+        .Imminent
+    } else if has_prematch {
+        .Prematch
+    } else if has_today_later {
+        .IdleToday
+    } else {
+        .Sleep
+    }
+
+    let is_bg = visibility_mode == VISIBILITY_BACKGROUND
+    let is_tray = visibility_mode >= VISIBILITY_TRAY_HIDDEN
+
+    let (base_global, base_watch): (u64, u64) = match phase {
+        .Sleep => {
+            let raw_g: u64 = if is_tray { 1_800_000 } else { 900_000 }
+            // Auto-wakeup before T-75m when a future fixture is known.
+            let capped_g = if nearest_future_delta > 4_500_000 {
+                let until_prematch = (nearest_future_delta - 4_500_000).to_u64()
+                if until_prematch < raw_g && until_prematch >= 60_000 {
+                    until_prematch
+                } else {
+                    raw_g
+                }
+            } else {
+                raw_g
+            }
+            (capped_g, 0u64)
+        }
+        .IdleToday => {
+            if is_tray { (600_000u64, 0u64) } else { (300_000u64, 0u64) }
+        }
+        .Prematch => {
+            if is_tray {
+                (120_000u64, 0u64)
+            } else if is_bg {
+                (90_000u64, 0u64)
+            } else {
+                let w: u64 = if !watched_trim.is_empty() && !spoiler_hidden { 90_000 } else { 0 }
+                (60_000u64, w)
+            }
+        }
+        .Imminent => {
+            if is_tray {
+                (30_000u64, 0u64)
+            } else if is_bg {
+                (25_000u64, 0u64)
+            } else {
+                let w: u64 = if !watched_trim.is_empty() && !spoiler_hidden { 12_000 } else { 0 }
+                (15_000u64, w)
+            }
+        }
+        .LiveFeed => {
+            if is_tray {
+                let g: u64 = if notifications_enabled { 45_000 } else { 0 }
+                (g, 0u64)
+            } else if is_bg {
+                (25_000u64, 0u64)
+            } else {
+                (15_000u64, 0u64)
+            }
+        }
+        .Halftime => {
+            if is_tray {
+                let g: u64 = if notifications_enabled { 60_000 } else { 0 }
+                (g, 0u64)
+            } else if is_bg {
+                (60_000u64, 0u64)
+            } else {
+                let w: u64 = if !watched_trim.is_empty() && !spoiler_hidden { 45_000 } else { 0 }
+                (45_000u64, w)
+            }
+        }
+        .WatchLive => {
+            if is_tray {
+                let g: u64 = if notifications_enabled { 30_000 } else { 0 }
+                (g, 0u64)
+            } else if is_bg {
+                let w: u64 = if spoiler_hidden { 0 } else { 20_000 }
+                (20_000u64, w)
+            } else {
+                let w: u64 = if spoiler_hidden {
+                    0
+                } else if has_espn_watch {
+                    7_000
+                } else {
+                    11_000
+                }
+                (15_000u64, w)
+            }
+        }
+        .Settle => {
+            if is_tray {
+                let g: u64 = if live_count > 0 && notifications_enabled { 45_000 } else { 0 }
+                (g, 0u64)
+            } else {
+                let g: u64 = if live_count > 0 {
+                    if is_bg { 25_000 } else { 15_000 }
+                } else {
+                    300_000
+                }
+                let w: u64 = if spoiler_hidden { 0 } else { 90_000 }
+                (g, w)
+            }
+        }
+    }
+
+    let j_global = apply_deterministic_jitter(base_global, jitter_seed)
+    let j_watch = apply_deterministic_jitter(base_watch, jitter_seed ^ 0x517CC1B727220A95u64)
+    (phase, j_global, j_watch)
+}
+
+/// Detects a Windows system sleep/resume wall-clock jump exceeding 30 seconds
+/// (`wall_delta - mono_delta > 30_000` ms). Returns the sleep delta in ms, or `0` if normal.
+pub fn detect_sleep_resume_jump_ms(
+    prev_wall_ms: i64,
+    cur_wall_ms: i64,
+    prev_mono_ns: u64,
+    cur_mono_ns: u64,
+) -> i64 {
+    if cur_wall_ms <= prev_wall_ms || cur_mono_ns < prev_mono_ns {
+        return 0
+    }
+    let wall_delta = cur_wall_ms - prev_wall_ms
+    let mono_delta = ((cur_mono_ns - prev_mono_ns) / 1_000_000u64).to_i64()
+    if wall_delta > mono_delta && (wall_delta - mono_delta) > SLEEP_RESUME_THRESHOLD_MS {
+        wall_delta - mono_delta
+    } else {
+        0
+    }
+}
+
+/// Applies `NotificationPolicy.f1_radio` / `f1_radio_name` team-radio formatting when enabled.
+pub fn format_f1_radio_message(
+    policy: sportsdesk.domain.NotificationPolicy,
+    title: str,
+    body: str,
+) -> (str, str) {
+    if !policy.f1_radio {
+        return (title.clone(), body.clone())
+    }
+    let eng = policy.f1_radio_name.trim()
+    let speaker = if !eng.is_empty() { eng } else { "Пит-уолл" }
+    ("Радио ($speaker): $title", "«$speaker» — $body")
+}
+
+/// Returns the provider tag (`"livescore"`, `"espn"`, or `"pitch"`) inferred from `m.id`.
+pub fn match_provider_of(m: sportsdesk.domain.Match) -> str {
+    if m.id.starts_with("livescore:") {
+        "livescore"
+    } else if m.id.starts_with("espn:") {
+        "espn"
+    } else {
+        "pitch"
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Pure Poller Match Diffing v2 (Provider-Scoped Anti-Flicker, VAR, RedCard, Shootout)
 // ---------------------------------------------------------------------------
 
 priv fn effective_phase(m: sportsdesk.domain.Match) -> sportsdesk.domain.MatchPhase {
@@ -245,12 +573,67 @@ priv fn find_prev_match(
     .None
 }
 
-/// Pure poller diff comparing `prev` and `next` live football snapshots for `favorites`.
-/// Detects kickoff (`Start`), goals (`Goal`), and full-time (`End`), applies 7-day spoiler masking
-/// (`? : ?` and suppressed title), and evaluates `NotificationPolicy` including quiet hours.
-pub fn diff_match_snapshots(
+priv fn count_red_cards(events: [sportsdesk.domain.MatchEvent]) -> u64 {
+    let n: u64 = 0
+    for ev in events {
+        let t = sportsdesk.domain.ascii_lower(ev.event_type.trim())
+        if t == "red_card" || t == "yellow_red" || t == "redcard" || t == "second_yellow" {
+            n += 1
+        }
+    }
+    n
+}
+
+priv fn is_shootout_status(m: sportsdesk.domain.Match) -> bool {
+    let st = sportsdesk.domain.ascii_lower(m.status.trim())
+    let tx = sportsdesk.domain.ascii_lower(m.status_text.trim())
+    st == "pen."
+        || st == "pen"
+        || st == "pens"
+        || st == "status_shootout"
+        || st == "status_shooutout"
+        || tx.contains("shootout")
+}
+
+priv fn ensure_watermark_idx(
+    mut watermarks: Vec<MatchScoreWatermark>,
+    match_id: str,
+    old: sportsdesk.domain.Match,
+    now_ms: i64,
+) -> u64 {
+    for i in 0u64..watermarks.len() {
+        if watermarks[i].match_id == match_id {
+            return i
+        }
+    }
+    let idx = watermarks.len()
+    watermarks.push(MatchScoreWatermark {
+        match_id: match_id.clone()
+        provider: match_provider_of(old)
+        score_home: old.score_home ?? 0
+        score_away: old.score_away ?? 0
+        pen_home: old.pen_home
+        pen_away: old.pen_away
+        red_cards_seen: count_red_cards(old.events.view_of())
+        goal_epoch: 0
+        updated_at_ms: now_ms
+        missing_polls: 0
+        last_minute_num: parse_minute_number(old.minute)
+    })
+    idx
+}
+
+/// Snapshot Diff v2:
+/// - Provider-scoped 60s anti-flicker watermark: clamps score regressions ONLY when
+///   `incoming_provider != wm.provider` within 60s, NEVER blocking same-provider VAR rollbacks!
+/// - Increments `goal_epoch` on `.VarDisallowed` so re-scoring the same score never collides in `event_center`.
+/// - Emits `.Start`, `.Goal`, `.VarDisallowed`, `.RedCard`, `.Shootout`, and `.End` with SpoilerGate
+///   masking and `NotificationPolicy` evaluation.
+pub fn diff_match_snapshots_stateful(
     prev: [sportsdesk.domain.Match],
     next: [sportsdesk.domain.Match],
+    incoming_providers: [str],
+    mut watermarks: Vec<MatchScoreWatermark>,
     favorites: [str],
     hidden: sportsdesk.domain.SpoilerStore,
     policy: sportsdesk.domain.NotificationPolicy,
@@ -259,12 +642,25 @@ pub fn diff_match_snapshots(
 ) -> Vec<MatchDiffEvent> {
     let out: Vec<MatchDiffEvent> = []
 
-    for curr in next {
+    for ni in 0u64..next.len() {
+        let curr = next[ni]
         if !match_involves_favorites(curr, favorites) {
             continue
         }
         let .Some(old) = find_prev_match(prev, curr) else {
             continue
+        }
+
+        let inc_provider = if ni < incoming_providers.len() && !incoming_providers[ni].is_empty() {
+            incoming_providers[ni].clone()
+        } else {
+            match_provider_of(curr)
+        }
+        let wm_idx = ensure_watermark_idx(mut watermarks, curr.id, old, now_ms)
+        watermarks[wm_idx].missing_polls = 0
+        let curr_min_num = parse_minute_number(curr.minute)
+        if curr_min_num > watermarks[wm_idx].last_minute_num {
+            watermarks[wm_idx].last_minute_num = curr_min_num
         }
 
         let old_phase = effective_phase(old)
@@ -294,15 +690,73 @@ pub fn diff_match_snapshots(
             })
         }
 
-        // 2. Goal transition (score increased while Live or Finished).
+        // 2. Score transitions: Goal or VAR Disallowed (provider-scoped 60s anti-flicker).
         if (new_phase is .Live || new_phase is .Finished)
-            && curr.score_home is .Some(nh)
-            && curr.score_away is .Some(na)
+            && curr.score_home is .Some(raw_nh)
+            && curr.score_away is .Some(raw_na)
         {
-            let oh = old.score_home ?? 0
-            let oa = old.score_away ?? 0
+            let oh = old.score_home ?? watermarks[wm_idx].score_home
+            let oa = old.score_away ?? watermarks[wm_idx].score_away
+            let ref_h = if watermarks[wm_idx].score_home > oh { watermarks[wm_idx].score_home } else { oh }
+            let ref_a = if watermarks[wm_idx].score_away > oa { watermarks[wm_idx].score_away } else { oa }
+
+            let nh = raw_nh
+            let na = raw_na
+            let regressed = nh < ref_h || na < ref_a
+            if regressed {
+                let different_provider = inc_provider != watermarks[wm_idx].provider
+                let within_anti_flicker = now_ms >= watermarks[wm_idx].updated_at_ms
+                    && (now_ms - watermarks[wm_idx].updated_at_ms) <= ANTI_FLICKER_WINDOW_MS
+                if different_provider && within_anti_flicker {
+                    // Cross-provider stale flicker: clamp to watermark without emitting VAR disallow.
+                    nh = ref_h
+                    na = ref_a
+                } else {
+                    // Same-provider (or post-window) VAR rollback: emit VarDisallowed and bump goal_epoch!
+                    watermarks[wm_idx].goal_epoch += 1
+                    watermarks[wm_idx].score_home = nh
+                    watermarks[wm_idx].score_away = na
+                    watermarks[wm_idx].provider = inc_provider.clone()
+                    watermarks[wm_idx].updated_at_ms = now_ms
+                    let allow = sportsdesk.domain.should_notify(
+                        policy,
+                        fav_team_ids.view_of(),
+                        "var_disallowed",
+                        local_hhmm,
+                    )
+                    let title = if is_hidden {
+                        "Событие в матче ${curr.home.name} — ${curr.away.name}"
+                    } else {
+                        "VAR: гол отменён! ${curr.home.name} — ${curr.away.name}"
+                    }
+                    let body = if is_hidden {
+                        "Счёт скрыт (? : ?)"
+                    } else if !curr.minute.is_empty() {
+                        "Счёт $nh : $na (${curr.minute})"
+                    } else {
+                        "Счёт $nh : $na"
+                    }
+                    out.push(MatchDiffEvent {
+                        id: "football|var|${curr.id}|ep${watermarks[wm_idx].goal_epoch}|$nh:$na"
+                        match_id: curr.id.clone()
+                        league_id: curr.competition_id.clone()
+                        kind: .VarDisallowed
+                        title
+                        body
+                        hidden: is_hidden
+                        notify: allow
+                        occurred_at_ms: now_ms
+                    })
+                }
+            }
+
             let had_baseline = old.score_home.is_some() || (old_phase is .Live) || (old_phase is .Scheduled)
-            if had_baseline && (nh > oh || na > oa) {
+            if !regressed && had_baseline && (nh > oh || na > oa) {
+                watermarks[wm_idx].score_home = nh
+                watermarks[wm_idx].score_away = na
+                watermarks[wm_idx].provider = inc_provider.clone()
+                watermarks[wm_idx].updated_at_ms = now_ms
+
                 let allow = sportsdesk.domain.should_notify(policy, fav_team_ids.view_of(), "goal", local_hhmm)
                 let title = if is_hidden {
                     "Событие в матче ${curr.home.name} — ${curr.away.name}"
@@ -316,8 +770,14 @@ pub fn diff_match_snapshots(
                 } else {
                     "Счёт $nh : $na"
                 }
+                let ep = watermarks[wm_idx].goal_epoch
+                let goal_id = if ep == 0 {
+                    "football|goal|${curr.id}|$nh:$na"
+                } else {
+                    "football|goal|${curr.id}|$nh:$na|ep$ep"
+                }
                 out.push(MatchDiffEvent {
-                    id: "football|goal|${curr.id}|$nh:$na"
+                    id: goal_id
                     match_id: curr.id.clone()
                     league_id: curr.competition_id.clone()
                     kind: .Goal
@@ -327,10 +787,89 @@ pub fn diff_match_snapshots(
                     notify: allow
                     occurred_at_ms: now_ms
                 })
+            } else if !regressed {
+                watermarks[wm_idx].score_home = nh
+                watermarks[wm_idx].score_away = na
+                watermarks[wm_idx].provider = inc_provider.clone()
+                watermarks[wm_idx].updated_at_ms = now_ms
             }
         }
 
-        // 3. Match End transition (not Finished -> Finished).
+        // 3. Red Card detection.
+        let prev_reds = count_red_cards(old.events.view_of())
+        let base_reds = if watermarks[wm_idx].red_cards_seen > prev_reds {
+            watermarks[wm_idx].red_cards_seen
+        } else {
+            prev_reds
+        }
+        let new_reds = count_red_cards(curr.events.view_of())
+        if new_reds > base_reds {
+            watermarks[wm_idx].red_cards_seen = new_reds
+            let allow = sportsdesk.domain.should_notify(policy, fav_team_ids.view_of(), "red_card", local_hhmm)
+            let title = if is_hidden {
+                "Событие в матче ${curr.home.name} — ${curr.away.name}"
+            } else {
+                "Удаление! ${curr.home.name} — ${curr.away.name}"
+            }
+            let body = if is_hidden {
+                "Событие скрыто (? : ?)"
+            } else if !curr.minute.is_empty() {
+                "Красная карточка (${curr.minute})"
+            } else {
+                "Красная карточка"
+            }
+            out.push(MatchDiffEvent {
+                id: "football|red|${curr.id}|$new_reds"
+                match_id: curr.id.clone()
+                league_id: curr.competition_id.clone()
+                kind: .RedCard
+                title
+                body
+                hidden: is_hidden
+                notify: allow
+                occurred_at_ms: now_ms
+            })
+        }
+
+        // 4. Penalty Shootout transition.
+        let had_pen = old.pen_home.is_some()
+            || old.pen_away.is_some()
+            || watermarks[wm_idx].pen_home.is_some()
+            || watermarks[wm_idx].pen_away.is_some()
+            || is_shootout_status(old)
+        let now_pen = curr.pen_home.is_some()
+            || curr.pen_away.is_some()
+            || is_shootout_status(curr)
+        if !had_pen && now_pen {
+            watermarks[wm_idx].pen_home = curr.pen_home
+            watermarks[wm_idx].pen_away = curr.pen_away
+            let allow = sportsdesk.domain.should_notify(policy, fav_team_ids.view_of(), "shootout", local_hhmm)
+            let title = if is_hidden {
+                "Событие в матче ${curr.home.name} — ${curr.away.name}"
+            } else {
+                "Серия пенальти! ${curr.home.name} — ${curr.away.name}"
+            }
+            let body = if is_hidden {
+                "Счёт скрыт (? : ?)"
+            } else if curr.pen_home is .Some(ph) && curr.pen_away is .Some(pa) {
+                "Пенальти: $ph : $pa"
+            } else {
+                "Началась серия пенальти"
+            }
+            out.push(MatchDiffEvent {
+                id: "football|shootout|${curr.id}"
+                match_id: curr.id.clone()
+                league_id: curr.competition_id.clone()
+                kind: .Shootout
+                title
+                body
+                hidden: is_hidden
+                notify: allow
+                occurred_at_ms: now_ms
+            })
+        }
+
+        // 5. Match End transition (not Finished -> Finished).
         if !(old_phase is .Finished) && (new_phase is .Finished) {
             let allow = sportsdesk.domain.should_notify(policy, fav_team_ids.view_of(), "end", local_hhmm)
             let score_txt = sportsdesk.domain.mask_score(curr.score_home, curr.score_away, is_hidden)
@@ -356,6 +895,35 @@ pub fn diff_match_snapshots(
     out
 }
 
+/// Pure poller diff comparing `prev` and `next` live football snapshots for `favorites`.
+/// Backward-compatible wrapper around `diff_match_snapshots_v2`.
+pub fn diff_match_snapshots(
+    prev: [sportsdesk.domain.Match],
+    next: [sportsdesk.domain.Match],
+    favorites: [str],
+    hidden: sportsdesk.domain.SpoilerStore,
+    policy: sportsdesk.domain.NotificationPolicy,
+    local_hhmm: str,
+    now_ms: i64,
+) -> Vec<MatchDiffEvent> {
+    let providers: Vec<str> = []
+    for m in next {
+        providers.push(match_provider_of(m))
+    }
+    let watermarks: Vec<MatchScoreWatermark> = []
+    diff_match_snapshots_stateful(
+        prev,
+        next,
+        providers.view_of(),
+        mut watermarks,
+        favorites,
+        hidden,
+        policy,
+        local_hhmm,
+        now_ms,
+    )
+}
+
 /// Formats the current local wall clock time as `"HH:MM"` for quiet-hours evaluation.
 pub fn current_local_hhmm() -> str needs { std.sys.Clock } {
     let ts = std.sys.Clock.wall()
@@ -372,17 +940,212 @@ pub fn current_local_hhmm() -> str needs { std.sys.Clock } {
 }
 
 // ---------------------------------------------------------------------------
-// Single-Owner Async I/O & Background Poller Worker
+// Multi-ID SpoilerGate & Silent Catch-Up Synthesis
 // ---------------------------------------------------------------------------
 
-priv const POLL_IDLE_NS: u64 = 30_000_000_000
-priv const POLL_WATCH_NS: u64 = 15_000_000_000
-priv const POLL_WATCH_DETAIL_NS: u64 = 20_000_000_000
+/// Checks whether `match_id` OR ANY cross-provider linked ID in `fixture_links` is hidden in `spoilers`.
+pub fn is_match_hidden_multi_id(
+    mut cache: CacheDb,
+    match_id: str,
+    spoilers: sportsdesk.domain.SpoilerStore,
+    now_ms: i64,
+) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let main_key = sportsdesk.domain.football_spoiler_key(match_id)
+    if spoilers.is_hidden(main_key, now_ms) {
+        return true
+    }
+    let linked = (try cache.linked_ids_for_match(match_id, now_ms)).ok() ?? []
+    for lid in linked {
+        if spoilers.is_hidden(sportsdesk.domain.football_spoiler_key(lid), now_ms) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn build_catchup_from_events(
+    events: [sportsdesk.domain.EventCenterItem],
+    since_ms: i64,
+) -> Option<sportsdesk.domain.CatchUpSummary> {
+    let total: u64 = 0
+    let goals: u64 = 0
+    let results: u64 = 0
+    let f1_results: u64 = 0
+    let headlines: Vec<str> = []
+    for ev in events {
+        if !ev.read && ev.occurred_at_ms > since_ms {
+            total += 1
+            if ev.kind == "goal" {
+                goals += 1
+            } else if ev.sport == "f1" && ev.kind != "reminder" {
+                f1_results += 1
+            } else if ev.kind == "end" {
+                results += 1
+            }
+            if headlines.len() < 4 {
+                headlines.push(ev.title.clone())
+            }
+        }
+    }
+    if total > 0 {
+        .Some(sportsdesk.domain.CatchUpSummary {
+            total_events: total
+            goals
+            results
+            f1_results
+            since_ms
+            headlines
+        })
+    } else {
+        .None
+    }
+}
+
+/// Synthesizes missed finished favorite football results in `(cursor_ms .. now_ms]` (capped to 72h)
+/// into `event_center` and returns an updated `CatchUpSummary` when any unread events exist.
+pub fn synthesize_football_catchup(
+    mut cache: CacheDb,
+    cursor_ms: i64,
+    matches: [sportsdesk.domain.Match],
+    favorites: [str],
+    spoilers: sportsdesk.domain.SpoilerStore,
+    now_ms: i64,
+) -> Option<sportsdesk.domain.CatchUpSummary> needs { std.sys.Fs, std.sys.Clock } {
+    if cursor_ms <= 0 || now_ms <= cursor_ms {
+        return .None
+    }
+    let min_start = if now_ms > CATCHUP_MAX_WINDOW_MS { now_ms - CATCHUP_MAX_WINDOW_MS } else { 0 }
+    let window_start = if cursor_ms > min_start { cursor_ms } else { min_start }
+
+    let inserted_any = false
+    for m in matches {
+        let ph = effective_phase(m)
+        if !(ph is .Finished) || m.score_home.is_none() || m.score_away.is_none() {
+            continue
+        }
+        if !match_involves_favorites(m, favorites) {
+            continue
+        }
+        if m.kickoff_ms <= 0 {
+            continue
+        }
+        let est_end_ms = m.kickoff_ms + 115 * 60_000
+        let in_window = (est_end_ms > window_start && est_end_ms <= now_ms)
+            || (m.kickoff_ms > window_start && m.kickoff_ms <= now_ms)
+        if !in_window {
+            continue
+        }
+        let occ_ms = if est_end_ms <= now_ms && est_end_ms > window_start { est_end_ms } else { now_ms }
+        let is_hidden = is_match_hidden_multi_id(mut cache, m.id, spoilers, now_ms)
+        let score_txt = sportsdesk.domain.mask_score(m.score_home, m.score_away, is_hidden)
+        let body = if is_hidden { "Счёт скрыт ($score_txt)" } else { "Итог: $score_txt" }
+        let item = sportsdesk.domain.EventCenterItem {
+            id: "football|end|${m.id}"
+            sport: "football"
+            kind: "end"
+            title: "Матч завершён: ${m.home.name} — ${m.away.name}"
+            body
+            occurred_at_ms: occ_ms
+            match_id: m.id.clone()
+            league_id: m.competition_id.clone()
+            read: false
+        }
+        if (try cache.insert_event_at(item, now_ms)).ok() ?? false {
+            inserted_any = true
+        }
+    }
+
+    if !inserted_any {
+        return .None
+    }
+    let events = (try cache.list_events()).ok() ?? []
+    let summary_opt = build_catchup_from_events(events.view_of(), window_start)
+    if summary_opt is .Some(summary) {
+        let _ = (try cache.set_catchup(summary, now_ms)).is_ok()
+    }
+    summary_opt
+}
+
+/// Synthesizes missed F1 race/sprint finishes in `(cursor_ms .. now_ms]` (capped to 72h)
+/// into `event_center` and returns an updated `CatchUpSummary` when any unread events exist.
+pub fn synthesize_f1_catchup(
+    mut cache: CacheDb,
+    cursor_ms: i64,
+    f1: F1SeasonBundle,
+    spoilers: sportsdesk.domain.SpoilerStore,
+    now_ms: i64,
+) -> Option<sportsdesk.domain.CatchUpSummary> needs { std.sys.Fs, std.sys.Clock } {
+    if cursor_ms <= 0 || now_ms <= cursor_ms || f1.latest_round == 0 || f1.latest_results.is_empty() {
+        return .None
+    }
+    let min_start = if now_ms > CATCHUP_MAX_WINDOW_MS { now_ms - CATCHUP_MAX_WINDOW_MS } else { 0 }
+    let window_start = if cursor_ms > min_start { cursor_ms } else { min_start }
+
+    let wk_opt: Option<sportsdesk.domain.F1RaceWeekend> = .None
+    for wk in f1.calendar {
+        if wk.round == f1.latest_round {
+            wk_opt = .Some(wk.clone())
+            break
+        }
+    }
+    let .Some(wk) = wk_opt else { return .None }
+
+    let race_start_ms: i64 = 0
+    for sess in wk.sessions {
+        if sportsdesk.domain.ascii_lower(sess.id.trim()) == "race" && sess.start_ms > 0 {
+            race_start_ms = sess.start_ms
+            break
+        }
+    }
+    if race_start_ms <= 0 { return .None }
+    let est_finish_ms = race_start_ms + 120 * 60_000
+    let in_window = (est_finish_ms > window_start && est_finish_ms <= now_ms)
+        || (race_start_ms > window_start && race_start_ms <= now_ms)
+    if !in_window {
+        return .None
+    }
+
+    let f1_key = sportsdesk.domain.f1_spoiler_key(f1.season, f1.latest_round)
+    let is_hidden = spoilers.is_hidden(f1_key, now_ms)
+    let winner_txt = if is_hidden {
+        "Результаты скрыты (SpoilerGate)"
+    } else {
+        "Победитель: ${f1.latest_results[0].driver_name}"
+    }
+    let occ_ms = if est_finish_ms <= now_ms && est_finish_ms > window_start { est_finish_ms } else { now_ms }
+    let item = sportsdesk.domain.EventCenterItem {
+        id: "f1|result|${f1.season}|${f1.latest_round}|race"
+        sport: "f1"
+        kind: "result"
+        title: "Финиш Ф1: ${wk.title_ru}"
+        body: winner_txt
+        occurred_at_ms: occ_ms
+        read: false
+    }
+    if !((try cache.insert_event_at(item, now_ms)).ok() ?? false) {
+        return .None
+    }
+    let events = (try cache.list_events()).ok() ?? []
+    let summary_opt = build_catchup_from_events(events.view_of(), window_start)
+    if summary_opt is .Some(summary) {
+        let _ = (try cache.set_catchup(summary, now_ms)).is_ok()
+    }
+    summary_opt
+}
+
+// ---------------------------------------------------------------------------
+// Single-Owner Async I/O & Adaptive Background Poller Worker
+// ---------------------------------------------------------------------------
+
+priv const POLL_REMINDER_NS: u64 = 30_000_000_000
 priv const POLL_F1_NS: u64 = 300_000_000_000
 priv const POLL_BACKUP_CHECK_NS: u64 = 60_000_000_000
 priv const AUTO_BACKUP_INTERVAL_MS: i64 = 86_400_000
 priv const F1_LIVE_WINDOW_MS: i64 = 21_600_000
-priv const RECV_TICK_NS: u64 = 250_000_000
+priv const MAX_IDLE_SLEEP_NS: u64 = 5_000_000_000
+priv const MIN_SLEEP_NS: u64 = 50_000_000
+priv const SETTLE_FIRST_DELAY_NS: u64 = 90_000_000_000
+priv const SETTLE_SECOND_DELAY_NS: u64 = 210_000_000_000
 priv const MAX_KNOWN_MATCHES: u64 = 512
 
 /// Returns true iff a cooperative shutdown flag has been signaled.
@@ -414,6 +1177,9 @@ priv fn diff_kind_str(k: MatchDiffKind) -> str {
         .Goal => "goal"
         .Start => "start"
         .End => "end"
+        .VarDisallowed => "var_disallowed"
+        .RedCard => "red_card"
+        .Shootout => "shootout"
     }
 }
 
@@ -443,9 +1209,10 @@ priv fn emit_bootstrap(
     mut cache: CacheDb,
     mut history_opt: Option<HistoryDb>,
     data_dir: str,
+    profile_gen: u64,
     now_ms: i64,
     evt_tx: std.sync.Channel<IoEvt>,
-) -> PersistedBundle needs {
+) -> (PersistedBundle, i64) needs {
     std.sys.Fs,
     std.sys.Clock,
     sportsdesk.win32.SecretStore,
@@ -460,41 +1227,12 @@ priv fn emit_bootstrap(
     let catchup: Option<sportsdesk.domain.CatchUpSummary> = if stored_catchup.is_some() {
         stored_catchup
     } else if cursor > 0 {
-        let total: u64 = 0
-        let goals: u64 = 0
-        let results: u64 = 0
-        let f1_results: u64 = 0
-        let headlines: Vec<str> = []
-        for ev in events {
-            if !ev.read && ev.occurred_at_ms > cursor {
-                total += 1
-                if ev.kind == "goal" {
-                    goals += 1
-                } else if ev.sport == "f1" {
-                    f1_results += 1
-                } else if ev.kind == "end" {
-                    results += 1
-                }
-                if headlines.len() < 4 {
-                    headlines.push(ev.title.clone())
-                }
-            }
-        }
-        if total > 0 {
-            let summary = sportsdesk.domain.CatchUpSummary {
-                total_events: total
-                goals
-                results
-                f1_results
-                since_ms: cursor
-                headlines
-            }
+        let built = build_catchup_from_events(events.view_of(), cursor)
+        if built is .Some(summary) {
             let saved_cu = (try cache.set_catchup(summary, now_ms)).is_ok()
             let _ = saved_cu
-            .Some(summary)
-        } else {
-            .None
         }
+        built
     } else {
         .None
     }
@@ -505,6 +1243,7 @@ priv fn emit_bootstrap(
 
     let offline_list = history_offline_list_or_empty(mut history_opt)
     let secret_status = current_secret_status()
+    let quarantined = bundle.load_quarantined_file.clone()
 
     emit(
         evt_tx,
@@ -514,9 +1253,19 @@ priv fn emit_bootstrap(
             catchup
             secret_status
             offline_list
+            profile_gen
         },
     )
-    bundle
+    if !quarantined.is_empty() {
+        emit(
+            evt_tx,
+            .StatusToast {
+                message: "Повреждённый profile.json перенесён в карантин: $quarantined"
+                is_error: true
+            },
+        )
+    }
+    (bundle, cursor)
 }
 
 priv fn emit_diagnostics(
@@ -557,7 +1306,7 @@ priv fn remember_known_matches(
     incoming: [sportsdesk.domain.Match],
 ) {
     for m in incoming {
-        if !is_canonical_match_id(m.id) { continue }
+        if m.id.trim().is_empty() { continue }
         let updated = for i in 0u64..known.len() {
             if known[i].id == m.id {
                 known[i] = m.clone()
@@ -607,17 +1356,23 @@ priv fn resolve_canonical_team_id(
 }
 
 priv fn resolve_live_matches_and_spoilers(
+    mut cache: CacheDb,
     raw_matches: [sportsdesk.domain.Match],
     team_catalogue: [sportsdesk.domain.TeamRef],
     known_matches: [sportsdesk.domain.Match],
     spoilers: sportsdesk.domain.SpoilerStore,
     now_ms: i64,
-) -> (Vec<sportsdesk.domain.Match>, sportsdesk.domain.SpoilerStore) {
+) -> (Vec<sportsdesk.domain.Match>, Vec<str>, sportsdesk.domain.SpoilerStore) needs {
+    std.sys.Fs,
+    std.sys.Clock,
+} {
     let eff_spoilers = spoilers.clone()
     let resolved: Vec<sportsdesk.domain.Match> = []
+    let providers: Vec<str> = []
     for m in raw_matches {
         let next = m.clone()
         let raw_id = next.id.clone()
+        let raw_prov = match_provider_of(next)
         if !is_canonical_match_id(raw_id) {
             for km in known_matches {
                 if !is_canonical_match_id(km.id) { continue }
@@ -642,27 +1397,218 @@ priv fn resolve_live_matches_and_spoilers(
         }
         next.home.id = resolve_canonical_team_id(next.home, team_catalogue, known_matches)
         next.away.id = resolve_canonical_team_id(next.away, team_catalogue, known_matches)
-        if next.id != raw_id {
-            let raw_key = sportsdesk.domain.football_spoiler_key(raw_id)
-            let can_key = sportsdesk.domain.football_spoiler_key(next.id)
-            if eff_spoilers.is_hidden(raw_key, now_ms) && !eff_spoilers.is_hidden(can_key, now_ms) {
-                eff_spoilers.entries.push(sportsdesk.domain.SpoilerEntry {
-                    key: can_key
-                    hidden_at_ms: now_ms
-                })
-            }
+
+        // Multi-ID SpoilerGate propagation across raw ID, canonical ID, and all fixture_links IDs!
+        let can_key = sportsdesk.domain.football_spoiler_key(next.id)
+        let hidden_any = eff_spoilers.is_hidden(can_key, now_ms)
+            || eff_spoilers.is_hidden(sportsdesk.domain.football_spoiler_key(raw_id), now_ms)
+            || is_match_hidden_multi_id(mut cache, next.id, eff_spoilers, now_ms)
+            || (raw_id != next.id && is_match_hidden_multi_id(mut cache, raw_id, eff_spoilers, now_ms))
+        if hidden_any && !eff_spoilers.is_hidden(can_key, now_ms) {
+            eff_spoilers.entries.push(sportsdesk.domain.SpoilerEntry {
+                key: can_key
+                hidden_at_ms: now_ms
+            })
         }
+        providers.push(raw_prov)
         resolved.push(move next)
     }
-    (resolved, eff_spoilers)
+    (resolved, providers, eff_spoilers)
 }
 
-priv fn poll_live_once_resolved(
+priv fn confirm_disappeared_match_ft(
     mut bridge: ApiBridge,
     mut cache: CacheDb,
+    old_m: sportsdesk.domain.Match,
+    now_ms: i64,
+) -> Option<sportsdesk.domain.Match> needs {
+    sportsdesk.win32.NetClient,
+    sportsdesk.win32.SecretStore,
+    std.sys.Fs,
+    std.sys.Clock,
+} {
+    let link_opt = (try cache.lookup_fixture_link_by_any_id(old_m.id, now_ms)).ok() ?? .None
+    // 1. LiveScore scoreboard confirmation.
+    let ls_eid = if old_m.id.starts_with("livescore:") && old_m.id.len() > 10 {
+        let v: view str = old_m.id[10..]
+        v.to_owned()
+    } else if link_opt is .Some(lk) && !lk.livescore_eid.is_empty() {
+        lk.livescore_eid.clone()
+    } else {
+        ""
+    }
+    if !ls_eid.is_empty() {
+        if (try bridge.fetch(mut cache, .LiveScore, "scoreboard/soccer/$ls_eid", true, now_ms)) is .Ok(r) {
+            if sportsdesk.domain.parse_livescore_scoreboard(r.payload, old_m.id) is .Some(sb) {
+                if effective_phase(sb.fixture) is .Finished
+                    && sb.fixture.score_home.is_some()
+                    && sb.fixture.score_away.is_some()
+                {
+                    let confirmed = old_m.clone()
+                    confirmed.phase = .Finished
+                    confirmed.status = sb.fixture.status
+                    confirmed.status_text = sb.fixture.status_text
+                    confirmed.minute = ""
+                    confirmed.score_home = sb.fixture.score_home
+                    confirmed.score_away = sb.fixture.score_away
+                    confirmed.pen_home = sb.fixture.pen_home
+                    confirmed.pen_away = sb.fixture.pen_away
+                    return .Some(confirmed)
+                }
+            }
+        }
+    }
+    // 2. ESPN all/summary confirmation.
+    let espn_eid = if old_m.id.starts_with("espn:") && old_m.id.len() > 5 {
+        let v: view str = old_m.id[5..]
+        v.to_owned()
+    } else if link_opt is .Some(lk) && !lk.espn_eid.is_empty() {
+        lk.espn_eid.clone()
+    } else {
+        ""
+    }
+    if !espn_eid.is_empty() {
+        if (try bridge.fetch(mut cache, .Espn, "all/summary?event=$espn_eid", true, now_ms)) is .Ok(r) {
+            if sportsdesk.domain.parse_espn_summary(r.payload, old_m.id) is .Some(es) {
+                if effective_phase(es.fixture) is .Finished
+                    && es.fixture.score_home.is_some()
+                    && es.fixture.score_away.is_some()
+                {
+                    let confirmed = old_m.clone()
+                    confirmed.phase = .Finished
+                    confirmed.status = es.fixture.status
+                    confirmed.status_text = es.fixture.status_text
+                    confirmed.minute = ""
+                    confirmed.score_home = es.fixture.score_home
+                    confirmed.score_away = es.fixture.score_away
+                    confirmed.pen_home = es.fixture.pen_home
+                    confirmed.pen_away = es.fixture.pen_away
+                    return .Some(confirmed)
+                }
+            }
+        }
+    }
+    // 3. PitchAPI exact match confirmation.
+    if has_usable_secret("pitchapi") && is_canonical_match_id(old_m.id) {
+        if (try bridge.fetch(mut cache, .Pitch, "matches/${old_m.id}", true, now_ms)) is .Ok(r) {
+            if sportsdesk.domain.parse_pitch_match_detail(r.payload) is .Some(pd) {
+                if effective_phase(pd.fixture) is .Finished
+                    && pd.fixture.score_home.is_some()
+                    && pd.fixture.score_away.is_some()
+                {
+                    let confirmed = old_m.clone()
+                    confirmed.phase = .Finished
+                    confirmed.status = pd.fixture.status
+                    confirmed.status_text = pd.fixture.status_text
+                    confirmed.minute = ""
+                    confirmed.score_home = pd.fixture.score_home
+                    confirmed.score_away = pd.fixture.score_away
+                    return .Some(confirmed)
+                }
+            }
+        }
+    }
+    .None
+}
+
+priv fn latest_goal_scorer_from_events(events: [sportsdesk.domain.MatchEvent]) -> Option<(str, u64)> {
+    let best_name = ""
+    let best_min: u64 = 0
+    for ev in events {
+        let t = sportsdesk.domain.ascii_lower(ev.event_type.trim())
+        if t == "goal" || t == "penalty" || t == "own_goal" {
+            let pname = ev.player_name.trim()
+            if !pname.is_empty() && ev.minute >= best_min {
+                best_min = ev.minute
+                best_name = pname
+            }
+        }
+    }
+    if !best_name.is_empty() {
+        .Some((best_name, best_min))
+    } else {
+        .None
+    }
+}
+
+priv fn try_scorer_burst(
+    mut bridge: ApiBridge,
+    mut cache: CacheDb,
+    match_id: str,
+    now_ms: i64,
+) -> Option<(str, u64)> needs {
+    sportsdesk.win32.NetClient,
+    sportsdesk.win32.SecretStore,
+    std.sys.Fs,
+    std.sys.Clock,
+} {
+    let start_ns = std.sys.Clock.now()
+    let link_opt = (try cache.lookup_fixture_link_by_any_id(match_id, now_ms)).ok() ?? .None
+
+    let ls_eid = if match_id.starts_with("livescore:") && match_id.len() > 10 {
+        let v: view str = match_id[10..]
+        v.to_owned()
+    } else if link_opt is .Some(lk) && !lk.livescore_eid.is_empty() {
+        lk.livescore_eid.clone()
+    } else {
+        ""
+    }
+    if !ls_eid.is_empty() {
+        if (try bridge.fetch(mut cache, .LiveScore, "incidents/soccer/$ls_eid", true, now_ms)) is .Ok(r) {
+            let evs = sportsdesk.domain.parse_livescore_incidents(r.payload)
+            if latest_goal_scorer_from_events(evs.view_of()) is .Some(hit) {
+                return .Some(hit)
+            }
+        }
+        let elapsed = std.sys.Clock.now() - start_ns
+        if elapsed >= SCORER_BURST_BUDGET_NS {
+            return .None
+        }
+    }
+
+    let espn_eid = if match_id.starts_with("espn:") && match_id.len() > 5 {
+        let v: view str = match_id[5..]
+        v.to_owned()
+    } else if link_opt is .Some(lk) && !lk.espn_eid.is_empty() {
+        lk.espn_eid.clone()
+    } else {
+        ""
+    }
+    if !espn_eid.is_empty() {
+        if (try bridge.fetch(mut cache, .Espn, "all/summary?event=$espn_eid", true, now_ms)) is .Ok(r) {
+            if sportsdesk.domain.parse_espn_summary(r.payload, match_id) is .Some(es) {
+                if latest_goal_scorer_from_events(es.events.view_of()) is .Some(hit) {
+                    return .Some(hit)
+                }
+            }
+        }
+        let elapsed = std.sys.Clock.now() - start_ns
+        if elapsed >= SCORER_BURST_BUDGET_NS {
+            return .None
+        }
+    }
+
+    if has_usable_secret("pitchapi") && is_canonical_match_id(match_id) {
+        if (try bridge.fetch(mut cache, .Pitch, "matches/$match_id/events", true, now_ms)) is .Ok(r) {
+            let evs = sportsdesk.domain.parse_pitch_events(r.payload)
+            if latest_goal_scorer_from_events(evs.view_of()) is .Some(hit) {
+                return .Some(hit)
+            }
+        }
+    }
+    .None
+}
+
+priv fn poll_live_once_full(
+    mut bridge: ApiBridge,
+    mut cache: CacheDb,
+    mut history_opt: Option<HistoryDb>,
     mut last_live: Vec<sportsdesk.domain.Match>,
+    mut watermarks: Vec<MatchScoreWatermark>,
     known_matches: [sportsdesk.domain.Match],
     bundle: PersistedBundle,
+    force: bool,
+    suppress_toasts: bool,
     now_ms: i64,
     evt_tx: std.sync.Channel<IoEvt>,
 ) needs {
@@ -672,14 +1618,81 @@ priv fn poll_live_once_resolved(
     sportsdesk.win32.SecretStore,
     sportsdesk.win32.DesktopHost,
 } {
-    let (raw_fresh, stale) = load_live_feed_with_status(mut bridge, mut cache, bundle.settings.live_source, now_ms)
-    let (fresh, eff_spoilers) = resolve_live_matches_and_spoilers(
+    let today_ymd = utc_ymd_from_ms(now_ms)
+    let active_comps: Vec<str> = []
+    for km in known_matches {
+        let ph = effective_phase(km)
+        if (km.date == today_ymd || (ph is .Live)) && !km.competition_id.is_empty() && !active_comps.contains(km.competition_id) {
+            active_comps.push(km.competition_id.clone())
+        }
+    }
+
+    let (raw_fresh, stale) = load_live_feed_with_status_options(
+        mut bridge,
+        mut cache,
+        bundle.settings.live_source,
+        active_comps.view_of(),
+        force,
+        now_ms,
+    )
+    let (fresh, providers, eff_spoilers) = resolve_live_matches_and_spoilers(
+        mut cache,
         raw_fresh.view_of(),
         bundle.settings.team_catalogue.view_of(),
         known_matches,
         bundle.spoilers,
         now_ms,
     )
+
+    // Exact-ID FT confirmation when a previously Live match disappears from a fresh `/live/` feed.
+    let confirmed_finished: Vec<sportsdesk.domain.Match> = []
+    if !stale && !last_live.is_empty() {
+        for prev_m in last_live {
+            if !(effective_phase(prev_m) is .Live) { continue }
+            let still_present = for fm in fresh {
+                if fm.id == prev_m.id
+                    || sportsdesk.domain.matches_same_fixture(
+                        fm.home.name,
+                        fm.away.name,
+                        fm.kickoff_ms,
+                        prev_m.home.name,
+                        prev_m.away.name,
+                        prev_m.kickoff_ms,
+                    )
+                {
+                    break true
+                }
+            } else {
+                false
+            }
+            if still_present { continue }
+            let wm_idx = ensure_watermark_idx(mut watermarks, prev_m.id, prev_m, now_ms)
+            watermarks[wm_idx].missing_polls += 1
+            let mnum = parse_minute_number(prev_m.minute)
+            if mnum > watermarks[wm_idx].last_minute_num {
+                watermarks[wm_idx].last_minute_num = mnum
+            }
+            if watermarks[wm_idx].last_minute_num >= 85 || watermarks[wm_idx].missing_polls >= 2 {
+                if confirm_disappeared_match_ft(mut bridge, mut cache, prev_m, now_ms) is .Some(conf_m) {
+                    let cprov = match_provider_of(conf_m)
+                    confirmed_finished.push(conf_m.clone())
+                    providers.push(cprov)
+                    fresh.push(conf_m)
+                }
+            }
+        }
+    }
+
+    if !confirmed_finished.is_empty() {
+        match move std.mem.replace(mut history_opt, .None) {
+            .Some(h) => {
+                upsert_finished_by_competition(mut h, confirmed_finished.view_of(), now_ms)
+                put_history_back(mut history_opt, move h)
+            }
+            .None => ()
+        }
+    }
+
     if !last_live.is_empty() && !fresh.is_empty() {
         let favs = build_favorite_list(bundle)
         let tz = bundle.settings.timezone.trim()
@@ -688,9 +1701,11 @@ priv fn poll_live_once_resolved(
         } else {
             current_local_hhmm()
         }
-        let diffs = diff_match_snapshots(
+        let diffs = diff_match_snapshots_stateful(
             last_live.view_of(),
             fresh.view_of(),
+            providers.view_of(),
+            mut watermarks,
             favs.view_of(),
             eff_spoilers,
             bundle.settings.notifications,
@@ -698,7 +1713,19 @@ priv fn poll_live_once_resolved(
             now_ms,
         )
         let inserted_any = false
-        for d in diffs {
+        for i in 0u64..diffs.len() {
+            let d = diffs[i].clone()
+            // Bounded <=1,500ms ScorerBurst on unmasked Goal without scorer (0ms & 0 fetches when hidden!).
+            if (d.kind is .Goal) && !d.hidden && d.notify && !suppress_toasts && !d.body.contains(" — ") {
+                if try_scorer_burst(mut bridge, mut cache, d.match_id, now_ms) is .Some((scorer, gmin)) {
+                    if gmin > 0 {
+                        d.body = "${d.body} — $scorer ($gmin')"
+                    } else {
+                        d.body = "${d.body} — $scorer"
+                    }
+                }
+            }
+
             let item = sportsdesk.domain.EventCenterItem {
                 id: d.id.clone()
                 sport: "football"
@@ -710,9 +1737,9 @@ priv fn poll_live_once_resolved(
                 league_id: d.league_id.clone()
                 read: false
             }
-            if (try cache.insert_event(item)).ok() ?? false {
+            if (try cache.insert_event_at(item, now_ms)).ok() ?? false {
                 inserted_any = true
-                if d.notify {
+                if d.notify && !suppress_toasts {
                     let _ = sportsdesk.win32.DesktopHost.notify(d.title, d.body)
                     if d.kind is .Goal {
                         emit(
@@ -747,6 +1774,39 @@ priv fn poll_live_once_resolved(
     )
 }
 
+priv fn poll_live_once_resolved(
+    mut bridge: ApiBridge,
+    mut cache: CacheDb,
+    mut last_live: Vec<sportsdesk.domain.Match>,
+    known_matches: [sportsdesk.domain.Match],
+    bundle: PersistedBundle,
+    now_ms: i64,
+    evt_tx: std.sync.Channel<IoEvt>,
+) needs {
+    std.sys.Fs,
+    std.sys.Clock,
+    sportsdesk.win32.NetClient,
+    sportsdesk.win32.SecretStore,
+    sportsdesk.win32.DesktopHost,
+} {
+    let empty_hist: Option<HistoryDb> = .None
+    let watermarks: Vec<MatchScoreWatermark> = []
+    poll_live_once_full(
+        mut bridge,
+        mut cache,
+        mut empty_hist,
+        mut last_live,
+        mut watermarks,
+        known_matches,
+        bundle,
+        false,
+        false,
+        now_ms,
+        evt_tx,
+    )
+    close_opt_history(move empty_hist)
+}
+
 priv fn poll_live_once(
     mut bridge: ApiBridge,
     mut cache: CacheDb,
@@ -773,12 +1833,64 @@ priv fn poll_live_once(
     )
 }
 
+priv fn record_f1_live_finish_event(
+    mut cache: CacheDb,
+    fin: sportsdesk.domain.F1FinishEvent,
+    spoilers: sportsdesk.domain.SpoilerStore,
+    policy: sportsdesk.domain.NotificationPolicy,
+    timezone: str,
+    now_ms: i64,
+    evt_tx: std.sync.Channel<IoEvt>,
+) needs {
+    std.sys.Fs,
+    std.sys.Clock,
+    sportsdesk.win32.DesktopHost,
+} {
+    let f1_key = sportsdesk.domain.f1_spoiler_key(fin.season, fin.round)
+    let is_hidden = spoilers.is_hidden(f1_key, now_ms)
+    let raw_title = "Финиш Ф1: ${fin.title_ru}"
+    let raw_body = if is_hidden {
+        "Результаты скрыты (SpoilerGate)"
+    } else if !fin.podium.is_empty() {
+        "Победитель: ${fin.podium[0].driver}"
+    } else {
+        "Гонка завершена"
+    }
+    let item = sportsdesk.domain.EventCenterItem {
+        id: "f1|result|${fin.season}|${fin.round}|${fin.session}"
+        sport: "f1"
+        kind: "result"
+        title: raw_title.clone()
+        body: raw_body.clone()
+        occurred_at_ms: now_ms
+        read: false
+    }
+    if (try cache.insert_event_at(item, now_ms)).ok() ?? false {
+        if (try cache.list_events()).ok() is .Some(all_events) {
+            emit(evt_tx, .EventsUpdated { events: all_events })
+        }
+        if policy.enabled {
+            let tz = timezone.trim()
+            let hhmm = if !tz.is_empty() {
+                sportsdesk.domain.format_local_hm(now_ms, tz)
+            } else {
+                current_local_hhmm()
+            }
+            if !sportsdesk.domain.is_quiet_time(policy, hhmm) {
+                let (nt, nb) = format_f1_radio_message(policy, raw_title, raw_body)
+                let _ = sportsdesk.win32.DesktopHost.notify(nt, nb)
+            }
+        }
+    }
+}
+
 priv fn poll_f1_live_finishes(
     mut bridge: ApiBridge,
     mut cache: CacheDb,
     calendar: [sportsdesk.domain.F1RaceWeekend],
     mut unpublished_by_session: Map<str, i64>,
     mut seen_finishes: Set<str>,
+    bundle: PersistedBundle,
     now_ms: i64,
     stop_flag: std.sync.Shared<std.sync.Mutex<bool>>,
     evt_tx: std.sync.Channel<IoEvt>,
@@ -787,6 +1899,7 @@ priv fn poll_f1_live_finishes(
     std.sys.Clock,
     sportsdesk.win32.NetClient,
     sportsdesk.win32.SecretStore,
+    sportsdesk.win32.DesktopHost,
 } {
     for wk in calendar {
         if is_stopped(stop_flag) { return }
@@ -819,6 +1932,15 @@ priv fn poll_f1_live_finishes(
             ) is .Some(fin) {
                 let _ = unpublished_by_session.remove(key)
                 if fin.is_live && seen_finishes.insert(fin.id.clone()) {
+                    record_f1_live_finish_event(
+                        mut cache,
+                        fin,
+                        bundle.spoilers,
+                        bundle.settings.notifications,
+                        bundle.settings.timezone,
+                        now_ms,
+                        evt_tx,
+                    )
                     emit(evt_tx, .F1FinishCelebration { finish: fin.clone() })
                 }
             }
@@ -849,7 +1971,10 @@ priv fn apply_and_save_profile(
     }
 }
 
-priv fn check_f1_reminders(
+/// Checks upcoming F1 session reminders, decoupled from football `policy.reminder`,
+/// inserting into `event_center` even during quiet hours while gating ONLY `DesktopHost.notify`
+/// on `!is_quiet_time`, and applying `policy.f1_radio` / `f1_radio_name` formatting.
+pub fn check_f1_reminders(
     mut cache: CacheDb,
     calendar: [sportsdesk.domain.F1RaceWeekend],
     mut seen_reminders: Vec<str>,
@@ -872,10 +1997,7 @@ priv fn check_f1_reminders(
     } else {
         current_local_hhmm()
     }
-    let empty_teams: Vec<str> = []
-    if !sportsdesk.domain.should_notify(policy, empty_teams.view_of(), "reminder", hhmm) {
-        return
-    }
+    let quiet = sportsdesk.domain.is_quiet_time(policy, hhmm)
     let inserted_any = false
     for wk in calendar {
         for sess in wk.sessions {
@@ -885,9 +2007,10 @@ priv fn check_f1_reminders(
             let rid = "f1|reminder|${wk.season}|${wk.round}|${sess.id}"
             if seen_reminders.contains(rid) { continue }
             seen_reminders.push(rid.clone())
-            let title = "${wk.title_ru}: ${sess.label_ru}"
+            let raw_title = "${wk.title_ru}: ${sess.label_ru}"
             let mins = (diff + 59_999) / 60_000
-            let body = "Старт через $mins мин."
+            let raw_body = "Старт через $mins мин."
+            let (title, body) = format_f1_radio_message(policy, raw_title, raw_body)
             let item = sportsdesk.domain.EventCenterItem {
                 id: rid
                 sport: "f1"
@@ -897,8 +2020,96 @@ priv fn check_f1_reminders(
                 occurred_at_ms: now_ms
                 read: false
             }
-            if (try cache.insert_event(item)).ok() ?? false {
+            if (try cache.insert_event_at(item, now_ms)).ok() ?? false {
                 inserted_any = true
+                if !quiet {
+                    let _ = sportsdesk.win32.DesktopHost.notify(title, body)
+                }
+            }
+        }
+    }
+    if inserted_any {
+        if (try cache.list_events()).ok() is .Some(all_events) {
+            emit(evt_tx, .EventsUpdated { events: all_events })
+        }
+    }
+}
+
+priv fn team_overrides_allow_reminder(
+    policy: sportsdesk.domain.NotificationPolicy,
+    team_ids: [str],
+) -> bool {
+    if team_ids.is_empty() { return true }
+    for tid in team_ids {
+        let allowed = true
+        for ov in policy.team_overrides {
+            if ov.team_id == tid {
+                allowed = ov.enabled && ov.reminder
+                break
+            }
+        }
+        if allowed { return true }
+    }
+    false
+}
+
+/// Checks pre-match football reminders for upcoming favorite matches, inserting into `event_center`
+/// even during quiet hours while gating ONLY `DesktopHost.notify` on `!is_quiet_time`.
+pub fn check_football_reminders(
+    mut cache: CacheDb,
+    known_matches: [sportsdesk.domain.Match],
+    favorites: [str],
+    mut seen_reminders: Vec<str>,
+    policy: sportsdesk.domain.NotificationPolicy,
+    timezone: str,
+    now_ms: i64,
+    evt_tx: std.sync.Channel<IoEvt>,
+) needs {
+    std.sys.Fs,
+    std.sys.Clock,
+    sportsdesk.win32.DesktopHost,
+} {
+    if !policy.enabled || !policy.reminder {
+        return
+    }
+    let lead_ms = sportsdesk.domain.effective_reminder_minutes(policy).to_i64() * 60_000
+    let tz = timezone.trim()
+    let hhmm = if !tz.is_empty() {
+        sportsdesk.domain.format_local_hm(now_ms, tz)
+    } else {
+        current_local_hhmm()
+    }
+    let quiet = sportsdesk.domain.is_quiet_time(policy, hhmm)
+    let inserted_any = false
+    for m in known_matches {
+        if !(effective_phase(m) is .Scheduled) { continue }
+        if m.kickoff_ms <= now_ms { continue }
+        let diff = m.kickoff_ms - now_ms
+        if diff > lead_ms { continue }
+        if !match_involves_favorites(m, favorites) { continue }
+        let fav_team_ids = matching_favorite_team_ids(m, favorites)
+        if !team_overrides_allow_reminder(policy, fav_team_ids.view_of()) { continue }
+
+        let rid = "football|reminder|${m.id}"
+        if seen_reminders.contains(rid) { continue }
+        seen_reminders.push(rid.clone())
+        let mins = (diff + 59_999) / 60_000
+        let title = "Скоро матч: ${m.home.name} — ${m.away.name}"
+        let body = "Старт через $mins мин."
+        let item = sportsdesk.domain.EventCenterItem {
+            id: rid
+            sport: "football"
+            kind: "reminder"
+            title: title.clone()
+            body: body.clone()
+            occurred_at_ms: now_ms
+            match_id: m.id.clone()
+            league_id: m.competition_id.clone()
+            read: false
+        }
+        if (try cache.insert_event_at(item, now_ms)).ok() ?? false {
+            inserted_any = true
+            if !quiet {
                 let _ = sportsdesk.win32.DesktopHost.notify(title, body)
             }
         }
@@ -910,11 +2121,21 @@ priv fn check_f1_reminders(
     }
 }
 
-/// Runs the dedicated single-owner background I/O & Poller actor loop with a cooperative
+priv fn remaining_ns(now_ns: u64, last_ns: u64, interval_ns: u64) -> u64 {
+    if interval_ns == 0u64 { return MAX_IDLE_SLEEP_NS }
+    if now_ns < last_ns { return interval_ns }
+    let elapsed = now_ns - last_ns
+    if elapsed >= interval_ns { 0u64 } else { interval_ns - elapsed }
+}
+
+priv fn min_u64(a: u64, b: u64) -> u64 {
+    if a < b { a } else { b }
+}
+
+/// Runs the dedicated single-owner background I/O & Adaptive Poller actor loop with a cooperative
 /// shutdown flag. Exclusively owns `CacheDb` (`<data_dir>/cache.sqlite3`) and `HistoryDb`
-/// (`<data_dir>/history.sqlite3`), guaranteeing Windows `LockFileEx` safety and clean WAL
-/// checkpoints on shutdown or backup snapshot. When `stop_flag` is signaled, skips all network
-/// commands and periodic timers, flushing only any queued `.SaveProfile` before exiting.
+/// (`<data_dir>/history.sqlite3`), driving the `S0..S7` adaptive scheduler, dynamic event-driven
+/// sleep (`<= 5s`), Windows sleep/resume recovery, monotonic `profile_gen`, and Silent Catch-Up.
 pub fn run_io_worker_with_stop(
     cmd_ch: std.sync.Channel<IoCmd>,
     evt_ch: std.sync.Channel<IoEvt>,
@@ -959,17 +2180,37 @@ pub fn run_io_worker_with_stop(
     let bridge = ApiBridge.new()
     let bundle = PersistedBundle {}
     let bootstrapped = false
+    let profile_gen: u64 = 0
+    let bootstrap_cursor_ms: i64 = 0
+    let catchup_synthesized_fb = false
+    let catchup_synthesized_f1 = false
     let watched_match_id = ""
+    let visibility_mode: u8 = VISIBILITY_FOREGROUND
+    let detail_is_analysis_tab = true
+    let detail_spoiler_hidden = false
+    let watch_settle_stage: u8 = 0
+    let watch_settle_due_ns: u64 = 0u64
+
     let last_live: Vec<sportsdesk.domain.Match> = []
+    let watermarks: Vec<MatchScoreWatermark> = []
     let known_matches: Vec<sportsdesk.domain.Match> = []
     let f1_calendar: Vec<sportsdesk.domain.F1RaceWeekend> = []
     let f1_unpublished_by_session: Map<str, i64> = Map.new()
     let seen_f1_finishes: Set<str> = Set.new()
     let seen_f1_reminders: Vec<str> = []
-    let last_live_poll_ns: u64 = std.sys.Clock.now()
-    let last_watch_detail_ns: u64 = last_live_poll_ns
-    let last_f1_poll_ns: u64 = last_live_poll_ns
+    let seen_fb_reminders: Vec<str> = []
+
+    let init_ns = std.sys.Clock.now()
+    let last_live_poll_ns: u64 = init_ns
+    let last_watch_detail_ns: u64 = init_ns
+    let last_reminder_check_ns: u64 = init_ns
+    let last_f1_poll_ns: u64 = init_ns
     let last_backup_check_ns: u64 = 0u64
+    let auto_backup_fail_count: u32 = 0u32
+    let auto_backup_backoff_until_ns: u64 = 0u64
+    let poll_tick_seq: u64 = 1u64
+    let last_tick_wall_ms: i64 = wall_now_ms()
+    let last_tick_mono_ns: u64 = init_ns
 
     loop {
         if is_stopped(stop_flag) {
@@ -978,8 +2219,10 @@ pub fn run_io_worker_with_stop(
             let allow_save = bootstrapped || !((try std.sys.Fs.exists(std.path.join(data_dir, "profile.json"))).ok() ?? true)
             if allow_save {
                 for pcmd in pending {
-                    if pcmd is .SaveProfile { bundle: next_bundle } {
-                        apply_and_save_profile(data_dir, mut bundle, next_bundle, evt_ch)
+                    if pcmd is .SaveProfile { bundle: next_bundle, gen } {
+                        if gen == 0 || gen >= profile_gen {
+                            apply_and_save_profile(data_dir, mut bundle, next_bundle, evt_ch)
+                        }
                     }
                 }
             }
@@ -990,20 +2233,68 @@ pub fn run_io_worker_with_stop(
             break
         }
 
-        let recv_res = cmd_ch.recv_timeout(RECV_TICK_NS)
+        // Compute dynamic event-driven sleep duration up to 5s (replaces fixed 250ms 4 Hz spin).
+        let loop_now_ns = std.sys.Clock.now()
+        let loop_now_ms = wall_now_ms()
+        let next_sleep_ns: u64 = if !bootstrapped {
+            1_000_000_000u64
+        } else {
+            let eff_watch_hidden = !watched_match_id.is_empty()
+                && (detail_spoiler_hidden || is_match_hidden_multi_id(mut cache, watched_match_id, bundle.spoilers, loop_now_ms))
+            let has_espn_watch = if !watched_match_id.is_empty() {
+                watched_match_id.starts_with("espn:")
+                    || (((try cache.lookup_fixture_link_by_any_id(watched_match_id, loop_now_ms)).ok() ?? .None) is .Some(lk) && !lk.espn_eid.is_empty())
+            } else {
+                false
+            }
+            let (_, global_ms, watch_ms) = compute_football_poll_phase(
+                known_matches.view_of(),
+                watched_match_id,
+                visibility_mode,
+                eff_watch_hidden,
+                bundle.settings.notifications.enabled,
+                has_espn_watch,
+                loop_now_ms,
+                poll_tick_seq,
+            )
+            let due = MAX_IDLE_SLEEP_NS
+            if global_ms > 0u64 {
+                due = min_u64(due, remaining_ns(loop_now_ns, last_live_poll_ns, global_ms * 1_000_000u64))
+            }
+            if watch_settle_stage == 1u8 || watch_settle_stage == 2u8 {
+                let s_rem = if loop_now_ns >= watch_settle_due_ns { 0u64 } else { watch_settle_due_ns - loop_now_ns }
+                due = min_u64(due, s_rem)
+            } else if !watched_match_id.is_empty() && watch_ms > 0u64 {
+                due = min_u64(due, remaining_ns(loop_now_ns, last_watch_detail_ns, watch_ms * 1_000_000u64))
+            }
+            due = min_u64(due, remaining_ns(loop_now_ns, last_reminder_check_ns, POLL_REMINDER_NS))
+            if !f1_calendar.is_empty() {
+                due = min_u64(due, remaining_ns(loop_now_ns, last_f1_poll_ns, POLL_F1_NS))
+            }
+            if bundle.backup_enabled && !bundle.backup_folder.trim().is_empty() {
+                due = min_u64(due, remaining_ns(loop_now_ns, last_backup_check_ns, POLL_BACKUP_CHECK_NS))
+            }
+            if due < MIN_SLEEP_NS { MIN_SLEEP_NS } else if due > MAX_IDLE_SLEEP_NS { MAX_IDLE_SLEEP_NS } else { due }
+        }
+
+        let recv_res = cmd_ch.recv_timeout(next_sleep_ns)
         if is_stopped(stop_flag) {
             let allow_save = bootstrapped || !((try std.sys.Fs.exists(std.path.join(data_dir, "profile.json"))).ok() ?? true)
             if allow_save {
                 if recv_res is .Ok(stop_cmd) {
-                    if stop_cmd is .SaveProfile { bundle: next_bundle } {
-                        apply_and_save_profile(data_dir, mut bundle, next_bundle, evt_ch)
+                    if stop_cmd is .SaveProfile { bundle: next_bundle, gen } {
+                        if gen == 0 || gen >= profile_gen {
+                            apply_and_save_profile(data_dir, mut bundle, next_bundle, evt_ch)
+                        }
                     }
                 }
                 let pending: Vec<IoCmd> = []
                 let _ = cmd_ch.drain(mut pending)
                 for pcmd in pending {
-                    if pcmd is .SaveProfile { bundle: next_bundle } {
-                        apply_and_save_profile(data_dir, mut bundle, next_bundle, evt_ch)
+                    if pcmd is .SaveProfile { bundle: next_bundle, gen } {
+                        if gen == 0 || gen >= profile_gen {
+                            apply_and_save_profile(data_dir, mut bundle, next_bundle, evt_ch)
+                        }
                     }
                 }
             }
@@ -1012,6 +2303,32 @@ pub fn run_io_worker_with_stop(
                 let _ = (try cache.set_cursor("football", stop_ms, stop_ms)).is_ok()
             }
             break
+        }
+
+        // Windows sleep/resume wall-clock jump recovery (> 30s divergence from monotonic clock).
+        let after_wall_ms = wall_now_ms()
+        let after_mono_ns = std.sys.Clock.now()
+        let sleep_jump_ms = detect_sleep_resume_jump_ms(last_tick_wall_ms, after_wall_ms, last_tick_mono_ns, after_mono_ns)
+        last_tick_wall_ms = after_wall_ms
+        last_tick_mono_ns = after_mono_ns
+        if bootstrapped && sleep_jump_ms > SLEEP_RESUME_THRESHOLD_MS {
+            sportsdesk.win32.NetClient.cancel_inflight()
+            bridge.reset_transient_circuits()
+            let suppress_storm = sleep_jump_ms > SLEEP_TOAST_SUPPRESS_MS
+            poll_live_once_full(
+                mut bridge,
+                mut cache,
+                mut history_opt,
+                mut last_live,
+                mut watermarks,
+                known_matches.view_of(),
+                bundle,
+                true,
+                suppress_storm,
+                after_wall_ms,
+                evt_ch,
+            )
+            last_live_poll_ns = std.sys.Clock.now()
         }
 
         match recv_res {
@@ -1023,7 +2340,10 @@ pub fn run_io_worker_with_stop(
                         break
                     }
                     .Bootstrap => {
-                        bundle = emit_bootstrap(mut cache, mut history_opt, data_dir, now_ms, evt_ch)
+                        profile_gen += 1
+                        let (loaded_b, cur_ms) = emit_bootstrap(mut cache, mut history_opt, data_dir, profile_gen, now_ms, evt_ch)
+                        bundle = loaded_b
+                        bootstrap_cursor_ms = cur_ms
                         match move std.mem.replace(mut history_opt, .None) {
                             .Some(h) => {
                                 let from_ymd = utc_ymd_from_ms(now_ms - 2 * sportsdesk.domain.MS_PER_DAY)
@@ -1036,17 +2356,24 @@ pub fn run_io_worker_with_stop(
                         }
                         emit_diagnostics(bridge, mut cache, mut history_opt, cache_path, history_path, evt_ch)
                         bootstrapped = true
-                        last_live_poll_ns = std.sys.Clock.now()
-                        last_watch_detail_ns = last_live_poll_ns
-                        last_f1_poll_ns = last_live_poll_ns
+                        let b_ns = std.sys.Clock.now()
+                        last_live_poll_ns = b_ns
+                        last_watch_detail_ns = b_ns
+                        last_reminder_check_ns = b_ns
+                        last_f1_poll_ns = b_ns
                     }
                     .RefreshLiveFeed => {
-                        poll_live_once_resolved(
+                        // Plumb force: true through explicit RefreshLiveFeed commands!
+                        poll_live_once_full(
                             mut bridge,
                             mut cache,
+                            mut history_opt,
                             mut last_live,
+                            mut watermarks,
                             known_matches.view_of(),
                             bundle,
+                            true,
+                            false,
                             now_ms,
                             evt_ch,
                         )
@@ -1078,11 +2405,38 @@ pub fn run_io_worker_with_stop(
                         emit(
                             evt_ch,
                             .HomeWeekLoaded {
-                                matches
+                                matches: matches.clone()
                                 stale
                                 fetched_at_ms: now_ms
                             },
                         )
+                        let favs = build_favorite_list(bundle)
+                        check_football_reminders(
+                            mut cache,
+                            known_matches.view_of(),
+                            favs.view_of(),
+                            mut seen_fb_reminders,
+                            bundle.settings.notifications,
+                            bundle.settings.timezone,
+                            now_ms,
+                            evt_ch,
+                        )
+                        if bootstrap_cursor_ms > 0 && !catchup_synthesized_fb {
+                            catchup_synthesized_fb = true
+                            if synthesize_football_catchup(
+                                mut cache,
+                                bootstrap_cursor_ms,
+                                matches.view_of(),
+                                favs.view_of(),
+                                bundle.spoilers,
+                                now_ms,
+                            ) is .Some(summary) {
+                                if (try cache.list_events()).ok() is .Some(evs) {
+                                    emit(evt_ch, .EventsUpdated { events: evs })
+                                }
+                                emit(evt_ch, .CatchUpReady { summary: .Some(summary) })
+                            }
+                        }
                     }
                     .LoadCompetition { comp_id, force } => {
                         let res = match move std.mem.replace(mut history_opt, .None) {
@@ -1125,10 +2479,22 @@ pub fn run_io_worker_with_stop(
                         )
                     }
                     .LoadMatchDetail { match_id, force } => {
+                        let is_hidden = is_match_hidden_multi_id(mut cache, match_id, bundle.spoilers, now_ms)
+                            || (detail_spoiler_hidden && match_id == watched_match_id)
                         let detail_res: Result<sportsdesk.domain.MatchDetailBundle, ApiFailure> =
                             match move std.mem.replace(mut history_opt, .None) {
                                 .Some(h) => {
-                                    let out = try load_match_detail(mut bridge, mut cache, mut h, match_id, force, now_ms)
+                                    let out = try load_match_detail_opts(
+                                        mut bridge,
+                                        mut cache,
+                                        mut h,
+                                        match_id,
+                                        force,
+                                        detail_is_analysis_tab,
+                                        is_hidden,
+                                        false,
+                                        now_ms,
+                                    )
                                     put_history_back(mut history_opt, move h)
                                     out
                                 }
@@ -1136,18 +2502,47 @@ pub fn run_io_worker_with_stop(
                             }
                         match move detail_res {
                             .Ok(detail) => {
-                                let h2h: Vec<sportsdesk.domain.Match> = match move std.mem.replace(mut history_opt, .None) {
-                                    .Some(h) => {
-                                        let out = (try h.head_to_head(detail.fixture.home.id, detail.fixture.away.id)).ok() ?? []
-                                        put_history_back(mut history_opt, move h)
-                                        out
+                                let h2h: Vec<sportsdesk.domain.Match> = if is_hidden {
+                                    []
+                                } else {
+                                    match move std.mem.replace(mut history_opt, .None) {
+                                        .Some(h) => {
+                                            let out = load_match_h2h(
+                                                mut bridge,
+                                                mut cache,
+                                                mut h,
+                                                match_id,
+                                                detail.fixture.home.id,
+                                                detail.fixture.away.id,
+                                                force,
+                                                now_ms,
+                                            )
+                                            put_history_back(mut history_opt, move h)
+                                            out
+                                        }
+                                        .None => []
                                     }
-                                    .None => []
                                 }
-                                emit(evt_ch, .MatchDetailLoaded { detail: .Some(detail.clone()), h2h, error: .None })
+                                emit(
+                                    evt_ch,
+                                    .MatchDetailLoaded {
+                                        detail: .Some(detail.clone())
+                                        h2h
+                                        error: .None
+                                        match_id: match_id.clone()
+                                    },
+                                )
                             }
                             .Err(f) => {
-                                emit(evt_ch, .MatchDetailLoaded { detail: .None, h2h: [], error: .Some(f.message) })
+                                emit(
+                                    evt_ch,
+                                    .MatchDetailLoaded {
+                                        detail: .None
+                                        h2h: []
+                                        error: .Some(f.message)
+                                        match_id: match_id.clone()
+                                    },
+                                )
                             }
                         }
                     }
@@ -1230,6 +2625,15 @@ pub fn run_io_worker_with_stop(
                                         ) is .Some(fin) {
                                             let _ = f1_unpublished_by_session.remove(race_key)
                                             if fin.is_live && seen_f1_finishes.insert(fin.id.clone()) {
+                                                record_f1_live_finish_event(
+                                                    mut cache,
+                                                    fin,
+                                                    bundle.spoilers,
+                                                    bundle.settings.notifications,
+                                                    bundle.settings.timezone,
+                                                    now_ms,
+                                                    evt_ch,
+                                                )
                                                 emit(evt_ch, .F1FinishCelebration { finish: fin.clone() })
                                             }
                                         }
@@ -1237,6 +2641,30 @@ pub fn run_io_worker_with_stop(
                                 }
                                 let st = f1.stale
                                 emit(evt_ch, .F1Loaded { bundle: f1.clone(), stale: st, error: .None })
+                                check_f1_reminders(
+                                    mut cache,
+                                    f1_calendar.view_of(),
+                                    mut seen_f1_reminders,
+                                    bundle.settings.notifications,
+                                    bundle.settings.timezone,
+                                    now_ms,
+                                    evt_ch,
+                                )
+                                if bootstrap_cursor_ms > 0 && !catchup_synthesized_f1 {
+                                    catchup_synthesized_f1 = true
+                                    if synthesize_f1_catchup(
+                                        mut cache,
+                                        bootstrap_cursor_ms,
+                                        f1,
+                                        bundle.spoilers,
+                                        now_ms,
+                                    ) is .Some(summary) {
+                                        if (try cache.list_events()).ok() is .Some(evs) {
+                                            emit(evt_ch, .EventsUpdated { events: evs })
+                                        }
+                                        emit(evt_ch, .CatchUpReady { summary: .Some(summary) })
+                                    }
+                                }
                             }
                             .Err(f) => {
                                 emit(
@@ -1265,29 +2693,65 @@ pub fn run_io_worker_with_stop(
                     }
                     .LoadF1Session { year, session_key } => {
                         let empty_drivers: Vec<u64> = []
-                        let res = try load_f1_openf1_session_with_stop(
+                        let res = try load_f1_openf1_session_with_calendar(
                             mut bridge,
                             mut cache,
                             year,
                             session_key,
                             empty_drivers.view_of(),
+                            f1_calendar.view_of(),
                             now_ms,
                             stop_flag,
                         )
                         match move res {
-                            .Ok(analysis) => emit(evt_ch, .F1SessionLoaded { analysis: .Some(analysis.clone()), error: .None })
-                            .Err(f) => emit(evt_ch, .F1SessionLoaded { analysis: .None, error: .Some(f.message.clone()) })
+                            .Ok(analysis) => emit(
+                                evt_ch,
+                                .F1SessionLoaded {
+                                    analysis: .Some(analysis.clone())
+                                    error: .None
+                                    year: year.clone()
+                                    requested_session_key: session_key.clone()
+                                },
+                            )
+                            .Err(f) => emit(
+                                evt_ch,
+                                .F1SessionLoaded {
+                                    analysis: .None
+                                    error: .Some(f.message.clone())
+                                    year: year.clone()
+                                    requested_session_key: session_key.clone()
+                                },
+                            )
                         }
                     }
                     .WatchMatch { match_id } => {
                         watched_match_id = match_id.clone()
+                        watch_settle_stage = 0u8
+                        watch_settle_due_ns = 0u64
                         last_watch_detail_ns = std.sys.Clock.now()
                     }
                     .UnwatchMatch => {
                         watched_match_id = ""
+                        watch_settle_stage = 0u8
+                        watch_settle_due_ns = 0u64
                     }
-                    .SaveProfile { bundle: next_bundle } => {
-                        if bootstrapped || !((try std.sys.Fs.exists(std.path.join(data_dir, "profile.json"))).ok() ?? true) {
+                    .SetVisibility { mode } => {
+                        visibility_mode = if mode > VISIBILITY_TRAY_HIDDEN { VISIBILITY_TRAY_HIDDEN } else { mode }
+                    }
+                    .SetDetailContext { match_id, is_analysis_tab, spoiler_hidden } => {
+                        detail_is_analysis_tab = is_analysis_tab
+                        detail_spoiler_hidden = spoiler_hidden
+                        if !match_id.trim().is_empty() && watched_match_id != match_id {
+                            watched_match_id = match_id.clone()
+                            watch_settle_stage = 0u8
+                            watch_settle_due_ns = 0u64
+                        }
+                    }
+                    .SaveProfile { bundle: next_bundle, gen } => {
+                        // Guard against stale UI saves overwriting RestoreBackup / ImportDiaryJson.
+                        if gen > 0 && gen < profile_gen {
+                            ()
+                        } else if bootstrapped || !((try std.sys.Fs.exists(std.path.join(data_dir, "profile.json"))).ok() ?? true) {
                             apply_and_save_profile(data_dir, mut bundle, next_bundle, evt_ch)
                         }
                     }
@@ -1298,6 +2762,7 @@ pub fn run_io_worker_with_stop(
                         } else {
                             (try sportsdesk.win32.SecretStore.write_secret("pitchapi", trimmed)).is_ok()
                         }
+                        bridge.reset_pitch_live_latch()
                         let st = current_secret_status()
                         emit(evt_ch, .SecretStatusChanged { pitch: st.pitch, kino: st.kino, kino_client: st.kino_client })
                         emit(
@@ -1357,7 +2822,10 @@ pub fn run_io_worker_with_stop(
                     .MarkEventsRead { ids } => {
                         let marked = (try cache.mark_events_read(ids.view_of())).is_ok()
                         let _ = marked
-                        let _ = (try cache.set_cursor("football", now_ms, now_ms)).is_ok()
+                        // Only advance sync_cursor on mark-all read (`ids.is_empty()`), NEVER on partial read!
+                        if ids.is_empty() {
+                            let _ = (try cache.set_cursor("football", now_ms, now_ms)).is_ok()
+                        }
                         let events = (try cache.list_events()).ok() ?? []
                         emit(evt_ch, .EventsUpdated { events })
                     }
@@ -1394,11 +2862,31 @@ pub fn run_io_worker_with_stop(
                         let res = try import_diary_json_file(path)
                         match move res {
                             .Ok(diary) => {
+                                let prev_diary = bundle.diary.clone()
                                 bundle.diary = diary.clone()
-                                let saved = (try save_profile(data_dir, bundle)).is_ok()
-                                let _ = saved
-                                emit(evt_ch, .DiaryImported { diary: diary.clone() })
-                                emit(evt_ch, .StatusToast { message: "Дневник импортирован.", is_error: false })
+                                match try save_profile(data_dir, bundle) {
+                                    .Ok(()) => {
+                                        profile_gen += 1
+                                        emit(evt_ch, .DiaryImported { diary: diary.clone(), profile_gen })
+                                        emit(evt_ch, .StatusToast { message: "Дневник импортирован.", is_error: false })
+                                    }
+                                    .Err(_) => {
+                                        bundle.diary = prev_diary
+                                        emit(evt_ch, .StatusToast { message: "Не удалось сохранить импортированный дневник в профиль.", is_error: true })
+                                    }
+                                }
+                            }
+                            .Err(.UnsupportedVersion(v)) => {
+                                emit(
+                                    evt_ch,
+                                    .StatusToast {
+                                        message: "Версия дневника ($v) новее поддерживаемой. Обновите приложение."
+                                        is_error: true
+                                    },
+                                )
+                            }
+                            .Err(.TooLarge) => {
+                                emit(evt_ch, .StatusToast { message: "Файл дневника превышает допустимый размер.", is_error: true })
                             }
                             .Err(_) => {
                                 emit(evt_ch, .StatusToast { message: "Не удалось импортировать файл дневника.", is_error: true })
@@ -1412,8 +2900,7 @@ pub fn run_io_worker_with_stop(
                                 bundle.backup_folder = folder.clone()
                                 bundle.backup_last_at = now_ms
                                 bundle.backup_last_file = info.path.clone()
-                                let prof_saved = (try save_profile(data_dir, bundle)).is_ok()
-                                let _ = prof_saved
+                                let save_ok = (try save_profile(data_dir, bundle)).is_ok()
                                 emit(
                                     evt_ch,
                                     .BackupFinished {
@@ -1423,6 +2910,9 @@ pub fn run_io_worker_with_stop(
                                         last_file: info.path.clone()
                                     },
                                 )
+                                if !save_ok {
+                                    emit(evt_ch, .StatusToast { message: "Копия создана, но не удалось обновить метаданные профиля.", is_error: true })
+                                }
                             }
                             .Err(_) => {
                                 emit(
@@ -1450,6 +2940,7 @@ pub fn run_io_worker_with_stop(
                         match move res {
                             .Ok(restored) => {
                                 bundle = restored.clone()
+                                profile_gen += 1
                                 let offline_list = history_offline_list_or_empty(mut history_opt)
                                 emit(evt_ch, .OfflineListUpdated { items: offline_list.clone() })
                                 emit(
@@ -1471,6 +2962,7 @@ pub fn run_io_worker_with_stop(
                                         catchup
                                         secret_status: current_secret_status()
                                         offline_list
+                                        profile_gen
                                     },
                                 )
                             }
@@ -1495,7 +2987,7 @@ pub fn run_io_worker_with_stop(
                         }
                         let default_season = sportsdesk.domain.competition_season_param(comp_id, now_ms)
                         let eff_season = if season.trim().is_empty() { default_season.clone() } else { season.trim() }
-                        let ok = match move std.mem.replace(mut history_opt, .None) {
+                        let save_res: Result<(), str> = match move std.mem.replace(mut history_opt, .None) {
                             .Some(h) => {
                                 let ms: Vec<sportsdesk.domain.Match> = if eff_season == default_season {
                                     let loaded = load_competition_matches(
@@ -1529,8 +3021,8 @@ pub fn run_io_worker_with_stop(
                                         (try h.season_matches(comp_id, eff_season)).ok() ?? []
                                     }
                                 }
-                                let saved = if ms.is_empty() {
-                                    false
+                                let out_r: Result<(), str> = if ms.is_empty() {
+                                    .Err("Нет загруженных матчей для сохранения офлайн-сезона.")
                                 } else {
                                     let existing_pinned = match (try h.offline_get(comp_id, eff_season)).ok() ?? .None {
                                         .Some(ex) => ex.pinned
@@ -1544,22 +3036,24 @@ pub fn run_io_worker_with_stop(
                                         now_ms,
                                         existing_pinned,
                                     )
-                                    (try h.offline_put(pkg, now_ms)).is_ok()
+                                    match try h.offline_put(pkg, now_ms) {
+                                        .Ok(_) => .Ok(())
+                                        .Err(.LimitExceeded(msg)) => .Err(msg)
+                                        .Err(.InvalidData(msg)) => .Err(msg)
+                                        .Err(_) => .Err("Не удалось сохранить офлайн-сезон.")
+                                    }
                                 }
                                 put_history_back(mut history_opt, move h)
-                                saved
+                                out_r
                             }
-                            .None => false
+                            .None => .Err("База истории недоступна.")
                         }
                         let items = history_offline_list_or_empty(mut history_opt)
                         emit(evt_ch, .OfflineListUpdated { items })
-                        emit(
-                            evt_ch,
-                            .StatusToast {
-                                message: if ok { "Офлайн-сезон сохранён." } else { "Нет загруженных матчей для сохранения офлайн-сезона." }
-                                is_error: !ok
-                            },
-                        )
+                        match save_res {
+                            .Ok(()) => emit(evt_ch, .StatusToast { message: "Офлайн-сезон сохранён.", is_error: false })
+                            .Err(err_msg) => emit(evt_ch, .StatusToast { message: err_msg, is_error: true })
+                        }
                     }
                     .OfflinePin { comp_id, season, pinned } => {
                         let ok = match move std.mem.replace(mut history_opt, .None) {
@@ -1637,72 +3131,175 @@ pub fn run_io_worker_with_stop(
 
         if bootstrapped && !is_stopped(stop_flag) {
             let now_ns = std.sys.Clock.now()
-            let poll_interval = if !watched_match_id.is_empty() {
-                POLL_WATCH_NS
+            let now_ms = wall_now_ms()
+            let eff_watch_hidden = !watched_match_id.is_empty()
+                && (detail_spoiler_hidden || is_match_hidden_multi_id(mut cache, watched_match_id, bundle.spoilers, now_ms))
+            let has_espn_watch = if !watched_match_id.is_empty() {
+                watched_match_id.starts_with("espn:")
+                    || (((try cache.lookup_fixture_link_by_any_id(watched_match_id, now_ms)).ok() ?? .None) is .Some(lk) && !lk.espn_eid.is_empty())
             } else {
-                POLL_IDLE_NS
+                false
             }
-            if now_ns >= last_live_poll_ns + poll_interval {
+            let (_, global_ms, watch_ms) = compute_football_poll_phase(
+                known_matches.view_of(),
+                watched_match_id,
+                visibility_mode,
+                eff_watch_hidden,
+                bundle.settings.notifications.enabled,
+                has_espn_watch,
+                now_ms,
+                poll_tick_seq,
+            )
+
+            // 1. Global live football poll (`S0..S7` adaptive cadence).
+            if global_ms > 0u64 && remaining_ns(now_ns, last_live_poll_ns, global_ms * 1_000_000u64) == 0u64 {
                 last_live_poll_ns = now_ns
-                let now_ms = wall_now_ms()
-                poll_live_once_resolved(
+                poll_tick_seq += 1u64
+                poll_live_once_full(
                     mut bridge,
                     mut cache,
+                    mut history_opt,
                     mut last_live,
+                    mut watermarks,
                     known_matches.view_of(),
                     bundle,
+                    false,
+                    false,
                     now_ms,
                     evt_ch,
                 )
+                remember_known_matches(mut known_matches, last_live.view_of())
             }
             if is_stopped(stop_flag) {
                 continue
             }
-            if !watched_match_id.is_empty() && now_ns >= last_watch_detail_ns + POLL_WATCH_DETAIL_NS {
-                last_watch_detail_ns = now_ns
-                let now_ms = wall_now_ms()
-                let detail_res: Result<sportsdesk.domain.MatchDetailBundle, ApiFailure> =
-                    match move std.mem.replace(mut history_opt, .None) {
-                        .Some(h) => {
-                            let out = try load_match_detail(mut bridge, mut cache, mut h, watched_match_id, false, now_ms)
-                            put_history_back(mut history_opt, move h)
-                            out
+
+            // 2. Active watched match poll (`S2`/`S3`/`S5`/`S6`) and `S7_SETTLE` -> auto-unwatch.
+            if !watched_match_id.is_empty() && !eff_watch_hidden {
+                let run_settle = (watch_settle_stage == 1u8 || watch_settle_stage == 2u8)
+                    && now_ns >= watch_settle_due_ns
+                let run_regular_watch = watch_settle_stage == 0u8
+                    && watch_ms > 0u64
+                    && remaining_ns(now_ns, last_watch_detail_ns, watch_ms * 1_000_000u64) == 0u64
+
+                if run_settle || run_regular_watch {
+                    last_watch_detail_ns = now_ns
+                    poll_tick_seq += 1u64
+                    let w_id = watched_match_id.clone()
+                    let detail_res: Result<sportsdesk.domain.MatchDetailBundle, ApiFailure> =
+                        match move std.mem.replace(mut history_opt, .None) {
+                            .Some(h) => {
+                                let out = try load_match_detail_opts(
+                                    mut bridge,
+                                    mut cache,
+                                    mut h,
+                                    w_id,
+                                    false,
+                                    detail_is_analysis_tab,
+                                    false,
+                                    run_settle,
+                                    now_ms,
+                                )
+                                put_history_back(mut history_opt, move h)
+                                out
+                            }
+                            .None => .Err(make_failure(.Pitch, .Upstream, 0))
                         }
-                        .None => .Err(make_failure(.Pitch, .Upstream, 0))
-                    }
-                if detail_res is .Ok(detail) {
-                    let h2h: Vec<sportsdesk.domain.Match> = match move std.mem.replace(mut history_opt, .None) {
-                        .Some(h) => {
-                            let out = (try h.head_to_head(detail.fixture.home.id, detail.fixture.away.id)).ok() ?? []
-                            put_history_back(mut history_opt, move h)
-                            out
+                    if detail_res is .Ok(detail) {
+                        let h2h: Vec<sportsdesk.domain.Match> = match move std.mem.replace(mut history_opt, .None) {
+                            .Some(h) => {
+                                let out = (try h.head_to_head(detail.fixture.home.id, detail.fixture.away.id)).ok() ?? []
+                                put_history_back(mut history_opt, move h)
+                                out
+                            }
+                            .None => []
                         }
-                        .None => []
+                        emit(
+                            evt_ch,
+                            .MatchDetailLoaded {
+                                detail: .Some(detail.clone())
+                                h2h
+                                error: .None
+                                match_id: w_id.clone()
+                            },
+                        )
+
+                        let d_phase = effective_phase(detail.fixture)
+                        if d_phase is .Cancelled {
+                            watched_match_id = ""
+                            watch_settle_stage = 0u8
+                            watch_settle_due_ns = 0u64
+                        } else if d_phase is .Finished {
+                            if watch_settle_stage == 0u8 {
+                                watch_settle_stage = 1u8
+                                watch_settle_due_ns = now_ns + SETTLE_FIRST_DELAY_NS
+                            } else if watch_settle_stage == 1u8 {
+                                if has_usable_secret("pitchapi") && detail_is_analysis_tab && detail.shots.is_empty() {
+                                    watch_settle_stage = 2u8
+                                    watch_settle_due_ns = now_ns + SETTLE_SECOND_DELAY_NS
+                                } else {
+                                    watched_match_id = ""
+                                    watch_settle_stage = 0u8
+                                    watch_settle_due_ns = 0u64
+                                }
+                            } else {
+                                // S7_SETTLE complete: mark immutable & auto-clear watched_match_id (0 req/min).
+                                watched_match_id = ""
+                                watch_settle_stage = 0u8
+                                watch_settle_due_ns = 0u64
+                            }
+                        }
+                    } else if run_settle {
+                        watched_match_id = ""
+                        watch_settle_stage = 0u8
+                        watch_settle_due_ns = 0u64
                     }
-                    emit(evt_ch, .MatchDetailLoaded { detail: .Some(detail.clone()), h2h, error: .None })
                 }
             }
             if is_stopped(stop_flag) {
                 continue
             }
-            if !f1_calendar.is_empty() && now_ns >= last_f1_poll_ns + POLL_F1_NS {
-                last_f1_poll_ns = now_ns
-                let now_ms = wall_now_ms()
-                check_f1_reminders(
+
+            // 3. 30s pre-match Football & F1 reminder tick (independent of 5-min F1 Jolpica poll).
+            if remaining_ns(now_ns, last_reminder_check_ns, POLL_REMINDER_NS) == 0u64 {
+                last_reminder_check_ns = now_ns
+                let favs = build_favorite_list(bundle)
+                check_football_reminders(
                     mut cache,
-                    f1_calendar.view_of(),
-                    mut seen_f1_reminders,
+                    known_matches.view_of(),
+                    favs.view_of(),
+                    mut seen_fb_reminders,
                     bundle.settings.notifications,
                     bundle.settings.timezone,
                     now_ms,
                     evt_ch,
                 )
+                if !f1_calendar.is_empty() {
+                    check_f1_reminders(
+                        mut cache,
+                        f1_calendar.view_of(),
+                        mut seen_f1_reminders,
+                        bundle.settings.notifications,
+                        bundle.settings.timezone,
+                        now_ms,
+                        evt_ch,
+                    )
+                }
+            }
+            if is_stopped(stop_flag) {
+                continue
+            }
+
+            // 4. 5-min F1 live race/sprint finish poll.
+            if !f1_calendar.is_empty() && remaining_ns(now_ns, last_f1_poll_ns, POLL_F1_NS) == 0u64 {
+                last_f1_poll_ns = now_ns
                 poll_f1_live_finishes(
                     mut bridge,
                     mut cache,
                     f1_calendar.view_of(),
                     mut f1_unpublished_by_session,
                     mut seen_f1_finishes,
+                    bundle,
                     now_ms,
                     stop_flag,
                     evt_ch,
@@ -1711,13 +3308,15 @@ pub fn run_io_worker_with_stop(
             if is_stopped(stop_flag) {
                 continue
             }
+
+            // 5. Overflow-safe periodic auto-backup check with exponential failure backoff & error toast.
             if bundle.backup_enabled
                 && !bundle.backup_folder.trim().is_empty()
-                && (last_backup_check_ns == 0u64 || now_ns >= last_backup_check_ns + POLL_BACKUP_CHECK_NS)
+                && now_ns >= auto_backup_backoff_until_ns
+                && (last_backup_check_ns == 0u64 || remaining_ns(now_ns, last_backup_check_ns, POLL_BACKUP_CHECK_NS) == 0u64)
             {
                 last_backup_check_ns = now_ns
-                let now_ms = wall_now_ms()
-                if now_ms >= bundle.backup_last_at + AUTO_BACKUP_INTERVAL_MS {
+                if now_ms >= bundle.backup_last_at && (now_ms - bundle.backup_last_at) >= AUTO_BACKUP_INTERVAL_MS {
                     let bkp_res = try create_backup(
                         data_dir,
                         bundle.backup_folder,
@@ -1726,20 +3325,39 @@ pub fn run_io_worker_with_stop(
                         history_path,
                         now_ms,
                     )
-                    if bkp_res is .Ok(info) {
-                        bundle.backup_last_at = now_ms
-                        bundle.backup_last_file = info.path.clone()
-                        let saved = (try save_profile(data_dir, bundle)).is_ok()
-                        let _ = saved
-                        emit(
-                            evt_ch,
-                            .BackupFinished {
-                                ok: true
-                                message: "Автоматическая резервная копия создана: ${info.path}"
-                                last_at: now_ms
-                                last_file: info.path.clone()
-                            },
-                        )
+                    match move bkp_res {
+                        .Ok(info) => {
+                            auto_backup_fail_count = 0u32
+                            auto_backup_backoff_until_ns = 0u64
+                            bundle.backup_last_at = now_ms
+                            bundle.backup_last_file = info.path.clone()
+                            let saved = (try save_profile(data_dir, bundle)).is_ok()
+                            let _ = saved
+                            emit(
+                                evt_ch,
+                                .BackupFinished {
+                                    ok: true
+                                    message: "Автоматическая резервная копия создана: ${info.path}"
+                                    last_at: now_ms
+                                    last_file: info.path.clone()
+                                },
+                            )
+                        }
+                        .Err(_) => {
+                            auto_backup_fail_count += 1u32
+                            let shift = if auto_backup_fail_count > 4u32 { 4u32 } else { auto_backup_fail_count - 1u32 }
+                            let base_backoff_ns: u64 = 300_000_000_000u64
+                            let backoff_ns = base_backoff_ns << shift
+                            let max_backoff_ns: u64 = 3_600_000_000_000u64
+                            auto_backup_backoff_until_ns = now_ns + (if backoff_ns > max_backoff_ns { max_backoff_ns } else { backoff_ns })
+                            emit(
+                                evt_ch,
+                                .StatusToast {
+                                    message: "Не удалось создать автоматическую резервную копию."
+                                    is_error: true
+                                },
+                            )
+                        }
                     }
                 }
             }

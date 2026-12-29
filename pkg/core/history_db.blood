@@ -226,11 +226,26 @@ pub fn HistoryDb.open_memory() -> HistoryDb needs { std.sys.Fs, std.sys.Clock } 
     HistoryDb { db, gen: 0 }
 }
 
+/// Attempts a `PRAGMA wal_checkpoint(TRUNCATE)` on `db`, returning `true` iff the checkpoint
+/// succeeded with `busy == 0` (all committed WAL frames flushed into the main database file).
+pub fn HistoryDb.try_checkpoint(mut db: HistoryDb) -> bool needs { std.sys.Fs } {
+    match try db.db.query("PRAGMA wal_checkpoint(TRUNCATE);") {
+        .Ok(rows) => {
+            if rows.is_empty() {
+                true
+            } else {
+                cell_i64_or(rows, 0, 0, 1) == 0
+            }
+        }
+        .Err(_) => false
+    }
+}
+
 /// Closes `HistoryDb`, checkpointing committed WAL frames into the main file.
 pub fn HistoryDb.close(move h: HistoryDb) needs { std.sys.Fs } {
-    let HistoryDb { db, gen: _ } = move h
-    let flushed = (try db.exec("PRAGMA wal_checkpoint(TRUNCATE);")).is_ok()
+    let flushed = h.try_checkpoint()
     let _ = flushed
+    let HistoryDb { db, gen: _ } = move h
     bsqlite.Database.close(move db)
 }
 
@@ -297,7 +312,63 @@ priv fn match_from_history_row(rows: bsqlite.RowSet, r: u64) -> sportsdesk.domai
     }
 }
 
+priv struct ExistingHistoryFixture {
+    id: str
+    utc_ymd: str
+    home_key: str
+    away_key: str
+    home_score: i64
+    away_score: i64
+    status: str
+    raw_date: str
+}
+
+priv fn history_is_fallback_id(id: str) -> bool {
+    id.starts_with("espn:") || id.starts_with("livescore:")
+}
+
+priv fn history_date_to_utc_ymd(raw_time: str, raw_date: str) -> str {
+    let t = raw_time.trim()
+    if !t.is_empty() {
+        if sportsdesk.domain.parse_utc_ms(t) is .Some(ms) {
+            return utc_ymd_from_ms(ms)
+        }
+        if t.len() >= 10 && t.is_char_boundary(10) {
+            let p_v: view str = t[0..10]
+            let p = p_v.to_owned()
+            if sportsdesk.domain.is_valid_ymd(p) {
+                return p
+            }
+        }
+    }
+    let d = raw_date.trim()
+    if !d.is_empty() {
+        if sportsdesk.domain.parse_utc_ms(d) is .Some(ms) {
+            return utc_ymd_from_ms(ms)
+        }
+        if d.len() >= 10 && d.is_char_boundary(10) {
+            let p_v: view str = d[0..10]
+            let p = p_v.to_owned()
+            if sportsdesk.domain.is_valid_ymd(p) {
+                return p
+            }
+        }
+    }
+    d
+}
+
+priv fn history_stored_date_for_match(m: sportsdesk.domain.Match) -> str {
+    let t = m.time_utc.trim()
+    if !t.is_empty() { t } else { m.date.trim() }
+}
+
+priv fn history_has_iso_time(raw: str) -> bool {
+    raw.contains("T") || raw.contains("t")
+}
+
 /// Upserts 1..=2000 matches for one league season in a single transaction. Returns rows stored.
+/// Preserves full ISO `time_utc` kickoff timestamps and deduplicates fallback provider IDs
+/// (`espn:*`, `livescore:*`) against existing rows for the same fixture in `(league_id, season)`.
 pub fn HistoryDb.upsert_season(
     mut h: HistoryDb,
     league_id: str,
@@ -315,11 +386,137 @@ pub fn HistoryDb.upsert_season(
     h.db.set_clock_wall_ns(std.sys.Clock.wall().ns)
     let stored = try {
         h.db.transaction_immediate { mut db =>
+            // Load existing fixtures for `(league_id, season)` once so fallback IDs (`espn:*`,
+            // `livescore:*`) never create duplicate rows alongside canonical PitchAPI matches.
+            let ex_params: Vec<bsqlite.OwnedVal> = [
+                bsqlite.OwnedVal.text(league_id)
+                bsqlite.OwnedVal.text(season)
+            ]
+            let ex_rows = db.query_params(
+                "SELECT id, home_name, away_name, home_score, away_score, status, date FROM history_matches WHERE league_id = ?1 AND season = ?2",
+                ex_params.view_of(),
+            )?
+            let existing: Vec<ExistingHistoryFixture> = []
+            for r in 0u64..ex_rows.len() {
+                let raw_d = cell_str(ex_rows, r, 6)
+                existing.push(ExistingHistoryFixture {
+                    id: cell_str(ex_rows, r, 0)
+                    utc_ymd: history_date_to_utc_ymd(raw_d, raw_d)
+                    home_key: sportsdesk.domain.normalize_club_key(cell_str(ex_rows, r, 1))
+                    away_key: sportsdesk.domain.normalize_club_key(cell_str(ex_rows, r, 2))
+                    home_score: cell_i64_or(ex_rows, r, 3, -1)
+                    away_score: cell_i64_or(ex_rows, r, 4, -1)
+                    status: cell_str(ex_rows, r, 5)
+                    raw_date: raw_d
+                })
+            }
+
             let count: u64 = 0
             for m in matches {
-                if m.id.trim().is_empty() { continue }
+                let mid = m.id.trim()
+                if mid.is_empty() { continue }
+                let stored_date = history_stored_date_for_match(m)
+                let inc_ymd = history_date_to_utc_ymd(m.time_utc, m.date)
+                let inc_hk = sportsdesk.domain.normalize_club_key(m.home.name)
+                let inc_ak = sportsdesk.domain.normalize_club_key(m.away.name)
+                let inc_hs = score_to_db(m.score_home)
+                let inc_as = score_to_db(m.score_away)
+                let inc_fin = (sportsdesk.domain.classify_status(m.status, "") is .Finished)
+                    && inc_hs >= 0 && inc_as >= 0
+                let inc_fallback = history_is_fallback_id(mid)
+
+                let can_match_fixture = !inc_ymd.is_empty() && !inc_hk.is_empty() && !inc_ak.is_empty()
+                if inc_fallback && can_match_fixture {
+                    // Check whether another row (especially a canonical PitchAPI row) already exists for this fixture.
+                    let dup_idx: Option<u64> = .None
+                    for i in 0u64..existing.len() {
+                        if existing[i].id == mid {
+                            dup_idx = .None
+                            break
+                        }
+                        if existing[i].utc_ymd == inc_ymd
+                            && existing[i].home_key == inc_hk
+                            && existing[i].away_key == inc_ak
+                        {
+                            if dup_idx.is_none() || !history_is_fallback_id(existing[i].id) {
+                                dup_idx = .Some(i)
+                            }
+                        }
+                    }
+                    if dup_idx is .Some(di) {
+                        let ex_fin = (sportsdesk.domain.classify_status(existing[di].status, "") is .Finished)
+                            && existing[di].home_score >= 0 && existing[di].away_score >= 0
+                        let next_date = if !history_has_iso_time(existing[di].raw_date) && history_has_iso_time(stored_date) {
+                            stored_date.clone()
+                        } else {
+                            existing[di].raw_date.clone()
+                        }
+                        if !ex_fin && inc_fin {
+                            let upd_params: Vec<bsqlite.OwnedVal> = [
+                                bsqlite.OwnedVal.Int(inc_hs)
+                                bsqlite.OwnedVal.Int(inc_as)
+                                bsqlite.OwnedVal.text(m.status)
+                                bsqlite.OwnedVal.text(next_date)
+                                bsqlite.OwnedVal.Int(now_ms)
+                                bsqlite.OwnedVal.text(league_id)
+                                bsqlite.OwnedVal.text(season)
+                                bsqlite.OwnedVal.text(existing[di].id)
+                            ]
+                            let ch = db.exec_params(
+                                "UPDATE history_matches SET home_score = ?1, away_score = ?2, status = ?3, date = ?4, stored_at = ?5 WHERE league_id = ?6 AND season = ?7 AND id = ?8",
+                                upd_params.view_of(),
+                            )?
+                            existing[di].home_score = inc_hs
+                            existing[di].away_score = inc_as
+                            existing[di].status = m.status.clone()
+                            existing[di].raw_date = next_date
+                            if ch > 0 { count += ch.to_u64() }
+                        } else if next_date != existing[di].raw_date {
+                            let upd_params: Vec<bsqlite.OwnedVal> = [
+                                bsqlite.OwnedVal.text(next_date)
+                                bsqlite.OwnedVal.Int(now_ms)
+                                bsqlite.OwnedVal.text(league_id)
+                                bsqlite.OwnedVal.text(season)
+                                bsqlite.OwnedVal.text(existing[di].id)
+                            ]
+                            let ch = db.exec_params(
+                                "UPDATE history_matches SET date = ?1, stored_at = ?2 WHERE league_id = ?3 AND season = ?4 AND id = ?5",
+                                upd_params.view_of(),
+                            )?
+                            existing[di].raw_date = next_date
+                            if ch > 0 { count += ch.to_u64() }
+                        }
+                        // Never insert a duplicate fallback row alongside an existing fixture row.
+                        continue
+                    }
+                } else if !inc_fallback && can_match_fixture {
+                    // Canonical PitchAPI row supersedes any earlier fallback duplicate for the same fixture.
+                    let i: u64 = 0
+                    while i < existing.len() {
+                        if existing[i].id != mid
+                            && history_is_fallback_id(existing[i].id)
+                            && existing[i].utc_ymd == inc_ymd
+                            && existing[i].home_key == inc_hk
+                            && existing[i].away_key == inc_ak
+                        {
+                            let del_params: Vec<bsqlite.OwnedVal> = [
+                                bsqlite.OwnedVal.text(league_id)
+                                bsqlite.OwnedVal.text(season)
+                                bsqlite.OwnedVal.text(existing[i].id)
+                            ]
+                            let _ = db.exec_params(
+                                "DELETE FROM history_matches WHERE league_id = ?1 AND season = ?2 AND id = ?3",
+                                del_params.view_of(),
+                            )?
+                            existing[i].id = ""
+                            existing[i].utc_ymd = ""
+                        }
+                        i += 1
+                    }
+                }
+
                 let params: Vec<bsqlite.OwnedVal> = [
-                    bsqlite.OwnedVal.text(m.id)
+                    bsqlite.OwnedVal.text(mid)
                     bsqlite.OwnedVal.text(league_id)
                     bsqlite.OwnedVal.text(league_name)
                     bsqlite.OwnedVal.text(season)
@@ -327,10 +524,10 @@ pub fn HistoryDb.upsert_season(
                     bsqlite.OwnedVal.text(m.home.name)
                     bsqlite.OwnedVal.text(m.away.id)
                     bsqlite.OwnedVal.text(m.away.name)
-                    bsqlite.OwnedVal.Int(score_to_db(m.score_home))
-                    bsqlite.OwnedVal.Int(score_to_db(m.score_away))
+                    bsqlite.OwnedVal.Int(inc_hs)
+                    bsqlite.OwnedVal.Int(inc_as)
                     bsqlite.OwnedVal.text(m.status)
-                    bsqlite.OwnedVal.text(m.date)
+                    bsqlite.OwnedVal.text(stored_date)
                     bsqlite.OwnedVal.text(m.round_name)
                     bsqlite.OwnedVal.Int(now_ms)
                 ]
@@ -339,6 +536,33 @@ pub fn HistoryDb.upsert_season(
                     params.view_of(),
                 )?
                 if ch > 0 { count += ch.to_u64() }
+
+                let updated_ex = for i in 0u64..existing.len() {
+                    if existing[i].id == mid {
+                        existing[i].utc_ymd = inc_ymd.clone()
+                        existing[i].home_key = inc_hk.clone()
+                        existing[i].away_key = inc_ak.clone()
+                        existing[i].home_score = inc_hs
+                        existing[i].away_score = inc_as
+                        existing[i].status = m.status.clone()
+                        existing[i].raw_date = stored_date.clone()
+                        break true
+                    }
+                } else {
+                    false
+                }
+                if !updated_ex {
+                    existing.push(ExistingHistoryFixture {
+                        id: mid
+                        utc_ymd: inc_ymd
+                        home_key: inc_hk
+                        away_key: inc_ak
+                        home_score: inc_hs
+                        away_score: inc_as
+                        status: m.status.clone()
+                        raw_date: stored_date
+                    })
+                }
             }
             count
         }?
@@ -869,6 +1093,11 @@ pub fn HistoryDb.offline_put(
             for m in pkg.matches {
                 let hs: i64 = m.home_score ?? -1
                 let as_: i64 = m.away_score ?? -1
+                let stored_date = if m.time_utc is .Some(tu) && !tu.trim().is_empty() {
+                    tu.trim()
+                } else {
+                    m.date.trim()
+                }
                 let m_params: Vec<bsqlite.OwnedVal> = [
                     bsqlite.OwnedVal.text(m.id)
                     bsqlite.OwnedVal.text(pkg.league_id)
@@ -881,7 +1110,7 @@ pub fn HistoryDb.offline_put(
                     bsqlite.OwnedVal.Int(hs)
                     bsqlite.OwnedVal.Int(as_)
                     bsqlite.OwnedVal.text(m.status)
-                    bsqlite.OwnedVal.text(m.date)
+                    bsqlite.OwnedVal.text(stored_date)
                     bsqlite.OwnedVal.text(m.round)
                     bsqlite.OwnedVal.Int(now_ms)
                 ]

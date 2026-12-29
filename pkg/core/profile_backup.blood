@@ -9,6 +9,9 @@ pub const MAX_BACKUP_HISTORY_BYTES: u64 = 67_108_864
 /// Maximum number of rotating `sportsdesk-backup-*.sdbackup.json` files kept in a folder.
 pub const MAX_ROTATING_BACKUPS: u64 = 7
 
+/// Maximum serialized UTF-8 byte budget for `sportsdesk.football.catalogue` (under 200 KB envelope cap).
+pub const MAX_TEAM_CATALOGUE_BYTES: u64 = 190_000
+
 /// Errors returned by profile persistence and `.sdbackup.json` backup/restore operations.
 @derive(Eq, Show)
 pub enum ProfileBackupError {
@@ -61,6 +64,7 @@ pub struct PersistedBundle {
     pub update_endpoint: str = ""
     pub raw_extra_settings: Vec<ProfileEntry> = []
     pub migrated_v23_mirror: bool = false
+    pub load_quarantined_file: str = ""
 }
 
 /// Metadata extracted by `inspect_backup` from a `.sdbackup.json` (v2) or profile (v1) file.
@@ -386,6 +390,75 @@ priv fn encode_modules_with_disabled(
     w.finish()
 }
 
+priv fn cap_team_catalogue(
+    teams: [sportsdesk.domain.TeamRef],
+    fav_ids: [str],
+) -> Vec<sportsdesk.domain.TeamRef> {
+    if teams.is_empty() {
+        return []
+    }
+    let fav_set: Set<str> = Set.new()
+    for fid in fav_ids {
+        let t = fid.trim()
+        if !t.is_empty() {
+            let _ = fav_set.insert(t)
+        }
+    }
+
+    // Deduplicate while prioritizing favorite clubs so their crests/names are never evicted.
+    let dedup_favs: Vec<sportsdesk.domain.TeamRef> = []
+    let dedup_rest: Vec<sportsdesk.domain.TeamRef> = []
+    let seen_idx: Map<str, (bool, u64)> = Map.new()
+    for t in teams {
+        let tid = t.id.trim()
+        let tname = t.name.trim()
+        if tid.is_empty() || tname.is_empty() { continue }
+        let logo = t.logo_url.trim()
+        if seen_idx.lookup(tid) is .Some(loc) {
+            if !logo.is_empty() {
+                if loc.0 && dedup_favs[loc.1].logo_url.is_empty() {
+                    dedup_favs[loc.1].logo_url = logo
+                } else if !loc.0 && dedup_rest[loc.1].logo_url.is_empty() {
+                    dedup_rest[loc.1].logo_url = logo
+                }
+            }
+            continue
+        }
+        let item = sportsdesk.domain.TeamRef {
+            id: tid.clone()
+            name: tname
+            logo_url: logo
+        }
+        if fav_set.contains(tid) {
+            seen_idx.insert(tid, (true, dedup_favs.len()))
+            dedup_favs.push(move item)
+        } else {
+            seen_idx.insert(tid, (false, dedup_rest.len()))
+            dedup_rest.push(move item)
+        }
+    }
+
+    let ordered: Vec<sportsdesk.domain.TeamRef> = []
+    for f in dedup_favs { ordered.push(f.clone()) }
+    for r in dedup_rest { ordered.push(r.clone()) }
+
+    let out: Vec<sportsdesk.domain.TeamRef> = []
+    let running_bytes: u64 = 2
+    for t in ordered {
+        let item_len = std.json.encode(t).len()
+        let sep: u64 = if out.is_empty() { 0 } else { 1 }
+        if running_bytes + sep + item_len > MAX_TEAM_CATALOGUE_BYTES {
+            continue
+        }
+        running_bytes += sep + item_len
+        out.push(t.clone())
+    }
+    while !out.is_empty() && std.json.encode(out).len() > MAX_TEAM_CATALOGUE_BYTES {
+        out.truncate(out.len() - 1)
+    }
+    out
+}
+
 /// Converts a `PersistedBundle` into a SportsDesk 2.3.0-compatible `ProfileEnvelope`
 /// containing exclusively allowlisted non-secret keys.
 pub fn bundle_to_profile_envelope(bundle: PersistedBundle, exported_at_ms: i64) -> ProfileEnvelope {
@@ -436,7 +509,13 @@ pub fn bundle_to_profile_envelope(bundle: PersistedBundle, exported_at_ms: i64) 
     }
     push_profile_entry(mut entries, "sportsdesk.planner.priorities", std.json.encode(bundle.planner_priorities))
     if !bundle.settings.team_catalogue.is_empty() {
-        push_profile_entry(mut entries, "sportsdesk.football.catalogue", std.json.encode(bundle.settings.team_catalogue))
+        let capped_cat = cap_team_catalogue(
+            bundle.settings.team_catalogue.view_of(),
+            bundle.settings.favorite_team_ids.view_of(),
+        )
+        if !capped_cat.is_empty() {
+            push_profile_entry(mut entries, "sportsdesk.football.catalogue", std.json.encode(capped_cat))
+        }
     }
     push_profile_entry(
         mut entries,
@@ -456,7 +535,14 @@ pub fn bundle_to_profile_envelope(bundle: PersistedBundle, exported_at_ms: i64) 
         push_profile_entry(mut entries, "sportsdesk.football.favorites.players", std.json.encode(bundle.favorite_players))
     }
     push_profile_entry(mut entries, "sportsdesk.football.spoilers", std.json.encode(bundle.spoilers))
-    push_profile_entry(mut entries, "sportsdesk.football.diary", bundle.diary.to_json())
+    let diary_json = if (bundle.diary.read_only || bundle.diary.version > sportsdesk.domain.DIARY_VERSION)
+        && !bundle.diary.raw_forward_json.trim().is_empty()
+    {
+        bundle.diary.raw_forward_json.clone()
+    } else {
+        bundle.diary.to_json()
+    }
+    push_profile_entry(mut entries, "sportsdesk.football.diary", diary_json)
     push_profile_entry(mut entries, "sportsdesk.football.tactics", std.json.encode(bundle.tactics))
     push_profile_entry(mut entries, "sportsdesk.football.predictions", std.json.encode(bundle.predictions))
     push_profile_entry(mut entries, "sportsdesk.football.liveSource", bundle.settings.live_source)
@@ -808,25 +894,112 @@ priv fn parse_favorite_players(raw: str) -> (Vec<sportsdesk.domain.FavoritePlaye
     (full, names)
 }
 
-priv fn resolve_favorite_team_names(mut s: sportsdesk.domain.AppSettings) {
-    if s.team_catalogue.is_empty() { return }
-    let cat_map: Map<str, str> = Map.new()
-    for t in s.team_catalogue {
-        if !t.id.is_empty() && !t.name.is_empty() {
-            cat_map.insert(t.id.clone(), t.name.clone())
-        }
+priv fn placeholder_fav_team_id(name: str) -> str {
+    let canon = sportsdesk.domain.canonical_team_name(name)
+    let slug = if !canon.is_empty() {
+        canon.replace(" ", "-")
+    } else {
+        sportsdesk.domain.ascii_lower(name.trim()).replace(" ", "-")
     }
-    for tid in s.favorite_team_ids {
-        if cat_map.lookup(tid) is .Some(tname) && !tname.is_empty() {
-            if !s.favorite_team_names.contains(tname) {
-                s.favorite_team_names.push(tname)
+    "name:$slug"
+}
+
+priv fn push_aligned_fav_team(
+    mut out_ids: Vec<str>,
+    mut out_names: Vec<str>,
+    mut seen_ids: Set<str>,
+    mut seen_canons: Set<str>,
+    id: str,
+    name: str,
+) {
+    let tid = id.trim()
+    let tname = name.trim()
+    if tid.is_empty() && tname.is_empty() { return }
+    let eff_name = if !tname.is_empty() { tname } else { tid.clone() }
+    let eff_id = if !tid.is_empty() { tid } else { placeholder_fav_team_id(eff_name) }
+    let id_key = sportsdesk.domain.ascii_lower(eff_id)
+    let canon_key = sportsdesk.domain.canonical_team_name(eff_name)
+    if seen_ids.contains(id_key) { return }
+    if !canon_key.is_empty() && seen_canons.contains(canon_key) { return }
+    let _ = seen_ids.insert(id_key)
+    if !canon_key.is_empty() {
+        let _ = seen_canons.insert(canon_key)
+    }
+    out_ids.push(eff_id)
+    out_names.push(eff_name)
+}
+
+priv fn resolve_favorite_team_names(mut s: sportsdesk.domain.AppSettings) {
+    let cat_by_id: Map<str, str> = Map.new()
+    let cat_by_canon: Map<str, (str, str)> = Map.new()
+    for t in s.team_catalogue {
+        let tid = t.id.trim()
+        let tname = t.name.trim()
+        if !tid.is_empty() && !tname.is_empty() {
+            cat_by_id.insert(tid.clone(), tname.clone())
+            let ck = sportsdesk.domain.canonical_team_name(tname)
+            if !ck.is_empty() && !cat_by_canon.contains(ck) {
+                cat_by_canon.insert(ck, (tid, tname))
             }
         }
     }
-    for i in 0u64..s.favorite_players_full.len() {
-        if s.favorite_players_full[i].team_name.is_empty() && !s.favorite_players_full[i].team_id.is_empty() {
-            if cat_map.lookup(s.favorite_players_full[i].team_id) is .Some(tname) && !tname.is_empty() {
-                s.favorite_players_full[i].team_name = tname
+
+    let aligned_ids: Vec<str> = []
+    let aligned_names: Vec<str> = []
+    let seen_ids: Set<str> = Set.new()
+    let seen_canons: Set<str> = Set.new()
+    let same_len = s.favorite_team_ids.len() == s.favorite_team_names.len()
+
+    // 1. Resolve every explicit favorite team ID into a strictly paired (id, name).
+    for i in 0u64..s.favorite_team_ids.len() {
+        let raw_id = s.favorite_team_ids[i].trim()
+        if raw_id.is_empty() { continue }
+        let paired_name = if same_len { s.favorite_team_names[i].trim() } else { "" }
+
+        if cat_by_id.lookup(raw_id) is .Some(cname) && !cname.is_empty() {
+            push_aligned_fav_team(mut aligned_ids, mut aligned_names, mut seen_ids, mut seen_canons, raw_id, cname)
+        } else if raw_id.starts_with("name:") && !paired_name.is_empty() {
+            let ck = sportsdesk.domain.canonical_team_name(paired_name)
+            if !ck.is_empty() && cat_by_canon.lookup(ck) is .Some(pair) {
+                push_aligned_fav_team(mut aligned_ids, mut aligned_names, mut seen_ids, mut seen_canons, pair.0, pair.1)
+            } else {
+                push_aligned_fav_team(mut aligned_ids, mut aligned_names, mut seen_ids, mut seen_canons, raw_id, paired_name)
+            }
+        } else if !paired_name.is_empty() {
+            push_aligned_fav_team(mut aligned_ids, mut aligned_names, mut seen_ids, mut seen_canons, raw_id, paired_name)
+        } else {
+            // Check if raw_id itself matches a club name in the catalogue.
+            let ck = sportsdesk.domain.canonical_team_name(raw_id)
+            if !ck.is_empty() && cat_by_canon.lookup(ck) is .Some(pair) {
+                push_aligned_fav_team(mut aligned_ids, mut aligned_names, mut seen_ids, mut seen_canons, pair.0, pair.1)
+            } else {
+                push_aligned_fav_team(mut aligned_ids, mut aligned_names, mut seen_ids, mut seen_canons, raw_id, raw_id)
+            }
+        }
+    }
+
+    // 2. Append any remaining legacy ID-less favorite team names with real catalogue IDs or normalized placeholder IDs.
+    for raw_name in s.favorite_team_names {
+        let tname = raw_name.trim()
+        if tname.is_empty() { continue }
+        let ck = sportsdesk.domain.canonical_team_name(tname)
+        if !ck.is_empty() && cat_by_canon.lookup(ck) is .Some(pair) {
+            push_aligned_fav_team(mut aligned_ids, mut aligned_names, mut seen_ids, mut seen_canons, pair.0, pair.1)
+        } else {
+            let pid = placeholder_fav_team_id(tname)
+            push_aligned_fav_team(mut aligned_ids, mut aligned_names, mut seen_ids, mut seen_canons, pid, tname)
+        }
+    }
+
+    s.favorite_team_ids = aligned_ids
+    s.favorite_team_names = aligned_names
+
+    if !cat_by_id.is_empty() {
+        for i in 0u64..s.favorite_players_full.len() {
+            if s.favorite_players_full[i].team_name.is_empty() && !s.favorite_players_full[i].team_id.is_empty() {
+                if cat_by_id.lookup(s.favorite_players_full[i].team_id) is .Some(tname) && !tname.is_empty() {
+                    s.favorite_players_full[i].team_name = tname
+                }
             }
         }
     }
@@ -904,7 +1077,11 @@ priv fn parse_spoiler_item_obj(item: std.json.Cursor, fallback_key: str, mut ent
     }
     let until_keys: Vec<str> = ["hiddenUntil", "hidden_until", "expiresAt", "until"]
     if parse_epoch_ms_any(item, until_keys.view_of()) is .Some(u) {
-        push_spoiler_entry(mut entries, key, u - sportsdesk.domain.SPOILER_TTL_MS)
+        if u >= sportsdesk.domain.SPOILER_TTL_MS {
+            push_spoiler_entry(mut entries, key, u - sportsdesk.domain.SPOILER_TTL_MS)
+        } else if u > 0 {
+            push_spoiler_entry(mut entries, key, 0)
+        }
     }
 }
 
@@ -1173,6 +1350,7 @@ priv fn parse_diary_tolerant(raw: str) -> Option<sportsdesk.domain.DiaryStore> {
                 version: ver
                 entries: []
                 read_only: true
+                raw_forward_json: raw.clone()
             })
         }
     }
@@ -1200,6 +1378,197 @@ priv fn parse_diary_tolerant(raw: str) -> Option<sportsdesk.domain.DiaryStore> {
         entries
         read_only: false
     })
+}
+
+priv fn parse_pitch_point_cursor(c: std.json.Cursor) -> Option<sportsdesk.domain.PitchPoint> {
+    if !cj_is_object(c) { return .None }
+    let .Some(x) = cj_f64_field(c, "x") else { return .None }
+    let .Some(y) = cj_f64_field(c, "y") else { return .None }
+    let pt = sportsdesk.domain.PitchPoint { x, y }
+    if sportsdesk.domain.is_valid_pitch_point(pt) {
+        .Some(pt)
+    } else {
+        .None
+    }
+}
+
+priv fn parse_tactic_player_cursor(item: std.json.Cursor) -> Option<sportsdesk.domain.TacticPlayer> {
+    if !cj_is_object(item) { return .None }
+    let player_id = cj_str_3(item, "player_id", "playerId", "id").trim()
+    let team_id = cj_str_2(item, "team_id", "teamId").trim()
+    let name = cj_str_field(item, "name").trim()
+    let raw_key = cj_str_field(item, "key").trim()
+    let key = if !raw_key.is_empty() {
+        raw_key
+    } else if !team_id.is_empty() && !player_id.is_empty() {
+        "$team_id:$player_id"
+    } else if !player_id.is_empty() {
+        player_id.clone()
+    } else {
+        name.clone()
+    }
+    if key.is_empty() && name.is_empty() { return .None }
+    let shirt_1 = cj_str_3(item, "shirt", "shirtNumber", "shirt_number").trim()
+    let shirt = if !shirt_1.is_empty() { shirt_1 } else { cj_str_field(item, "number").trim() }
+    let position: Option<sportsdesk.domain.PitchPoint> = if cj_field(item, "position") is .Some(pc) {
+        parse_pitch_point_cursor(pc)
+    } else if cj_field(item, "pos") is .Some(pc) {
+        parse_pitch_point_cursor(pc)
+    } else {
+        .None
+    }
+    let original: Option<sportsdesk.domain.PitchPoint> = if cj_field(item, "original") is .Some(oc) {
+        parse_pitch_point_cursor(oc)
+    } else if cj_field(item, "originalPosition") is .Some(oc) {
+        parse_pitch_point_cursor(oc)
+    } else if cj_field(item, "original_position") is .Some(oc) {
+        parse_pitch_point_cursor(oc)
+    } else {
+        .None
+    }
+    let starter = cj_bool_3(item, "starter", "isStarter", "is_starter") ?? true
+    .Some(sportsdesk.domain.TacticPlayer {
+        key
+        player_id
+        team_id
+        name
+        shirt
+        starter
+        position
+        original
+    })
+}
+
+priv fn parse_tactic_arrow_cursor(item: std.json.Cursor, idx: u64) -> Option<sportsdesk.domain.TacticArrow> {
+    if !cj_is_object(item) { return .None }
+    let from_opt: Option<sportsdesk.domain.PitchPoint> = if cj_field(item, "from") is .Some(fc) {
+        parse_pitch_point_cursor(fc)
+    } else if cj_field(item, "start") is .Some(fc) {
+        parse_pitch_point_cursor(fc)
+    } else {
+        .None
+    }
+    let to_opt: Option<sportsdesk.domain.PitchPoint> = if cj_field(item, "to") is .Some(tc) {
+        parse_pitch_point_cursor(tc)
+    } else if cj_field(item, "end") is .Some(tc) {
+        parse_pitch_point_cursor(tc)
+    } else {
+        .None
+    }
+    let .Some(from) = from_opt else { return .None }
+    let .Some(to) = to_opt else { return .None }
+    let raw_id = cj_str_field(item, "id").trim()
+    let id = if !raw_id.is_empty() { raw_id } else { "arrow_$idx" }
+    .Some(sportsdesk.domain.TacticArrow {
+        id
+        from
+        to
+    })
+}
+
+priv fn parse_tactic_scheme_cursor(item: std.json.Cursor) -> Option<sportsdesk.domain.TacticScheme> {
+    if !cj_is_object(item) { return .None }
+    let id = cj_str_field(item, "id").trim()
+    let title = cj_str_2(item, "title", "name").trim()
+    if id.is_empty() || title.is_empty() { return .None }
+
+    let match_id = cj_str_2(item, "match_id", "matchId").trim()
+    let home_team = cj_str_2(item, "home_team", "homeTeam").trim()
+    let away_team = cj_str_2(item, "away_team", "awayTeam").trim()
+    let home_formation = cj_str_2(item, "home_formation", "homeFormation").trim()
+    let away_formation = cj_str_2(item, "away_formation", "awayFormation").trim()
+    let u1 = extract_iso_from_cursor_field(item, "updated_at")
+    let updated_at = if !u1.is_empty() { u1 } else { extract_iso_from_cursor_field(item, "updatedAt") }
+
+    let players: Vec<sportsdesk.domain.TacticPlayer> = []
+    if cj_field(item, "players") is .Some(pc) && cj_is_array(pc) {
+        let parr = pc
+        while cj_next_elem(mut parr) is .Some(pe) {
+            if parse_tactic_player_cursor(pe) is .Some(pl) {
+                players.push(move pl)
+            }
+        }
+    }
+
+    let arrows: Vec<sportsdesk.domain.TacticArrow> = []
+    if cj_field(item, "arrows") is .Some(ac) && cj_is_array(ac) {
+        let aarr = ac
+        let aidx: u64 = 0
+        while cj_next_elem(mut aarr) is .Some(ae) {
+            if arrows.len() >= sportsdesk.domain.MAX_TACTIC_ARROWS { break }
+            if parse_tactic_arrow_cursor(ae, aidx) is .Some(ar) {
+                arrows.push(move ar)
+                aidx += 1
+            }
+        }
+    }
+
+    .Some(sportsdesk.domain.TacticScheme {
+        id
+        title
+        match_id
+        home_team
+        away_team
+        home_formation
+        away_formation
+        players
+        arrows
+        updated_at
+    })
+}
+
+priv fn parse_tactics_tolerant_opt(raw: str) -> Option<sportsdesk.domain.TacticsStore> {
+    let cur = std.json.Cursor.new(raw)
+    let arr_opt: Option<std.json.Cursor> = if cj_is_array(cur) {
+        .Some(cur)
+    } else if cj_is_object(cur) {
+        if cj_u64_field(cur, "version") is .Some(ver) {
+            if ver == 0 { return .None }
+        }
+        if cj_field(cur, "schemes") is .Some(sc) && cj_is_array(sc) {
+            .Some(sc)
+        } else if cj_field(cur, "items") is .Some(ic) && cj_is_array(ic) {
+            .Some(ic)
+        } else {
+            .None
+        }
+    } else {
+        .None
+    }
+    let .Some(arr_c) = arr_opt else { return .None }
+
+    let schemes: Vec<sportsdesk.domain.TacticScheme> = []
+    let seen_ids: Set<str> = Set.new()
+    let arr = arr_c
+    while cj_next_elem(mut arr) is .Some(el) {
+        if schemes.len() >= sportsdesk.domain.MAX_TACTIC_SCHEMES { break }
+        if parse_tactic_scheme_cursor(el) is .Some(sc) {
+            if !seen_ids.contains(sc.id) {
+                let candidate_schemes = schemes.clone()
+                candidate_schemes.push(sc.clone())
+                let cand = sportsdesk.domain.TacticsStore {
+                    version: sportsdesk.domain.TACTICS_VERSION
+                    schemes: candidate_schemes
+                }
+                if std.json.encode(cand).len() <= sportsdesk.domain.MAX_TACTICS_BYTES {
+                    let _ = seen_ids.insert(sc.id.clone())
+                    schemes = cand.schemes
+                }
+            }
+        }
+    }
+    .Some(sportsdesk.domain.TacticsStore {
+        version: sportsdesk.domain.TACTICS_VERSION
+        schemes
+    })
+}
+
+/// Parses a `TacticsStore` JSON payload tolerantly, supporting both SportsDesk 2.3.0 camelCase
+/// (`playerId`, `teamId`, `matchId`, `homeTeam`, `awayTeam`, `homeFormation`, `awayFormation`,
+/// `updatedAt`, `from`, `to`) and 3.0 snake_case while enforcing all limits (20 schemes, 80 arrows,
+/// 190 KB UTF-8 cap, and valid `[0..1]` pitch coordinates).
+pub fn parse_tactics_tolerant(raw: str) -> sportsdesk.domain.TacticsStore {
+    parse_tactics_tolerant_opt(raw) ?? sportsdesk.domain.TacticsStore.new()
 }
 
 priv fn parse_prediction_entry_cursor(
@@ -1801,8 +2170,8 @@ pub fn apply_profile_envelope(env: ProfileEnvelope, base: PersistedBundle) -> Pe
                     b.diary = d
                 }
             }
-            "sportsdesk.football.tactics" => {
-                if (try std.json.decode<sportsdesk.domain.TacticsStore>(e.value)).ok() is .Some(t) {
+            "sportsdesk.view.tactics" | "sportsdesk.football.tactics" => {
+                if parse_tactics_tolerant_opt(e.value) is .Some(t) {
                     b.tactics = t
                 }
             }
@@ -1993,8 +2362,14 @@ priv fn fill_missing_from_mirror(
     if target.spoilers.entries.is_empty() && !mirror.spoilers.entries.is_empty() {
         target.spoilers = mirror.spoilers.clone()
     }
-    if target.diary.entries.is_empty() && !mirror.diary.entries.is_empty() {
+    if !target.diary.read_only
+        && target.diary.entries.is_empty()
+        && (!mirror.diary.entries.is_empty() || mirror.diary.read_only)
+    {
         target.diary = mirror.diary.clone()
+    }
+    if target.tactics.schemes.is_empty() && !mirror.tactics.schemes.is_empty() {
+        target.tactics = mirror.tactics.clone()
     }
     if target.predictions.entries.is_empty() && !mirror.predictions.entries.is_empty() {
         target.predictions = mirror.predictions.clone()
@@ -2111,96 +2486,159 @@ priv fn backfill_media_urls_from_mirror(
     changed
 }
 
+priv fn extract_raw_diary_json(profile_raw: str) -> str {
+    let cur = std.json.Cursor.new(profile_raw)
+    if !cj_is_object(cur) { return "" }
+    if cj_field(cur, "diary") is .Some(dc) {
+        if (try dc.raw()).ok() is .Some(raw_bytes) {
+            return std.text.from_utf8_lossy(raw_bytes)
+        }
+    }
+    ""
+}
+
+priv fn quarantine_corrupt_profile(data_dir: str, profile_path: str) -> str needs { std.sys.Fs } {
+    let ts_ms: i64 = if (try std.sys.Fs.stat(profile_path)).ok() is .Some(st) && st.modified.ns > 0 {
+        st.modified.ns / 1_000_000
+    } else {
+        1
+    }
+    let q_path = std.path.join(data_dir, "profile.corrupt-$ts_ms.json")
+    while std.sys.Fs.exists(q_path) ?? false {
+        ts_ms += 1
+        q_path = std.path.join(data_dir, "profile.corrupt-$ts_ms.json")
+    }
+    if (try std.sys.Fs.rename(profile_path, q_path)).is_ok() {
+        return q_path
+    }
+    if (try std.sys.Fs.read(profile_path)).ok() is .Some(raw_bytes) {
+        if (try std.sys.Fs.write_atomic(q_path, raw_bytes.view_of())).is_ok() {
+            let _ = (try std.sys.Fs.remove(profile_path)).is_ok()
+            return q_path
+        }
+    }
+    q_path
+}
+
 /// Loads `<data_dir>/profile.json`, or migrates SportsDesk 2.3.0 `<data_dir>/profile-mirror.json`
 /// plus sidecar files (`appearance.txt`, `shortcut.json`, `tray-settings.json`), strictly filtering
 /// keys through the non-secret allowlist and re-hydrating previously unmigrated 2.3.0 keys.
+/// If an existing `profile.json` cannot be decoded, quarantines it to `profile.corrupt-<ts>.json`
+/// instead of silently overwriting it from `profile-mirror.json` or empty defaults.
 pub fn load_profile(data_dir: str) -> PersistedBundle needs { std.sys.Fs } {
     let profile_path = std.path.join(data_dir, "profile.json")
-    if (try std.sys.Fs.read_text(profile_path)).ok() is .Some(raw) {
-        if (try std.json.decode<PersistedBundle>(raw)).ok() is .Some(bundle) {
-            let clean = bundle
-            let changed = false
+    let profile_exists = std.sys.Fs.exists(profile_path) ?? false
+    if profile_exists {
+        if (try std.sys.Fs.read_text(profile_path)).ok() is .Some(raw) {
+            if (try std.json.decode<PersistedBundle>(raw)).ok() is .Some(bundle) {
+                let clean = bundle
+                let changed = false
 
-            let before_vp = clean.settings.video_preset.clone()
-            sanitize_video_preset(mut clean.settings)
-            if clean.settings.video_preset != before_vp {
-                changed = true
-            }
-            if sportsdesk.domain.ascii_lower(clean.settings.density.trim()) == "default" {
-                clean.settings.density = "comfortable"
-                changed = true
-            }
-
-            // Re-hydrate any previously unmigrated 2.3.0 keys stored in raw_extra_settings.
-            let had_extra_league = false
-            if !clean.raw_extra_settings.is_empty() {
-                changed = true
-                let pending_raw = std.mem.replace(mut clean.raw_extra_settings, [])
-                let allowed_raw: Vec<ProfileEntry> = []
-                for e in pending_raw {
-                    if is_allowed_profile_key_ext(e.key) {
-                        if e.key == "sportsdesk.league" {
-                            had_extra_league = true
+                // Preserve forward-version diary payload verbatim if loaded directly from a newer profile.json.
+                if clean.diary.version > sportsdesk.domain.DIARY_VERSION {
+                    if !clean.diary.read_only {
+                        clean.diary.read_only = true
+                        changed = true
+                    }
+                    if clean.diary.raw_forward_json.trim().is_empty() {
+                        let raw_diary = extract_raw_diary_json(raw)
+                        if !raw_diary.trim().is_empty() {
+                            clean.diary.raw_forward_json = raw_diary
+                            changed = true
                         }
-                        allowed_raw.push(e.clone())
                     }
                 }
-                if !allowed_raw.is_empty() {
-                    let synth = ProfileEnvelope {
-                        app: "SportsDesk"
-                        version: 1
-                        exported_at: ""
-                        settings: allowed_raw
-                    }
-                    clean = apply_profile_envelope(synth, clean)
-                }
-            }
 
-            // One-time migration from SportsDesk 2.3.0 profile-mirror.json without overwriting
-            // newer 3.0 edits; persisted via migrated_v23_mirror so deleted favorites never return.
-            // Even if migrated_v23_mirror is already true, backfill missing photo_url / logo_url
-            // once without touching user selections or deletions.
-            if !clean.migrated_v23_mirror {
-                if read_mirror_bundle(data_dir) is .Some(mirror_bundle) {
-                    fill_missing_from_mirror(mut clean, mirror_bundle, !had_extra_league)
-                    if needs_mirror_media_backfill(clean.settings) {
-                        let _ = backfill_media_urls_from_mirror(mut clean.settings, mirror_bundle.settings)
+                let before_vp = clean.settings.video_preset.clone()
+                sanitize_video_preset(mut clean.settings)
+                if clean.settings.video_preset != before_vp {
+                    changed = true
+                }
+                if sportsdesk.domain.ascii_lower(clean.settings.density.trim()) == "default" {
+                    clean.settings.density = "comfortable"
+                    changed = true
+                }
+
+                // Re-hydrate any previously unmigrated 2.3.0 keys stored in raw_extra_settings.
+                let had_extra_league = false
+                if !clean.raw_extra_settings.is_empty() {
+                    changed = true
+                    let pending_raw = std.mem.replace(mut clean.raw_extra_settings, [])
+                    let allowed_raw: Vec<ProfileEntry> = []
+                    for e in pending_raw {
+                        if is_allowed_profile_key_ext(e.key) {
+                            if e.key == "sportsdesk.league" {
+                                had_extra_league = true
+                            }
+                            allowed_raw.push(e.clone())
+                        }
+                    }
+                    if !allowed_raw.is_empty() {
+                        let synth = ProfileEnvelope {
+                            app: "SportsDesk"
+                            version: 1
+                            exported_at: ""
+                            settings: allowed_raw
+                        }
+                        clean = apply_profile_envelope(synth, clean)
                     }
                 }
-                clean.migrated_v23_mirror = true
-                changed = true
-            } else if needs_mirror_media_backfill(clean.settings) {
-                if read_mirror_bundle(data_dir) is .Some(mirror_bundle) {
-                    if backfill_media_urls_from_mirror(mut clean.settings, mirror_bundle.settings) {
+
+                // One-time migration from SportsDesk 2.3.0 profile-mirror.json without overwriting
+                // newer 3.0 edits; persisted via migrated_v23_mirror so deleted favorites never return.
+                // Even if migrated_v23_mirror is already true, backfill missing photo_url / logo_url
+                // once without touching user selections or deletions.
+                if !clean.migrated_v23_mirror {
+                    if read_mirror_bundle(data_dir) is .Some(mirror_bundle) {
+                        fill_missing_from_mirror(mut clean, mirror_bundle, !had_extra_league)
+                        if needs_mirror_media_backfill(clean.settings) {
+                            let _ = backfill_media_urls_from_mirror(mut clean.settings, mirror_bundle.settings)
+                        }
+                    }
+                    clean.migrated_v23_mirror = true
+                    changed = true
+                } else if needs_mirror_media_backfill(clean.settings) {
+                    if read_mirror_bundle(data_dir) is .Some(mirror_bundle) {
+                        if backfill_media_urls_from_mirror(mut clean.settings, mirror_bundle.settings) {
+                            changed = true
+                        }
+                    }
+                }
+
+                // Strip any non-allowlisted extra keys defensively.
+                let kept: Vec<ProfileEntry> = []
+                for e in clean.raw_extra_settings {
+                    if sportsdesk.domain.is_allowed_profile_key(e.key) {
+                        kept.push(e.clone())
+                    } else {
                         changed = true
                     }
                 }
-            }
-
-            // Strip any non-allowlisted extra keys defensively.
-            let kept: Vec<ProfileEntry> = []
-            for e in clean.raw_extra_settings {
-                if sportsdesk.domain.is_allowed_profile_key(e.key) {
-                    kept.push(e.clone())
-                } else {
-                    changed = true
+                clean.raw_extra_settings = kept
+                resolve_favorite_team_names(mut clean.settings)
+                sanitize_video_preset(mut clean.settings)
+                if changed {
+                    let _ = (try save_profile(data_dir, clean)).is_ok()
                 }
+                return clean
             }
-            clean.raw_extra_settings = kept
-            resolve_favorite_team_names(mut clean.settings)
-            sanitize_video_preset(mut clean.settings)
-            if changed {
-                let _ = (try save_profile(data_dir, clean)).is_ok()
+            let cur = std.json.Cursor.new(raw)
+            if (try parse_profile_cursor(cur, false)).ok() is .Some(env) {
+                let converted = apply_profile_envelope(env, PersistedBundle {})
+                converted.migrated_v23_mirror = true
+                let _ = (try save_profile(data_dir, converted)).is_ok()
+                return converted
             }
-            return clean
         }
-        let cur = std.json.Cursor.new(raw)
-        if (try parse_profile_cursor(cur, false)).ok() is .Some(env) {
-            let converted = apply_profile_envelope(env, PersistedBundle {})
-            converted.migrated_v23_mirror = true
-            let _ = (try save_profile(data_dir, converted)).is_ok()
-            return converted
+
+        // Existing `profile.json` failed both decoders (or UTF-8 read): quarantine instead of
+        // silently falling through to `profile-mirror.json` overwrite.
+        let quarantined_path = quarantine_corrupt_profile(data_dir, profile_path)
+        let safe_bundle = PersistedBundle {
+            migrated_v23_mirror: true
+            load_quarantined_file: quarantined_path
         }
+        return safe_bundle
     }
 
     // First-run migration from SportsDesk 2.3.0 profile-mirror.json + sidecars.
@@ -2261,12 +2699,18 @@ pub fn import_diary_json_file(
         fail .TooLarge
     }
     if parse_diary_tolerant(raw) is .Some(d) {
+        if d.read_only || d.version > sportsdesk.domain.DIARY_VERSION {
+            fail .UnsupportedVersion(d.version)
+        }
         if std.json.encode(d).len() > sportsdesk.domain.MAX_DIARY_BYTES {
             fail .TooLarge
         }
         return d
     }
     if (try sportsdesk.domain.DiaryStore.from_json(raw)).ok() is .Some(d) {
+        if d.read_only || d.version > sportsdesk.domain.DIARY_VERSION {
+            fail .UnsupportedVersion(d.version)
+        }
         if std.json.encode(d).len() > sportsdesk.domain.MAX_DIARY_BYTES {
             fail .TooLarge
         }
@@ -2288,6 +2732,17 @@ pub fn save_profile(
 
     let clean = bundle.clone()
     clean.migrated_v23_mirror = true
+    clean.load_quarantined_file = ""
+    resolve_favorite_team_names(mut clean.settings)
+    if !clean.settings.team_catalogue.is_empty() {
+        clean.settings.team_catalogue = cap_team_catalogue(
+            clean.settings.team_catalogue.view_of(),
+            clean.settings.favorite_team_ids.view_of(),
+        )
+    }
+    if clean.diary.read_only && !clean.diary.raw_forward_json.trim().is_empty() {
+        clean.diary.entries = []
+    }
     let kept: Vec<ProfileEntry> = []
     for e in clean.raw_extra_settings {
         if sportsdesk.domain.is_allowed_profile_key(e.key) {
@@ -2349,27 +2804,138 @@ priv fn close_opt_history(move opt: Option<HistoryDb>) needs { std.sys.Fs } {
     }
 }
 
+priv fn parse_backup_fixed_digits(s: str, start: u64, n: u64) -> Option<i64> {
+    if start + n > s.len() { return .None }
+    let acc: i64 = 0
+    for i in 0u64..n {
+        let b = s.byte(start + i)
+        if b < '0' || b > '9' { return .None }
+        acc = acc * 10 + (b - '0').to_i64()
+    }
+    .Some(acc)
+}
+
+/// Parses an auto-generated backup filename stem into UTC epoch milliseconds.
+/// Accepts either numeric epoch timestamps (10-digit seconds or 13-digit ms) or ISO-8601
+/// `YYYY-MM-DD...` timestamps (including Windows filename-safe `-`/`_` time separators).
+/// Returns `.None` for user-named backups such as `sportsdesk-backup-manual.sdbackup.json`.
+priv fn parse_backup_filename_ts(stem: str) -> Option<i64> {
+    let s = stem.trim()
+    if s.is_empty() { return .None }
+    if is_ascii_digits(s) {
+        if s.len() < 10 || s.len() > 16 { return .None }
+        let .Some(n) = (try std.num.parse_i64(s)).ok() else { return .None }
+        if n >= 1_000_000_000 && n < 10_000_000_000 {
+            return .Some(n * 1_000)
+        }
+        if n >= 1_000_000_000_000 {
+            return .Some(n)
+        }
+        return .None
+    }
+
+    if sportsdesk.domain.parse_utc_ms(s) is .Some(ms) {
+        return .Some(ms)
+    }
+
+    if s.len() < 10 { return .None }
+    let ymd_v: view str = s[0..10]
+    let ymd = ymd_v.to_owned()
+    if !sportsdesk.domain.is_valid_ymd(ymd) { return .None }
+    let .Some(base_day_ms) = sportsdesk.domain.parse_date_midnight_ms(ymd) else { return .None }
+    if s.len() == 10 {
+        return .Some(base_day_ms)
+    }
+
+    let sep = s.byte(10)
+    if sep != 'T' && sep != 't' && sep != '_' && sep != '-' {
+        return .None
+    }
+    if s.len() < 16 { return .None }
+    let .Some(hh) = parse_backup_fixed_digits(s, 11, 2) else { return .None }
+    let hm_sep = s.byte(13)
+    if hm_sep != ':' && hm_sep != '-' && hm_sep != '_' { return .None }
+    let .Some(mm) = parse_backup_fixed_digits(s, 14, 2) else { return .None }
+    if hh < 0 || hh > 23 || mm < 0 || mm > 59 { return .None }
+
+    let pos: u64 = 16
+    let ss: i64 = 0
+    if pos < s.len() {
+        let b = s.byte(pos)
+        if b == ':' || b == '-' || b == '_' {
+            let .Some(sec) = parse_backup_fixed_digits(s, pos + 1, 2) else { return .None }
+            if sec < 0 || sec > 59 { return .None }
+            ss = sec
+            pos += 3
+        }
+    }
+
+    let millis: i64 = 0
+    if pos < s.len() {
+        let b = s.byte(pos)
+        if b == '.' || b == '-' {
+            pos += 1
+            let frac_start = pos
+            let scale: i64 = 100
+            while pos < s.len() {
+                let d = s.byte(pos)
+                if d < '0' || d > '9' { break }
+                if scale > 0 {
+                    millis += (d - '0').to_i64() * scale
+                    scale /= 10
+                }
+                pos += 1
+            }
+            if pos == frac_start { return .None }
+        }
+    }
+
+    if pos < s.len() {
+        let tz = s.byte(pos)
+        if tz == 'Z' || tz == 'z' {
+            pos += 1
+        }
+    }
+    if pos != s.len() {
+        return .None
+    }
+
+    .Some(base_day_ms + hh * sportsdesk.domain.MS_PER_HOUR + mm * sportsdesk.domain.MS_PER_MINUTE + ss * sportsdesk.domain.MS_PER_SECOND + millis)
+}
+
 priv fn rotate_old_backups(folder: str, created_name: str) -> u64 needs { std.sys.Fs } {
     let .Some(entries) = (try std.sys.Fs.list(folder)).ok() else {
         return 0
     }
-    let names: Vec<str> = []
+    let rotatable: Vec<(i64, str)> = []
     for e in entries {
         if !(e.kind is .File) { continue }
-        if e.name.starts_with("sportsdesk-backup-") && e.name.ends_with(".sdbackup.json") {
-            names.push(e.name.clone())
+        if e.name.starts_with("sportsdesk-backup-") && e.name.ends_with(".sdbackup.json") && e.name.len() > 32 {
+            let stem_v: view str = e.name[18..(e.name.len() - 14)]
+            let stem = stem_v.to_owned()
+            if parse_backup_filename_ts(stem) is .Some(ts_ms) {
+                rotatable.push((ts_ms, e.name.clone()))
+            }
         }
     }
-    if names.len() <= MAX_ROTATING_BACKUPS {
+    if rotatable.len() <= MAX_ROTATING_BACKUPS {
         return 0
     }
-    names.sort_by { a, b => sportsdesk.domain.cmp_str(a, b) }
-    let to_remove = names.len() - MAX_ROTATING_BACKUPS
+    rotatable.sort_by { a, b =>
+        if a.0 < b.0 {
+            .Less
+        } else if a.0 > b.0 {
+            .Greater
+        } else {
+            sportsdesk.domain.cmp_str(a.1, b.1)
+        }
+    }
+    let to_remove = rotatable.len() - MAX_ROTATING_BACKUPS
     let removed: u64 = 0
-    for name in names {
+    for item in rotatable {
         if removed >= to_remove { break }
-        if name == created_name { continue }
-        let full = std.path.join(folder, name)
+        if item.1 == created_name { continue }
+        let full = std.path.join(folder, item.1)
         if (try std.sys.Fs.remove(full)).is_ok() {
             removed += 1
         }
@@ -2377,10 +2943,12 @@ priv fn rotate_old_backups(folder: str, created_name: str) -> u64 needs { std.sy
     removed
 }
 
-/// Creates a SportsDesk 2.3.0-compatible `version: 2` `.sdbackup.json` archive in `folder`.
-/// Cleanly closes `history_opt` (flushing WAL into main), reads `history_path`, computes
-/// CNG SHA-256 (`CryptoHost.sha256_hex`), Base64-encodes the database, writes atomically,
-/// rotates old backups keeping newest 7, and reopens `history_opt`.
+/// Creates a SportsDesk 2.3.0-compatible `.sdbackup.json` archive in `folder`.
+/// When `history_opt` is `.Some`, verifies a clean WAL checkpoint (`try_checkpoint`), closes the
+/// handle, reads `history_path`, computes CNG SHA-256 (`CryptoHost.sha256_hex`), writes a full
+/// `version: 2` backup atomically, rotates old auto-backups keeping newest 7, and reopens `history_opt`.
+/// When `history_opt` is `.None`, omits uncheckpointed/unopened `history.sqlite3` bytes and writes
+/// a profile-only `version: 1` backup archive instead.
 pub fn create_backup(
     data_dir: str,
     folder: str,
@@ -2398,68 +2966,76 @@ pub fn create_backup(
         _ => fail .Io("Выбранная папка недоступна.")
     }
 
-    // 1. Cleanly close active HistoryDb handle so WAL is checkpointed into the main file.
-    let taken = std.mem.replace(mut history_opt, .None)
-    let had_open = match move taken {
-        .Some(h) => {
-            HistoryDb.close(move h)
-            true
-        }
-        .None => false
-    }
-
-    // Ensure history_path exists as a valid v2 SQLite database before snapshotting.
-    let exists = std.sys.Fs.exists(history_path) ?? false
-    if !exists {
-        let fresh = try {
-            HistoryDb.open(history_path)?
-        } catch {
-            e => fail .History(e)
-        }
-        HistoryDb.close(move fresh)
-    }
-
-    // 2. Read main SQLite file bytes while closed.
-    let db_bytes_res = try std.sys.Fs.read(history_path)
-
-    // 3. Reopen HistoryDb immediately so caller retains its live handle even if writing fails.
-    if had_open {
-        let reopened = try {
-            HistoryDb.open(history_path)?
-        } catch {
-            e => fail .History(e)
-        }
-        let prev = std.mem.replace(mut history_opt, .Some(move reopened))
-        close_opt_history(move prev)
-    }
-
-    let db_bytes = match move db_bytes_res {
-        .Ok(bs) => move bs
-        .Err(_) => fail .Io("Не удалось прочитать history.sqlite3 для резервной копии.")
-    }
-
-    if db_bytes.len() > MAX_BACKUP_HISTORY_BYTES {
-        fail .TooLarge
-    }
-
-    let history_sha = try {
-        sportsdesk.win32.CryptoHost.sha256_hex(db_bytes.view_of())?
-    } catch {
-        _ => fail .Crypto
-    }
-    let history_b64 = base64_encode(db_bytes.view_of())
     let env = bundle_to_profile_envelope(bundle, now_ms)
 
-    let w = std.json.Writer.new()
-    w.begin_object()
-    w.field_str("app", "SportsDesk")
-    w.field_u64("version", 2)
-    w.key("profile")
-    write_profile_envelope_json(mut w, env)
-    w.field_str("historySqlite", history_b64)
-    w.field_str("historySha256", history_sha)
-    w.end_object()
-    let archive_bytes = w.finish_bytes()
+    // 1. Only bundle raw history.sqlite3 bytes when `history_opt` is live AND cleanly checkpointed.
+    let taken = std.mem.replace(mut history_opt, .None)
+    let history_payload_opt: Option<(Vec<u8>, str)> = match move taken {
+        .Some(h) => {
+            if !h.try_checkpoint() {
+                let prev = std.mem.replace(mut history_opt, .Some(move h))
+                close_opt_history(move prev)
+                fail .Io("Не удалось выполнить checkpoint history.sqlite3 перед резервным копированием.")
+            }
+            HistoryDb.close(move h)
+
+            let db_bytes_res = try std.sys.Fs.read(history_path)
+
+            // Reopen HistoryDb immediately so caller retains its live handle even if reading/writing fails.
+            let reopened = try {
+                HistoryDb.open(history_path)?
+            } catch {
+                e => fail .History(e)
+            }
+            let prev = std.mem.replace(mut history_opt, .Some(move reopened))
+            close_opt_history(move prev)
+
+            let db_bytes = match move db_bytes_res {
+                .Ok(bs) => move bs
+                .Err(_) => fail .Io("Не удалось прочитать history.sqlite3 для резервной копии.")
+            }
+            if db_bytes.len() > MAX_BACKUP_HISTORY_BYTES {
+                fail .TooLarge
+            }
+            let history_sha = try {
+                sportsdesk.win32.CryptoHost.sha256_hex(db_bytes.view_of())?
+            } catch {
+                _ => fail .Crypto
+            }
+            .Some((move db_bytes, history_sha))
+        }
+        .None => .None
+    }
+
+    let (archive_bytes, result_sha, result_history_bytes) = match move history_payload_opt {
+        .Some(pair) => {
+            let db_bytes = pair.0
+            let history_sha = pair.1
+            let hlen = db_bytes.len()
+            let history_b64 = base64_encode(db_bytes.view_of())
+            let w = std.json.Writer.new()
+            w.begin_object()
+            w.field_str("app", "SportsDesk")
+            w.field_u64("version", 2)
+            w.key("profile")
+            write_profile_envelope_json(mut w, env)
+            w.field_str("historySqlite", history_b64)
+            w.field_str("historySha256", history_sha)
+            w.end_object()
+            (w.finish_bytes(), history_sha, hlen)
+        }
+        .None => {
+            let w = std.json.Writer.new()
+            write_profile_envelope_json(mut w, env)
+            let bytes = w.finish_bytes()
+            let file_sha = try {
+                sportsdesk.win32.CryptoHost.sha256_hex(bytes.view_of())?
+            } catch {
+                _ => fail .Crypto
+            }
+            (bytes, file_sha, 0u64)
+        }
+    }
 
     // Choose a unique timestamped filename matching SportsDesk 2.3.0 naming.
     let ts = now_ms
@@ -2481,8 +3057,8 @@ pub fn create_backup(
     let _ = data_dir
     BackupCreateResult {
         path: out_path
-        sha256: history_sha
-        history_bytes: db_bytes.len()
+        sha256: result_sha
+        history_bytes: result_history_bytes
         rotated_removed: rotated
     }
 }

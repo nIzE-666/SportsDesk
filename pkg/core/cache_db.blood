@@ -6,6 +6,9 @@ pub const STALE_MAX_AGE_MS: i64 = 86_400_000
 /// Retention window (30 days) for `api_cache` rows and `event_center` entries.
 pub const CACHE_RETENTION_MS: i64 = 2_592_000_000
 
+/// Retention window (14 days) for cross-provider `fixture_links` rows.
+pub const FIXTURE_LINK_TTL_MS: i64 = 1_209_600_000
+
 /// Maximum entries retained in `event_center`.
 pub const MAX_EVENT_CENTER_ITEMS: u64 = 500
 
@@ -17,19 +20,92 @@ pub enum CacheDbError {
     Decode
 }
 
-/// Cached upstream API payload with freshness metadata.
+/// Cached upstream API payload with freshness and HTTP conditional-request metadata.
 @derive(std.Json, Eq, Show)
 pub struct CacheEntry {
     pub payload: str
     pub fetched_at: i64
     pub expires_at: i64
     pub stale: bool
+    pub etag: str = ""
+    pub last_modified: str = ""
+    pub body_hash: str = ""
+    pub server_ttl_ms: i64 = 0
 }
 
-/// Single-owner SQLite cache (`cache.sqlite3`) holding `api_cache`, `event_center`,
-/// `sync_cursor`, and `catchup_summary` with SportsDesk 2.3.0 schema parity.
+/// Cross-provider football fixture ID mapping cached in `fixture_links` (14-day TTL).
+@derive(std.Json, Eq, Show)
+pub struct FixtureLink {
+    pub canonical_key: str
+    pub match_id: str = ""
+    pub comp_id: str = ""
+    pub pitch_id: str = ""
+    pub livescore_eid: str = ""
+    pub espn_eid: str = ""
+    pub espn_slug: str = ""
+    pub home_espn_id: str = ""
+    pub away_espn_id: str = ""
+    pub updated_at: i64 = 0
+}
+
+/// Single-owner SQLite cache (`cache.sqlite3`) holding `api_cache`, `fixture_links`,
+/// `event_center`, `sync_cursor`, and `catchup_summary` with SportsDesk 2.3.0 schema parity.
 pub linear struct CacheDb {
     priv db: bsqlite.Database
+}
+
+priv fn cache_safe_cutoff_ms(now_ms: i64, window_ms: i64) -> i64 {
+    if now_ms > window_ms {
+        now_ms - window_ms
+    } else {
+        0
+    }
+}
+
+priv fn cache_safe_expires_at(fetched_at: i64, ttl_ms: i64) -> i64 {
+    let eff_ttl: i64 = if ttl_ms < 0 { 0 } else { ttl_ms }
+    if fetched_at > std.i64.MAX - eff_ttl {
+        std.i64.MAX
+    } else {
+        fetched_at + eff_ttl
+    }
+}
+
+priv fn cache_table_columns(mut db: bsqlite.Database, table: str) -> Set<str> needs { std.sys.Fs } fails { CacheDbError } {
+    let info = try {
+        db.query("PRAGMA table_info($table)")?
+    } catch {
+        e => fail .Sqlite(e)
+    }
+    let cols: Set<str> = Set.new()
+    for r in 0u64..info.len() {
+        let name = cell_str(info, r, 1)
+        if !name.is_empty() {
+            let _ = cols.insert(name)
+        }
+    }
+    cols
+}
+
+priv fn ensure_api_cache_column(
+    mut db: bsqlite.Database,
+    cols: Set<str>,
+    col_name: str,
+    alter_sql: str,
+) needs { std.sys.Fs } fails { CacheDbError } {
+    if cols.contains(col_name) {
+        return
+    }
+    match try db.exec(alter_sql) {
+        .Ok(_) => ()
+        .Err(e) => {
+            // Ignore duplicate-column errors cleanly on already-migrated databases.
+            let after_cols = cache_table_columns(mut db, "api_cache")?
+            if !after_cols.contains(col_name) {
+                fail .Sqlite(e)
+            }
+        }
+    }
 }
 
 priv fn init_cache_schema(mut db: bsqlite.Database, enable_wal: bool) needs { std.sys.Fs, std.sys.Clock } fails { CacheDbError } {
@@ -52,10 +128,31 @@ priv fn init_cache_schema(mut db: bsqlite.Database, enable_wal: bool) needs { st
             payload TEXT NOT NULL,
             fetched_at INTEGER NOT NULL,
             expires_at INTEGER,
+            etag TEXT NOT NULL DEFAULT '',
+            last_modified TEXT NOT NULL DEFAULT '',
+            body_hash TEXT NOT NULL DEFAULT '',
+            server_ttl_ms INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY (source, path)
         );
         CREATE INDEX IF NOT EXISTS idx_cache_fetched ON api_cache (fetched_at);
         CREATE INDEX IF NOT EXISTS idx_cache_source_fetched ON api_cache (source, fetched_at);
+        CREATE TABLE IF NOT EXISTS fixture_links (
+            canonical_key TEXT PRIMARY KEY,
+            match_id TEXT NOT NULL DEFAULT '',
+            comp_id TEXT NOT NULL DEFAULT '',
+            pitch_id TEXT NOT NULL DEFAULT '',
+            livescore_eid TEXT NOT NULL DEFAULT '',
+            espn_eid TEXT NOT NULL DEFAULT '',
+            espn_slug TEXT NOT NULL DEFAULT '',
+            home_espn_id TEXT NOT NULL DEFAULT '',
+            away_espn_id TEXT NOT NULL DEFAULT '',
+            updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_fixture_links_match_id ON fixture_links (match_id);
+        CREATE INDEX IF NOT EXISTS idx_fixture_links_updated ON fixture_links (updated_at);
+        CREATE INDEX IF NOT EXISTS idx_fixture_links_pitch_id ON fixture_links (pitch_id);
+        CREATE INDEX IF NOT EXISTS idx_fixture_links_ls_eid ON fixture_links (livescore_eid);
+        CREATE INDEX IF NOT EXISTS idx_fixture_links_espn_eid ON fixture_links (espn_eid);
         CREATE TABLE IF NOT EXISTS event_center (
             id TEXT PRIMARY KEY,
             payload TEXT NOT NULL,
@@ -81,26 +178,13 @@ priv fn init_cache_schema(mut db: bsqlite.Database, enable_wal: bool) needs { st
         e => fail .Sqlite(e)
     }
 
-    // Upgrade older databases missing `api_cache.expires_at`.
-    let info = try {
-        db.query("PRAGMA table_info(api_cache)")?
-    } catch {
-        e => fail .Sqlite(e)
-    }
-    let has_expires = for r in 0u64..info.len() {
-        if cell_str(info, r, 1) == "expires_at" {
-            break true
-        }
-    } else {
-        false
-    }
-    if !has_expires {
-        let _ = try {
-            db.exec("ALTER TABLE api_cache ADD COLUMN expires_at INTEGER;")?
-        } catch {
-            e => fail .Sqlite(e)
-        }
-    }
+    // Backward-compatible schema upgrades for older `api_cache` tables.
+    let cols = cache_table_columns(mut db, "api_cache")?
+    ensure_api_cache_column(mut db, cols, "expires_at", "ALTER TABLE api_cache ADD COLUMN expires_at INTEGER;")?
+    ensure_api_cache_column(mut db, cols, "etag", "ALTER TABLE api_cache ADD COLUMN etag TEXT NOT NULL DEFAULT '';")?
+    ensure_api_cache_column(mut db, cols, "last_modified", "ALTER TABLE api_cache ADD COLUMN last_modified TEXT NOT NULL DEFAULT '';")?
+    ensure_api_cache_column(mut db, cols, "body_hash", "ALTER TABLE api_cache ADD COLUMN body_hash TEXT NOT NULL DEFAULT '';")?
+    ensure_api_cache_column(mut db, cols, "server_ttl_ms", "ALTER TABLE api_cache ADD COLUMN server_ttl_ms INTEGER NOT NULL DEFAULT 0;")?
 }
 
 /// Opens (or creates) a writable `CacheDb` at `path`, cleaning any stale 0-byte `-shm` sidecar first.
@@ -136,8 +220,9 @@ pub fn CacheDb.close(move c: CacheDb) needs { std.sys.Fs } {
 }
 
 /// Looks up a cached entry for `(source, path)` at `now_ms`.
-/// Serves fresh (`stale: false`) when `expires_at > now_ms`, and stale (`stale: true`)
-/// up to 24 hours (`86_400_000` ms) past `fetched_at`.
+/// Serves fresh (`stale: false`) ONLY when `now_ms >= fetched_at && expires_at > now_ms`
+/// (preventing backward NTP/RTC clock corrections from freezing live polling on future rows),
+/// and stale (`stale: true`) up to 24 hours (`86_400_000` ms) from `fetched_at`.
 pub fn CacheDb.get_cache(
     mut c: CacheDb,
     source: str,
@@ -151,7 +236,7 @@ pub fn CacheDb.get_cache(
     ]
     let rows = try {
         c.db.query_params(
-            "SELECT payload, fetched_at, expires_at FROM api_cache WHERE source = ?1 AND path = ?2",
+            "SELECT payload, fetched_at, expires_at, etag, last_modified, body_hash, server_ttl_ms FROM api_cache WHERE source = ?1 AND path = ?2",
             params.view_of(),
         )?
     } catch {
@@ -163,25 +248,136 @@ pub fn CacheDb.get_cache(
     let payload = cell_str(rows, 0, 0)
     let fetched_at = cell_i64_or(rows, 0, 1, 0)
     let expires_at = cell_i64(rows, 0, 2) ?? fetched_at
+    let etag = cell_str(rows, 0, 3)
+    let last_modified = cell_str(rows, 0, 4)
+    let body_hash = cell_str(rows, 0, 5)
+    let server_ttl_ms = cell_i64_or(rows, 0, 6, 0)
 
-    if expires_at > now_ms {
-        return .Some(CacheEntry {
-            payload
-            fetched_at
-            expires_at
-            stale: false
-        })
+    if now_ms >= fetched_at {
+        if expires_at > now_ms {
+            return .Some(CacheEntry {
+                payload
+                fetched_at
+                expires_at
+                stale: false
+                etag
+                last_modified
+                body_hash
+                server_ttl_ms
+            })
+        }
+        let within_stale = if fetched_at >= 0 {
+            now_ms - fetched_at <= STALE_MAX_AGE_MS
+        } else {
+            now_ms <= fetched_at + STALE_MAX_AGE_MS
+        }
+        if within_stale {
+            return .Some(CacheEntry {
+                payload
+                fetched_at
+                expires_at
+                stale: true
+                etag
+                last_modified
+                body_hash
+                server_ttl_ms
+            })
+        }
+        return .None
     }
-    let age = now_ms - fetched_at
-    if age <= STALE_MAX_AGE_MS {
+
+    // Backward NTP/RTC clock correction (`now_ms < fetched_at`): never treat as fresh;
+    // permit stale fallback only within `STALE_MAX_AGE_MS`.
+    let within_skew = if now_ms >= 0 {
+        fetched_at - now_ms <= STALE_MAX_AGE_MS
+    } else if now_ms <= std.i64.MAX - STALE_MAX_AGE_MS {
+        fetched_at <= now_ms + STALE_MAX_AGE_MS
+    } else {
+        true
+    }
+    if within_skew {
         return .Some(CacheEntry {
             payload
             fetched_at
             expires_at
             stale: true
+            etag
+            last_modified
+            body_hash
+            server_ttl_ms
         })
     }
     .None
+}
+
+/// Stores or replaces a cached payload with HTTP validator, FNV-1a body hash, and server TTL metadata.
+pub fn CacheDb.put_cache_meta(
+    mut db: CacheDb,
+    source: str,
+    path: str,
+    payload: str,
+    fetched_at: i64,
+    ttl_ms: i64,
+    etag: str,
+    last_modified: str,
+    body_hash: str,
+    server_ttl_ms: i64,
+) needs { std.sys.Fs, std.sys.Clock } fails { CacheDbError } {
+    db.db.set_clock_wall_ns(std.sys.Clock.wall().ns)
+    let expires_at = cache_safe_expires_at(fetched_at, ttl_ms)
+    let eff_server_ttl: i64 = if server_ttl_ms < 0 { 0 } else { server_ttl_ms }
+    let params: Vec<bsqlite.OwnedVal> = [
+        bsqlite.OwnedVal.text(source)
+        bsqlite.OwnedVal.text(path)
+        bsqlite.OwnedVal.text(payload)
+        bsqlite.OwnedVal.Int(fetched_at)
+        bsqlite.OwnedVal.Int(expires_at)
+        bsqlite.OwnedVal.text(etag)
+        bsqlite.OwnedVal.text(last_modified)
+        bsqlite.OwnedVal.text(body_hash)
+        bsqlite.OwnedVal.Int(eff_server_ttl)
+    ]
+    let _ = try {
+        db.db.exec_params(
+            "INSERT INTO api_cache (source, path, payload, fetched_at, expires_at, etag, last_modified, body_hash, server_ttl_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) ON CONFLICT(source, path) DO UPDATE SET payload = excluded.payload, fetched_at = excluded.fetched_at, expires_at = excluded.expires_at, etag = excluded.etag, last_modified = excluded.last_modified, body_hash = excluded.body_hash, server_ttl_ms = excluded.server_ttl_ms",
+            params.view_of(),
+        )?
+    } catch {
+        e => fail .Sqlite(e)
+    }
+}
+
+/// Metadata-only cache refresh (HTTP 304 / unchanged body hash) without rewriting the payload blob.
+pub fn CacheDb.touch_cache(
+    mut db: CacheDb,
+    source: str,
+    path: str,
+    fetched_at: i64,
+    ttl_ms: i64,
+    etag: str,
+    last_modified: str,
+    server_ttl_ms: i64,
+) needs { std.sys.Fs, std.sys.Clock } fails { CacheDbError } {
+    db.db.set_clock_wall_ns(std.sys.Clock.wall().ns)
+    let expires_at = cache_safe_expires_at(fetched_at, ttl_ms)
+    let eff_server_ttl: i64 = if server_ttl_ms < 0 { 0 } else { server_ttl_ms }
+    let params: Vec<bsqlite.OwnedVal> = [
+        bsqlite.OwnedVal.text(source)
+        bsqlite.OwnedVal.text(path)
+        bsqlite.OwnedVal.Int(fetched_at)
+        bsqlite.OwnedVal.Int(expires_at)
+        bsqlite.OwnedVal.text(etag)
+        bsqlite.OwnedVal.text(last_modified)
+        bsqlite.OwnedVal.Int(eff_server_ttl)
+    ]
+    let _ = try {
+        db.db.exec_params(
+            "UPDATE api_cache SET fetched_at = ?3, expires_at = ?4, etag = CASE WHEN ?5 <> '' THEN ?5 ELSE etag END, last_modified = CASE WHEN ?6 <> '' THEN ?6 ELSE last_modified END, server_ttl_ms = ?7 WHERE source = ?1 AND path = ?2",
+            params.view_of(),
+        )?
+    } catch {
+        e => fail .Sqlite(e)
+    }
 }
 
 /// Stores or replaces a cached payload for `(source, path)` with TTL `ttl_ms`.
@@ -193,36 +389,247 @@ pub fn CacheDb.put_cache(
     now_ms: i64,
     ttl_ms: i64,
 ) needs { std.sys.Fs, std.sys.Clock } fails { CacheDbError } {
-    c.db.set_clock_wall_ns(std.sys.Clock.wall().ns)
-    let eff_ttl: i64 = if ttl_ms < 0 { 0 } else { ttl_ms }
-    let expires_at = now_ms + eff_ttl
-    let params: Vec<bsqlite.OwnedVal> = [
-        bsqlite.OwnedVal.text(source)
-        bsqlite.OwnedVal.text(path)
-        bsqlite.OwnedVal.text(payload)
-        bsqlite.OwnedVal.Int(now_ms)
-        bsqlite.OwnedVal.Int(expires_at)
-    ]
+    c.put_cache_meta(source, path, payload, now_ms, ttl_ms, "", "", "", 0)?
+}
+
+priv fn cache_is_fallback_id(id: str) -> bool {
+    id.starts_with("espn:") || id.starts_with("livescore:")
+}
+
+priv fn cache_merge_non_empty(existing: str, incoming: str) -> str {
+    let inc = incoming.trim()
+    if !inc.is_empty() { inc } else { existing.trim() }
+}
+
+priv fn cache_merge_match_id(existing: str, incoming: str) -> str {
+    let ex = existing.trim()
+    let inc = incoming.trim()
+    if inc.is_empty() { return ex }
+    if ex.is_empty() { return inc }
+    // Never downgrade a canonical PitchAPI match_id to a fallback provider ID.
+    if !cache_is_fallback_id(ex) && cache_is_fallback_id(inc) {
+        return ex
+    }
+    inc
+}
+
+priv fn fixture_link_from_row(rows: bsqlite.RowSet, r: u64) -> FixtureLink {
+    FixtureLink {
+        canonical_key: cell_str(rows, r, 0)
+        match_id: cell_str(rows, r, 1)
+        comp_id: cell_str(rows, r, 2)
+        pitch_id: cell_str(rows, r, 3)
+        livescore_eid: cell_str(rows, r, 4)
+        espn_eid: cell_str(rows, r, 5)
+        espn_slug: cell_str(rows, r, 6)
+        home_espn_id: cell_str(rows, r, 7)
+        away_espn_id: cell_str(rows, r, 8)
+        updated_at: cell_i64_or(rows, r, 9, 0)
+    }
+}
+
+priv fn push_unique_linked_id(mut out: Vec<str>, raw: str) {
+    let id = raw.trim()
+    if !id.is_empty() && !out.contains(id) {
+        out.push(id)
+    }
+}
+
+/// Upserts a cross-provider `FixtureLink` row, merging non-empty provider IDs instead of erasing existing ones.
+pub fn CacheDb.upsert_fixture_link(
+    mut db: CacheDb,
+    link: FixtureLink,
+    now_ms: i64,
+) needs { std.sys.Fs, std.sys.Clock } fails { CacheDbError } {
+    let key = link.canonical_key.trim()
+    if key.is_empty() || key.len() > 512 {
+        fail .InvalidInput
+    }
+    db.db.set_clock_wall_ns(std.sys.Clock.wall().ns)
     let _ = try {
-        c.db.exec_params(
-            "INSERT INTO api_cache (source, path, payload, fetched_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(source, path) DO UPDATE SET payload = excluded.payload, fetched_at = excluded.fetched_at, expires_at = excluded.expires_at",
-            params.view_of(),
-        )?
+        db.db.transaction_immediate { mut tx =>
+            let sel_params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(key)]
+            let rows = tx.query_params(
+                "SELECT canonical_key, match_id, comp_id, pitch_id, livescore_eid, espn_eid, espn_slug, home_espn_id, away_espn_id, updated_at FROM fixture_links WHERE canonical_key = ?1",
+                sel_params.view_of(),
+            )?
+            let merged = if rows.is_empty() {
+                FixtureLink {
+                    canonical_key: key.clone()
+                    match_id: link.match_id.trim()
+                    comp_id: link.comp_id.trim()
+                    pitch_id: link.pitch_id.trim()
+                    livescore_eid: link.livescore_eid.trim()
+                    espn_eid: link.espn_eid.trim()
+                    espn_slug: link.espn_slug.trim()
+                    home_espn_id: link.home_espn_id.trim()
+                    away_espn_id: link.away_espn_id.trim()
+                    updated_at: now_ms
+                }
+            } else {
+                let ex = fixture_link_from_row(rows, 0)
+                FixtureLink {
+                    canonical_key: key.clone()
+                    match_id: cache_merge_match_id(ex.match_id, link.match_id)
+                    comp_id: cache_merge_non_empty(ex.comp_id, link.comp_id)
+                    pitch_id: cache_merge_non_empty(ex.pitch_id, link.pitch_id)
+                    livescore_eid: cache_merge_non_empty(ex.livescore_eid, link.livescore_eid)
+                    espn_eid: cache_merge_non_empty(ex.espn_eid, link.espn_eid)
+                    espn_slug: cache_merge_non_empty(ex.espn_slug, link.espn_slug)
+                    home_espn_id: cache_merge_non_empty(ex.home_espn_id, link.home_espn_id)
+                    away_espn_id: cache_merge_non_empty(ex.away_espn_id, link.away_espn_id)
+                    updated_at: now_ms
+                }
+            }
+            let up_params: Vec<bsqlite.OwnedVal> = [
+                bsqlite.OwnedVal.text(merged.canonical_key)
+                bsqlite.OwnedVal.text(merged.match_id)
+                bsqlite.OwnedVal.text(merged.comp_id)
+                bsqlite.OwnedVal.text(merged.pitch_id)
+                bsqlite.OwnedVal.text(merged.livescore_eid)
+                bsqlite.OwnedVal.text(merged.espn_eid)
+                bsqlite.OwnedVal.text(merged.espn_slug)
+                bsqlite.OwnedVal.text(merged.home_espn_id)
+                bsqlite.OwnedVal.text(merged.away_espn_id)
+                bsqlite.OwnedVal.Int(merged.updated_at)
+            ]
+            let _ = tx.exec_params(
+                "INSERT INTO fixture_links (canonical_key, match_id, comp_id, pitch_id, livescore_eid, espn_eid, espn_slug, home_espn_id, away_espn_id, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) ON CONFLICT(canonical_key) DO UPDATE SET match_id = excluded.match_id, comp_id = excluded.comp_id, pitch_id = excluded.pitch_id, livescore_eid = excluded.livescore_eid, espn_eid = excluded.espn_eid, espn_slug = excluded.espn_slug, home_espn_id = excluded.home_espn_id, away_espn_id = excluded.away_espn_id, updated_at = excluded.updated_at",
+                up_params.view_of(),
+            )?
+        }?
     } catch {
         e => fail .Sqlite(e)
     }
 }
 
-/// Deletes `api_cache` rows older than 30 days relative to `now_ms`. Returns deleted row count.
+/// Looks up a non-expired `FixtureLink` (14-day TTL) by `canonical_key`.
+pub fn CacheDb.lookup_fixture_link_by_canonical(
+    mut db: CacheDb,
+    canonical_key: str,
+    now_ms: i64,
+) -> Option<FixtureLink> needs { std.sys.Fs, std.sys.Clock } fails { CacheDbError } {
+    let key = canonical_key.trim()
+    if key.is_empty() { return .None }
+    db.db.set_clock_wall_ns(std.sys.Clock.wall().ns)
+    let cutoff = cache_safe_cutoff_ms(now_ms, FIXTURE_LINK_TTL_MS)
+    let params: Vec<bsqlite.OwnedVal> = [
+        bsqlite.OwnedVal.text(key)
+        bsqlite.OwnedVal.Int(cutoff)
+    ]
+    let rows = try {
+        db.db.query_params(
+            "SELECT canonical_key, match_id, comp_id, pitch_id, livescore_eid, espn_eid, espn_slug, home_espn_id, away_espn_id, updated_at FROM fixture_links WHERE canonical_key = ?1 AND updated_at >= ?2 LIMIT 1",
+            params.view_of(),
+        )?
+    } catch {
+        e => fail .Sqlite(e)
+    }
+    if rows.is_empty() {
+        .None
+    } else {
+        .Some(fixture_link_from_row(rows, 0))
+    }
+}
+
+/// Looks up a non-expired `FixtureLink` (14-day TTL) matching any provider ID
+/// (`match_id`, `pitch_id`, `livescore_eid`, `espn_eid`, with or without `espn:`/`livescore:` prefixes).
+pub fn CacheDb.lookup_fixture_link_by_any_id(
+    mut db: CacheDb,
+    any_id: str,
+    now_ms: i64,
+) -> Option<FixtureLink> needs { std.sys.Fs, std.sys.Clock } fails { CacheDbError } {
+    let id = any_id.trim()
+    if id.is_empty() { return .None }
+    db.db.set_clock_wall_ns(std.sys.Clock.wall().ns)
+    let cutoff = cache_safe_cutoff_ms(now_ms, FIXTURE_LINK_TTL_MS)
+
+    let espn_raw = if id.starts_with("espn:") {
+        let v: view str = id[5..]
+        v.to_owned().trim()
+    } else {
+        id.clone()
+    }
+    let ls_raw = if id.starts_with("livescore:") {
+        let v: view str = id[10..]
+        v.to_owned().trim()
+    } else {
+        id.clone()
+    }
+    let espn_pref = if id.starts_with("espn:") { id.clone() } else { "espn:$id" }
+    let ls_pref = if id.starts_with("livescore:") { id.clone() } else { "livescore:$id" }
+
+    let params: Vec<bsqlite.OwnedVal> = [
+        bsqlite.OwnedVal.Int(cutoff)
+        bsqlite.OwnedVal.text(id)
+        bsqlite.OwnedVal.text(ls_raw)
+        bsqlite.OwnedVal.text(espn_raw)
+        bsqlite.OwnedVal.text(ls_pref)
+        bsqlite.OwnedVal.text(espn_pref)
+    ]
+    let rows = try {
+        db.db.query_params(
+            "SELECT canonical_key, match_id, comp_id, pitch_id, livescore_eid, espn_eid, espn_slug, home_espn_id, away_espn_id, updated_at FROM fixture_links WHERE updated_at >= ?1 AND ((match_id <> '' AND (match_id = ?2 OR match_id = ?5 OR match_id = ?6)) OR (pitch_id <> '' AND pitch_id = ?2) OR (livescore_eid <> '' AND ?3 <> '' AND livescore_eid = ?3) OR (espn_eid <> '' AND ?4 <> '' AND espn_eid = ?4)) ORDER BY updated_at DESC LIMIT 1",
+            params.view_of(),
+        )?
+    } catch {
+        e => fail .Sqlite(e)
+    }
+    if rows.is_empty() {
+        .None
+    } else {
+        .Some(fixture_link_from_row(rows, 0))
+    }
+}
+
+/// Returns all non-empty linked provider IDs associated with `match_id` (for multi-ID SpoilerGate checks).
+pub fn CacheDb.linked_ids_for_match(
+    mut db: CacheDb,
+    match_id: str,
+    now_ms: i64,
+) -> Vec<str> needs { std.sys.Fs, std.sys.Clock } fails { CacheDbError } {
+    let .Some(link) = db.lookup_fixture_link_by_any_id(match_id, now_ms)? else {
+        return []
+    }
+    let out: Vec<str> = []
+    push_unique_linked_id(mut out, link.match_id)
+    push_unique_linked_id(mut out, link.pitch_id)
+    if !link.livescore_eid.trim().is_empty() {
+        let ls = link.livescore_eid.trim()
+        push_unique_linked_id(mut out, ls)
+        if !ls.starts_with("livescore:") {
+            push_unique_linked_id(mut out, "livescore:$ls")
+        }
+    }
+    if !link.espn_eid.trim().is_empty() {
+        let es = link.espn_eid.trim()
+        push_unique_linked_id(mut out, es)
+        if !es.starts_with("espn:") {
+            push_unique_linked_id(mut out, "espn:$es")
+        }
+    }
+    push_unique_linked_id(mut out, match_id)
+    out
+}
+
+/// Deletes `api_cache` rows older than 30 days and `fixture_links` rows older than 14 days
+/// relative to `now_ms`. Returns deleted `api_cache` row count.
 pub fn CacheDb.prune_old_cache(
     mut c: CacheDb,
     now_ms: i64,
 ) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { CacheDbError } {
     c.db.set_clock_wall_ns(std.sys.Clock.wall().ns)
-    let cutoff = now_ms - CACHE_RETENTION_MS
+    let cutoff = cache_safe_cutoff_ms(now_ms, CACHE_RETENTION_MS)
     let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.Int(cutoff)]
     let deleted = try {
         c.db.exec_params("DELETE FROM api_cache WHERE fetched_at < ?1", params.view_of())?
+    } catch {
+        e => fail .Sqlite(e)
+    }
+    let link_cutoff = cache_safe_cutoff_ms(now_ms, FIXTURE_LINK_TTL_MS)
+    let link_params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.Int(link_cutoff)]
+    let _ = try {
+        c.db.exec_params("DELETE FROM fixture_links WHERE updated_at < ?1", link_params.view_of())?
     } catch {
         e => fail .Sqlite(e)
     }
@@ -242,38 +649,38 @@ pub fn CacheDb.clear_api_cache(
     }
 }
 
-/// Inserts an event into `event_center`, enforcing 30-day retention and a cap of 500 newest entries.
+/// Inserts an event into `event_center`, pruning entries older than 30 days relative to `now_ms`
+/// (with overflow-safe cutoff math instead of `MAX(occurred_at)`) and capping at 500 newest entries.
 /// Returns `true` if a new row was inserted (duplicate IDs are ignored).
-pub fn CacheDb.insert_event(
-    mut c: CacheDb,
+pub fn CacheDb.insert_event_at(
+    mut db: CacheDb,
     item: sportsdesk.domain.EventCenterItem,
+    now_ms: i64,
 ) -> bool needs { std.sys.Fs, std.sys.Clock } fails { CacheDbError } {
     if item.id.trim().is_empty() || item.id.len() > 1024 {
         fail .InvalidInput
     }
-    c.db.set_clock_wall_ns(std.sys.Clock.wall().ns)
+    db.db.set_clock_wall_ns(std.sys.Clock.wall().ns)
     let payload = std.json.encode(item)
     let read_val: i64 = if item.read { 1 } else { 0 }
+    let cutoff = cache_safe_cutoff_ms(now_ms, CACHE_RETENTION_MS)
     let inserted = try {
-        c.db.transaction_immediate { mut db =>
+        db.db.transaction_immediate { mut tx =>
             let ins_params: Vec<bsqlite.OwnedVal> = [
                 bsqlite.OwnedVal.text(item.id)
                 bsqlite.OwnedVal.text(payload)
                 bsqlite.OwnedVal.Int(item.occurred_at_ms)
                 bsqlite.OwnedVal.Int(read_val)
             ]
-            let ch = db.exec_params(
+            let ch = tx.exec_params(
                 "INSERT OR IGNORE INTO event_center (id, payload, occurred_at, read) VALUES (?1, ?2, ?3, ?4)",
                 ins_params.view_of(),
             )?
 
-            let max_rows = db.query("SELECT MAX(occurred_at) FROM event_center")?
-            let latest = cell_i64_or(max_rows, 0, 0, item.occurred_at_ms)
-            let cutoff = latest - CACHE_RETENTION_MS
             let cut_params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.Int(cutoff)]
-            let _ = db.exec_params("DELETE FROM event_center WHERE occurred_at < ?1", cut_params.view_of())?
+            let _ = tx.exec_params("DELETE FROM event_center WHERE occurred_at < ?1", cut_params.view_of())?
 
-            let _ = db.exec(
+            let _ = tx.exec(
                 "DELETE FROM event_center WHERE id IN (SELECT id FROM event_center ORDER BY occurred_at DESC, id DESC LIMIT 1000000 OFFSET 500)",
             )?
             ch > 0
@@ -282,6 +689,16 @@ pub fn CacheDb.insert_event(
         e => fail .Sqlite(e)
     }
     inserted
+}
+
+/// Inserts an event into `event_center`, pruning relative to `max(item.occurred_at_ms, 0)`
+/// instead of `MAX(occurred_at)` so future-dated rows never wipe normal events.
+pub fn CacheDb.insert_event(
+    mut c: CacheDb,
+    item: sportsdesk.domain.EventCenterItem,
+) -> bool needs { std.sys.Fs, std.sys.Clock } fails { CacheDbError } {
+    let eff_now: i64 = if item.occurred_at_ms > 0 { item.occurred_at_ms } else { 0 }
+    c.insert_event_at(item, eff_now)?
 }
 
 priv fn parse_ts_field(c: std.json.Cursor, key: str) -> Option<i64> {
@@ -533,7 +950,7 @@ priv fn decode_catchup_summary(raw: str) -> Option<sportsdesk.domain.CatchUpSumm
                 let sport = sportsdesk.domain.ascii_lower(cj_str_field(el, "sport").trim())
                 if kind == "goal" {
                     item_goals += 1
-                } else if sport == "f1" {
+                } else if sport == "f1" && kind != "reminder" {
                     item_f1 += 1
                 } else if kind == "end" || kind == "result" {
                     item_results += 1

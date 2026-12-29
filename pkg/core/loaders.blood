@@ -130,6 +130,181 @@ priv fn matches_same_fixture_relaxed(
     false
 }
 
+priv fn compact_ymd_from_ms(ms: i64) -> str {
+    utc_ymd_from_ms(ms).replace("-", "")
+}
+
+/// Builds the cross-provider canonical fixture key (`"{comp_id}:{utc_yyyymmdd}:{norm_home}:{norm_away}"`).
+pub fn build_fixture_canonical_key(m: sportsdesk.domain.Match) -> str {
+    let cid = m.competition_id.trim()
+    if cid.is_empty() { return "" }
+    let ymd = if !m.date.trim().is_empty() && sportsdesk.domain.is_valid_ymd(m.date.trim()) {
+        m.date.trim()
+    } else if m.kickoff_ms > 0 {
+        utc_ymd_from_ms(m.kickoff_ms)
+    } else {
+        ""
+    }
+    if ymd.is_empty() { return "" }
+    let hk = sportsdesk.domain.normalize_club_key(m.home.name)
+    let ak = sportsdesk.domain.normalize_club_key(m.away.name)
+    if hk.is_empty() || ak.is_empty() { return "" }
+    "$cid:${ymd.replace("-", "")}:$hk:$ak"
+}
+
+priv fn upsert_fixture_link_from_match(
+    mut cache: CacheDb,
+    m: sportsdesk.domain.Match,
+    now_ms: i64,
+) needs { std.sys.Fs, std.sys.Clock } {
+    let ckey = build_fixture_canonical_key(m)
+    if ckey.is_empty() { return }
+    let mid = m.id.trim()
+    let pitch_id = ""
+    let livescore_eid = ""
+    let espn_eid = ""
+    let home_espn_id = ""
+    let away_espn_id = ""
+    if mid.starts_with("livescore:") && mid.len() > 10 {
+        let v: view str = mid[10..]
+        livescore_eid = v.to_owned().trim()
+    } else if mid.starts_with("espn:") && mid.len() > 5 {
+        let v: view str = mid[5..]
+        espn_eid = v.to_owned().trim()
+        home_espn_id = m.home.id.trim()
+        away_espn_id = m.away.id.trim()
+    } else if !mid.is_empty() {
+        pitch_id = mid.clone()
+    }
+    let espn_slug = if sportsdesk.domain.find_competition(m.competition_id) is .Some(comp) {
+        comp.espn_slug
+    } else {
+        ""
+    }
+    let link = FixtureLink {
+        canonical_key: ckey
+        match_id: mid
+        comp_id: m.competition_id.trim()
+        pitch_id
+        livescore_eid
+        espn_eid
+        espn_slug
+        home_espn_id
+        away_espn_id
+        updated_at: now_ms
+    }
+    let _ = (try cache.upsert_fixture_link(link, now_ms)).is_ok()
+}
+
+priv fn record_fixture_links(
+    mut cache: CacheDb,
+    matches: [sportsdesk.domain.Match],
+    now_ms: i64,
+) needs { std.sys.Fs, std.sys.Clock } {
+    for m in matches {
+        upsert_fixture_link_from_match(mut cache, m, now_ms)
+    }
+}
+
+priv fn is_live_or_transition_match(m: sportsdesk.domain.Match) -> bool {
+    let ph = match_phase_of(m)
+    (ph is .Live) || (ph is .Finished) || (ph is .Postponed) || (ph is .Cancelled)
+}
+
+priv fn list_contains_str(xs: [str], target: str) -> bool {
+    for x in xs {
+        if x == target { return true }
+    }
+    false
+}
+
+/// Loads the current live football feed from LiveScore and/or ESPN with optional active-competition
+/// scoping and `force` revalidation. In `"auto"` mode, a fresh non-stale LiveScore 200 OK with `0`
+/// matches returns `([], false)` immediately (killing the 31,680 req/day off-hours ESPN storm).
+pub fn load_live_feed_with_status_options(
+    mut bridge: ApiBridge,
+    mut cache: CacheDb,
+    live_source: str,
+    active_comp_ids: [str],
+    force: bool,
+    now_ms: i64,
+) -> (Vec<sportsdesk.domain.Match>, bool) needs {
+    sportsdesk.win32.NetClient,
+    sportsdesk.win32.SecretStore,
+    std.sys.Fs,
+    std.sys.Clock,
+} {
+    let mode = sportsdesk.domain.ascii_lower(live_source.trim())
+    let out: Vec<sportsdesk.domain.Match> = []
+    let ls_stale_fallback: Vec<sportsdesk.domain.Match> = []
+    let any_ok = false
+    let any_stale = false
+
+    if mode != "espn" {
+        let ls_circuit_open = bridge.is_circuit_open(.LiveScore, now_ms)
+        let ls_res = try bridge.fetch(mut cache, .LiveScore, "live/soccer/0?MD=1", force, now_ms)
+        if ls_res is .Ok(reply) {
+            any_ok = true
+            if reply.stale { any_stale = true }
+            let parsed = sportsdesk.domain.parse_livescore_live(reply.payload, 0)
+            let filtered: Vec<sportsdesk.domain.Match> = []
+            for m in parsed {
+                let tagged = m.clone()
+                normalize_match_competition(mut tagged, "", "")
+                if is_followed_senior_match(tagged) {
+                    upsert_fixture_link_from_match(mut cache, tagged, now_ms)
+                    filtered.push(move tagged)
+                }
+            }
+            if mode == "livescore" {
+                return (filtered, reply.stale)
+            }
+            // In "auto" mode, a fresh LiveScore reply is authoritative even when empty (0 live matches)!
+            if !reply.stale && !ls_circuit_open {
+                return (filtered, false)
+            }
+            ls_stale_fallback = filtered
+        } else if mode == "livescore" {
+            return ([], true)
+        }
+    }
+
+    // ESPN scoreboard fallback (explicit "espn" mode, or "auto" only when LiveScore failed/stale/open).
+    let espn_ok = false
+    let espn_stale = false
+    for comp in sportsdesk.domain.all_competitions() {
+        let slug = comp.espn_slug.trim()
+        if slug.is_empty() { continue }
+        if !active_comp_ids.is_empty() && !list_contains_str(active_comp_ids, comp.id) {
+            continue
+        }
+        let res = try bridge.fetch(mut cache, .Espn, "$slug/scoreboard", force, now_ms)
+        if res is .Ok(reply) {
+            espn_ok = true
+            if reply.stale { espn_stale = true }
+            let ms = sportsdesk.domain.parse_espn_scoreboard(reply.payload)
+            for m in ms {
+                let tagged = m.clone()
+                normalize_match_competition(mut tagged, comp.id, comp.name_ru)
+                if is_followed_senior_match(tagged) {
+                    upsert_fixture_link_from_match(mut cache, tagged, now_ms)
+                    if is_live_or_transition_match(tagged) {
+                        out.push(move tagged)
+                    }
+                }
+            }
+        }
+    }
+    if espn_ok {
+        return (out, espn_stale)
+    }
+    if !ls_stale_fallback.is_empty() {
+        return (ls_stale_fallback, true)
+    }
+    let stale = if any_ok { any_stale } else { true }
+    (out, stale)
+}
+
 /// Loads the current live football feed from LiveScore and/or ESPN according to `live_source`,
 /// returning `(matches, stale)` where `stale` is true if the returned data came from stale cache
 /// or if all upstream fetches failed.
@@ -144,59 +319,8 @@ pub fn load_live_feed_with_status(
     std.sys.Fs,
     std.sys.Clock,
 } {
-    let mode = sportsdesk.domain.ascii_lower(live_source.trim())
-    let out: Vec<sportsdesk.domain.Match> = []
-    let any_ok = false
-    let any_stale = false
-
-    if mode != "espn" {
-        let ls_res = try bridge.fetch(mut cache, .LiveScore, "live/soccer/0?MD=1", false, now_ms)
-        if ls_res is .Ok(reply) {
-            any_ok = true
-            if reply.stale { any_stale = true }
-            let parsed = sportsdesk.domain.parse_livescore_live(reply.payload, 0)
-            let filtered: Vec<sportsdesk.domain.Match> = []
-            for m in parsed {
-                if is_followed_senior_match(m) {
-                    filtered.push(m.clone())
-                }
-            }
-            if !filtered.is_empty() || mode == "livescore" {
-                return (filtered, reply.stale)
-            }
-        } else if mode == "livescore" {
-            return ([], true)
-        }
-    }
-
-    // ESPN scoreboard fallback (or explicit "espn" mode) across all configured competitions.
-    let espn_ok = false
-    let espn_stale = false
-    for comp in sportsdesk.domain.all_competitions() {
-        let slug = comp.espn_slug.trim()
-        if slug.is_empty() { continue }
-        let res = try bridge.fetch(mut cache, .Espn, "$slug/scoreboard", false, now_ms)
-        if res is .Ok(reply) {
-            espn_ok = true
-            if reply.stale { espn_stale = true }
-            let ms = sportsdesk.domain.parse_espn_scoreboard(reply.payload)
-            for m in ms {
-                let tagged = m.clone()
-                normalize_match_competition(mut tagged, comp.id, comp.name_ru)
-                if is_followed_senior_match(tagged) {
-                    out.push(move tagged)
-                }
-            }
-        }
-    }
-    let stale = if espn_ok {
-        espn_stale
-    } else if any_ok {
-        any_stale
-    } else {
-        true
-    }
-    (out, stale)
+    let empty_comps: Vec<str> = []
+    load_live_feed_with_status_options(mut bridge, mut cache, live_source, empty_comps.view_of(), false, now_ms)
 }
 
 /// Loads the current live football feed from LiveScore and/or ESPN according to `live_source`.
@@ -253,6 +377,7 @@ priv fn load_competition_matches_with_live(
                 if reply.failure is .Some(f) {
                     err_msg = .Some(f.message)
                 }
+                record_fixture_links(mut cache, base_matches.view_of(), now_ms)
             }
             .Err(f) => {
                 err_msg = .Some(f.message)
@@ -269,6 +394,10 @@ priv fn load_competition_matches_with_live(
                 fetched_at = reply.fetched_at_ms
                 stale = reply.stale
                 err_msg = .None
+                for i in 0u64..base_matches.len() {
+                    normalize_match_competition(mut base_matches[i], comp_id, comp_name)
+                }
+                record_fixture_links(mut cache, base_matches.view_of(), now_ms)
             }
             .Err(f) => {
                 if err_msg.is_none() {
@@ -395,12 +524,45 @@ priv fn normalize_match_competition(
     }
 }
 
+priv fn merge_home_match_metadata_only(
+    mut existing: sportsdesk.domain.Match,
+    incoming: sportsdesk.domain.Match,
+) {
+    if existing.competition_id.is_empty() && !incoming.competition_id.is_empty() {
+        existing.competition_id = incoming.competition_id.clone()
+    }
+    if existing.competition_name.is_empty() && !incoming.competition_name.is_empty() {
+        existing.competition_name = incoming.competition_name.clone()
+    }
+    if existing.home.logo_url.is_empty() && !incoming.home.logo_url.is_empty() {
+        existing.home.logo_url = incoming.home.logo_url.clone()
+    }
+    if existing.away.logo_url.is_empty() && !incoming.away.logo_url.is_empty() {
+        existing.away.logo_url = incoming.away.logo_url.clone()
+    }
+    if existing.time_utc.is_empty() && !incoming.time_utc.is_empty() {
+        existing.time_utc = incoming.time_utc.clone()
+        if incoming.kickoff_ms > 0 {
+            existing.kickoff_ms = incoming.kickoff_ms
+        }
+    }
+    if match_phase_of(existing) is .Finished {
+        existing.minute = ""
+    }
+}
+
 priv fn merge_home_match_at(
     mut combined: Vec<sportsdesk.domain.Match>,
     idx: u64,
     move m: sportsdesk.domain.Match,
+    from_stale_cache: bool,
 ) {
     let next = move m
+    if from_stale_cache {
+        // Expired cache entries in Step 2 NEVER overwrite fresher rows already loaded (e.g. HistoryDb).
+        merge_home_match_metadata_only(mut combined[idx], next)
+        return
+    }
     if next.competition_name.is_empty() && !combined[idx].competition_name.is_empty() {
         next.competition_name = combined[idx].competition_name.clone()
     }
@@ -421,43 +583,34 @@ priv fn merge_home_match_at(
     }
     let cur_ph = match_phase_of(combined[idx])
     let next_ph = match_phase_of(next)
+    if next_ph is .Finished {
+        next.minute = ""
+    }
+    // Never downgrade an already .Finished match (with valid scores) back to .Live or any non-Finished phase!
     if cur_ph is .Finished
         && combined[idx].score_home.is_some()
         && combined[idx].score_away.is_some()
         && !(next_ph is .Finished)
-        && !(next_ph is .Live)
     {
-        if combined[idx].competition_id.is_empty() && !next.competition_id.is_empty() {
-            combined[idx].competition_id = next.competition_id
-        }
-        if combined[idx].competition_name.is_empty() && !next.competition_name.is_empty() {
-            combined[idx].competition_name = next.competition_name
-        }
-        if combined[idx].home.logo_url.is_empty() && !next.home.logo_url.is_empty() {
-            combined[idx].home.logo_url = next.home.logo_url
-        }
-        if combined[idx].away.logo_url.is_empty() && !next.away.logo_url.is_empty() {
-            combined[idx].away.logo_url = next.away.logo_url
-        }
-        if combined[idx].time_utc.is_empty() && !next.time_utc.is_empty() {
-            combined[idx].time_utc = next.time_utc
-            if next.kickoff_ms > 0 {
-                combined[idx].kickoff_ms = next.kickoff_ms
-            }
-        }
+        merge_home_match_metadata_only(mut combined[idx], next)
         return
     }
     combined[idx] = move next
 }
 
-priv fn upsert_home_match(
+priv fn upsert_home_match_mode(
     mut combined: Vec<sportsdesk.domain.Match>,
     mut by_id: Map<str, u64>,
     move m: sportsdesk.domain.Match,
+    from_stale_cache: bool,
 ) {
     if m.id.trim().is_empty() { return }
-    if by_id.lookup(m.id) is .Some(idx) {
-        merge_home_match_at(mut combined, idx, move m)
+    let next = move m
+    if match_phase_of(next) is .Finished {
+        next.minute = ""
+    }
+    if by_id.lookup(next.id) is .Some(idx) {
+        merge_home_match_at(mut combined, idx, move next, from_stale_cache)
         return
     }
     let matched_idx: Option<u64> = for i in 0u64..combined.len() {
@@ -467,11 +620,11 @@ priv fn upsert_home_match(
             combined[i].kickoff_ms,
             combined[i].time_utc,
             combined[i].date,
-            m.home.name,
-            m.away.name,
-            m.kickoff_ms,
-            m.time_utc,
-            m.date,
+            next.home.name,
+            next.away.name,
+            next.kickoff_ms,
+            next.time_utc,
+            next.date,
         ) {
             break .Some(i)
         }
@@ -479,14 +632,22 @@ priv fn upsert_home_match(
         .None
     }
     if matched_idx is .Some(idx) {
-        let new_id = m.id.clone()
-        merge_home_match_at(mut combined, idx, move m)
+        let new_id = next.id.clone()
+        merge_home_match_at(mut combined, idx, move next, from_stale_cache)
         by_id.insert(new_id, idx)
         return
     }
     let idx = combined.len()
-    by_id.insert(m.id.clone(), idx)
-    combined.push(move m)
+    by_id.insert(next.id.clone(), idx)
+    combined.push(move next)
+}
+
+priv fn upsert_home_match(
+    mut combined: Vec<sportsdesk.domain.Match>,
+    mut by_id: Map<str, u64>,
+    move m: sportsdesk.domain.Match,
+) {
+    upsert_home_match_mode(mut combined, mut by_id, move m, false)
 }
 
 priv struct FinishedBucket {
@@ -582,11 +743,13 @@ pub fn load_home_week_matches(
         let tagged = hm.clone()
         normalize_match_competition(mut tagged, "", "")
         if is_followed_senior_match(tagged) && !is_league_disabled(disabled_leagues, tagged.competition_id) {
+            upsert_fixture_link_from_match(mut cache, tagged, now_ms)
             upsert_home_match(mut combined, mut by_id, move tagged)
         }
     }
 
     // 2. Overlay any already-cached competition payloads from cache.sqlite3 (zero network I/O).
+    // Stale cache entries NEVER overwrite fresher rows from Step 1 (HistoryDb).
     let comps = sportsdesk.domain.all_competitions()
     for comp in comps {
         if is_league_disabled(disabled_leagues, comp.id) { continue }
@@ -601,7 +764,8 @@ pub fn load_home_week_matches(
                 let tagged = m.clone()
                 normalize_match_competition(mut tagged, comp.id, comp.name_ru)
                 if is_followed_senior_match(tagged) && !is_league_disabled(disabled_leagues, tagged.competition_id) {
-                    upsert_home_match(mut combined, mut by_id, move tagged)
+                    upsert_fixture_link_from_match(mut cache, tagged, now_ms)
+                    upsert_home_match_mode(mut combined, mut by_id, move tagged, entry.stale)
                 }
             }
         } else if !comp.espn_slug.is_empty() {
@@ -614,14 +778,18 @@ pub fn load_home_week_matches(
                     let tagged = m.clone()
                     normalize_match_competition(mut tagged, comp.id, comp.name_ru)
                     if is_followed_senior_match(tagged) && !is_league_disabled(disabled_leagues, tagged.competition_id) {
-                        upsert_home_match(mut combined, mut by_id, move tagged)
+                        upsert_fixture_link_from_match(mut cache, tagged, now_ms)
+                        upsert_home_match_mode(mut combined, mut by_id, move tagged, entry.stale)
                     }
                 }
             }
         }
     }
 
-    // 3. Query only 3 fast cross-league PitchAPI date endpoints (yesterday, today, tomorrow).
+    // 3. Fast cross-league schedule fetch:
+    //    - With PitchAPI key: 3 PitchAPI date endpoints (yesterday, today, tomorrow).
+    //    - Zero-Key mode: 1-call LiveScore `date/soccer/{YYYYMMDD}/0?MD=1` for all 10 leagues
+    //      (+ yesterday only when utc_hour < 4 or unfinished match started yesterday, + 6h-cached tomorrow lookahead).
     if has_usable_secret("pitchapi") {
         let day_dates: Vec<str> = [
             utc_ymd_from_ms(now_ms - sportsdesk.domain.MS_PER_DAY)
@@ -637,15 +805,110 @@ pub fn load_home_week_matches(
                     let tagged = m.clone()
                     normalize_match_competition(mut tagged, "", "")
                     if is_followed_senior_match(tagged) && !is_league_disabled(disabled_leagues, tagged.competition_id) {
-                        upsert_home_match(mut combined, mut by_id, move tagged)
+                        upsert_fixture_link_from_match(mut cache, tagged, now_ms)
+                        upsert_home_match_mode(mut combined, mut by_id, move tagged, reply.stale)
+                    }
+                }
+            }
+        }
+    } else {
+        let today_compact = compact_ymd_from_ms(now_ms)
+        let today_res = try bridge.fetch(mut cache, .LiveScore, "date/soccer/$today_compact/0?MD=1", force, now_ms)
+        if today_res is .Ok(reply) {
+            if reply.stale { any_stale = true } else { any_fresh = true }
+            let ms = sportsdesk.domain.parse_livescore_live(reply.payload, 0)
+            for m in ms {
+                let tagged = m.clone()
+                normalize_match_competition(mut tagged, "", "")
+                if is_followed_senior_match(tagged) && !is_league_disabled(disabled_leagues, tagged.competition_id) {
+                    upsert_fixture_link_from_match(mut cache, tagged, now_ms)
+                    upsert_home_match_mode(mut combined, mut by_id, move tagged, reply.stale)
+                }
+            }
+
+            let yest_ymd = utc_ymd_from_ms(now_ms - sportsdesk.domain.MS_PER_DAY)
+            let (_, _, _, utc_hour, _, _) = sportsdesk.domain.utc_parts_from_ms(now_ms)
+            let has_unfinished_yest = for cm in combined {
+                let ph = match_phase_of(cm)
+                if cm.date == yest_ymd && !(ph is .Finished) && !(ph is .Cancelled) {
+                    break true
+                }
+            } else {
+                false
+            }
+            if utc_hour < 4 || has_unfinished_yest {
+                let yest_compact = compact_ymd_from_ms(now_ms - sportsdesk.domain.MS_PER_DAY)
+                let y_res = try bridge.fetch(mut cache, .LiveScore, "date/soccer/$yest_compact/0?MD=1", force, now_ms)
+                if y_res is .Ok(y_reply) {
+                    if !y_reply.stale { any_fresh = true }
+                    let y_ms = sportsdesk.domain.parse_livescore_live(y_reply.payload, 0)
+                    for m in y_ms {
+                        let tagged = m.clone()
+                        normalize_match_competition(mut tagged, "", "")
+                        if is_followed_senior_match(tagged) && !is_league_disabled(disabled_leagues, tagged.competition_id) {
+                            upsert_fixture_link_from_match(mut cache, tagged, now_ms)
+                            upsert_home_match_mode(mut combined, mut by_id, move tagged, y_reply.stale)
+                        }
+                    }
+                }
+            }
+
+            // Tomorrow lookahead (reuse cached payload up to 6h when not forced).
+            let tom_compact = compact_ymd_from_ms(now_ms + sportsdesk.domain.MS_PER_DAY)
+            let tom_path = "date/soccer/$tom_compact/0?MD=1"
+            let tom_cached: Option<CacheEntry> = (try cache.get_cache("livescore", tom_path, now_ms)).ok() ?? .None
+            let use_tom_cache = if !force && tom_cached is .Some(tc) {
+                now_ms >= tc.fetched_at && (now_ms - tc.fetched_at) < 21_600_000
+            } else {
+                false
+            }
+            if use_tom_cache {
+                if tom_cached is .Some(tc) {
+                    let t_ms = sportsdesk.domain.parse_livescore_live(tc.payload, 0)
+                    for m in t_ms {
+                        let tagged = m.clone()
+                        normalize_match_competition(mut tagged, "", "")
+                        if is_followed_senior_match(tagged) && !is_league_disabled(disabled_leagues, tagged.competition_id) {
+                            upsert_fixture_link_from_match(mut cache, tagged, now_ms)
+                            upsert_home_match_mode(mut combined, mut by_id, move tagged, false)
+                        }
+                    }
+                }
+            } else {
+                let t_res = try bridge.fetch(mut cache, .LiveScore, tom_path, force, now_ms)
+                if t_res is .Ok(t_reply) {
+                    if !t_reply.stale { any_fresh = true }
+                    let t_ms = sportsdesk.domain.parse_livescore_live(t_reply.payload, 0)
+                    for m in t_ms {
+                        let tagged = m.clone()
+                        normalize_match_competition(mut tagged, "", "")
+                        if is_followed_senior_match(tagged) && !is_league_disabled(disabled_leagues, tagged.competition_id) {
+                            upsert_fixture_link_from_match(mut cache, tagged, now_ms)
+                            upsert_home_match_mode(mut combined, mut by_id, move tagged, t_reply.stale)
+                        }
                     }
                 }
             }
         }
     }
 
-    // 4. Call load_live_feed_with_status EXACTLY ONCE and overlay live scores.
-    let (live_matches, live_stale) = load_live_feed_with_status(mut bridge, mut cache, live_source, now_ms)
+    // 4. Call load_live_feed_with_status_opts EXACTLY ONCE and overlay live scores.
+    let today_ymd = utc_ymd_from_ms(now_ms)
+    let active_comps: Vec<str> = []
+    for cm in combined {
+        let ph = match_phase_of(cm)
+        if (cm.date == today_ymd || (ph is .Live)) && !cm.competition_id.is_empty() && !active_comps.contains(cm.competition_id) {
+            active_comps.push(cm.competition_id.clone())
+        }
+    }
+    let (live_matches, live_stale) = load_live_feed_with_status_options(
+        mut bridge,
+        mut cache,
+        live_source,
+        active_comps.view_of(),
+        false,
+        now_ms,
+    )
     if !live_matches.is_empty() {
         if !live_stale { any_fresh = true }
         combined = sportsdesk.domain.merge_live_matches(combined.view_of(), live_matches.view_of())
@@ -655,6 +918,7 @@ pub fn load_home_week_matches(
             if !is_followed_senior_match(tagged) || is_league_disabled(disabled_leagues, tagged.competition_id) {
                 continue
             }
+            upsert_fixture_link_from_match(mut cache, tagged, now_ms)
             let existing_idx: Option<u64> = for i in 0u64..combined.len() {
                 if combined[i].id == tagged.id
                     || matches_same_fixture_relaxed(
@@ -681,28 +945,48 @@ pub fn load_home_week_matches(
                     if tagged.kickoff_ms > 0 {
                         combined[ei].kickoff_ms = tagged.kickoff_ms
                     }
+                    let cur_ph = match_phase_of(combined[ei])
                     let live_ph = match_phase_of(tagged)
-                    if live_ph is .Live || live_ph is .Finished {
-                        combined[ei].phase = live_ph
-                        if !tagged.status.is_empty() { combined[ei].status = tagged.status.clone() }
-                        if !tagged.status_text.is_empty() { combined[ei].status_text = tagged.status_text.clone() }
-                        if !tagged.minute.is_empty() { combined[ei].minute = tagged.minute.clone() }
-                        if tagged.score_home.is_some() { combined[ei].score_home = tagged.score_home }
-                        if tagged.score_away.is_some() { combined[ei].score_away = tagged.score_away }
+                    let cur_locked_finished = (cur_ph is .Finished)
+                        && combined[ei].score_home.is_some()
+                        && combined[ei].score_away.is_some()
+                    if !(cur_locked_finished && !(live_ph is .Finished)) {
+                        if live_ph is .Live || live_ph is .Finished {
+                            combined[ei].phase = live_ph
+                            if !tagged.status.is_empty() { combined[ei].status = tagged.status.clone() }
+                            if !tagged.status_text.is_empty() { combined[ei].status_text = tagged.status_text.clone() }
+                            if live_ph is .Finished {
+                                combined[ei].minute = ""
+                            } else if !tagged.minute.is_empty() {
+                                combined[ei].minute = tagged.minute.clone()
+                            }
+                            if tagged.score_home.is_some() { combined[ei].score_home = tagged.score_home }
+                            if tagged.score_away.is_some() { combined[ei].score_away = tagged.score_away }
+                        }
                     }
                 }
+                if match_phase_of(combined[ei]) is .Finished {
+                    combined[ei].minute = ""
+                }
             } else {
+                if match_phase_of(tagged) is .Finished {
+                    tagged.minute = ""
+                }
                 combined.push(move tagged)
             }
         }
     }
 
-    // 5. Deduplicate by ID and sort chronologically by kickoff_ms.
+    // 5. Deduplicate by ID, clear minute on finished matches, and sort chronologically by kickoff_ms.
     let dedup: Vec<sportsdesk.domain.Match> = []
     let seen_ids: Set<str> = Set.new()
     for m in combined {
         if !m.id.is_empty() && is_followed_senior_match(m) && seen_ids.insert(m.id.clone()) {
-            dedup.push(m.clone())
+            let clean = m.clone()
+            if match_phase_of(clean) is .Finished {
+                clean.minute = ""
+            }
+            dedup.push(move clean)
         }
     }
     dedup.sort_by { a, b =>
@@ -727,7 +1011,8 @@ pub fn load_home_week_matches(
     (dedup, stale)
 }
 
-/// Loads standings for `comp_id` from SportScore widget API, falling back to `compute_standings`.
+/// Loads standings for `comp_id` from SportScore widget API, falling back to ESPN v2 standings
+/// (`site.web.api.espn.com/apis/v2/sports/soccer/{slug}/standings`) and then local `compute_standings`.
 pub fn load_standings(
     mut bridge: ApiBridge,
     mut cache: CacheDb,
@@ -752,6 +1037,21 @@ pub fn load_standings(
             )
             if res is .Ok(reply) {
                 let rows = sportsdesk.domain.parse_sportscore_standings(reply.payload)
+                if !rows.is_empty() {
+                    return rows
+                }
+            }
+        }
+        if !comp.espn_slug.is_empty() {
+            let espn_res = try bridge.fetch(
+                mut cache,
+                .Espn,
+                "v2/standings/${comp.espn_slug}",
+                force,
+                now_ms,
+            )
+            if espn_res is .Ok(reply) {
+                let rows = sportsdesk.domain.parse_espn_standings(reply.payload, comp_id)
                 if !rows.is_empty() {
                     return rows
                 }
@@ -868,6 +1168,221 @@ priv fn backfill_lineup_list_photos(
     }
 }
 
+priv fn remap_livescore_events_team_ids(
+    mut evs: Vec<sportsdesk.domain.MatchEvent>,
+    home_id: str,
+    away_id: str,
+) {
+    for i in 0u64..evs.len() {
+        if evs[i].team_id == "home" && !home_id.is_empty() {
+            evs[i].team_id = home_id.clone()
+        } else if evs[i].team_id == "away" && !away_id.is_empty() {
+            evs[i].team_id = away_id.clone()
+        }
+    }
+}
+
+priv fn merge_stats_non_destructive(
+    mut dst: Vec<sportsdesk.domain.MatchStat>,
+    src: [sportsdesk.domain.MatchStat],
+) {
+    if src.is_empty() { return }
+    let seen_keys: Set<str> = Set.new()
+    let seen_titles: Set<str> = Set.new()
+    for st in dst {
+        let k = sportsdesk.domain.ascii_lower(st.key.trim())
+        if !k.is_empty() { let _ = seen_keys.insert(k) }
+        let t = sportsdesk.domain.fold_text(st.title)
+        if !t.is_empty() { let _ = seen_titles.insert(t) }
+    }
+    for st in src {
+        let k = sportsdesk.domain.ascii_lower(st.key.trim())
+        let t = sportsdesk.domain.fold_text(st.title)
+        if (!k.is_empty() && seen_keys.contains(k)) || (!t.is_empty() && seen_titles.contains(t)) {
+            continue
+        }
+        if !k.is_empty() { let _ = seen_keys.insert(k) }
+        if !t.is_empty() { let _ = seen_titles.insert(t) }
+        dst.push(st.clone())
+    }
+}
+
+priv fn merge_lineup_players_into(
+    mut dst: Vec<sportsdesk.domain.LineupPlayer>,
+    src: [sportsdesk.domain.LineupPlayer],
+) {
+    if src.is_empty() { return }
+    for i in 0u64..dst.len() {
+        let d_id = dst[i].player_id.trim()
+        let d_name = sportsdesk.domain.fold_text(dst[i].name)
+        for sp in src {
+            let id_match = !d_id.is_empty() && sp.player_id.trim() == d_id
+            let name_match = !d_name.is_empty() && sportsdesk.domain.fold_text(sp.name) == d_name
+            if !id_match && !name_match { continue }
+            if dst[i].pitch_x == 0.0 && dst[i].pitch_y == 0.0 && (sp.pitch_x > 0.0 || sp.pitch_y > 0.0) {
+                dst[i].pitch_x = sp.pitch_x
+                dst[i].pitch_y = sp.pitch_y
+            }
+            if dst[i].rating == 0.0 && sp.rating > 0.0 {
+                dst[i].rating = sp.rating
+            }
+            if dst[i].photo_url.trim().is_empty() && !sp.photo_url.trim().is_empty() {
+                dst[i].photo_url = sp.photo_url.clone()
+            }
+            if dst[i].shirt_number.is_empty() && !sp.shirt_number.is_empty() {
+                dst[i].shirt_number = sp.shirt_number.clone()
+            }
+            if dst[i].position_id == 0 && sp.position_id > 0 {
+                dst[i].position_id = sp.position_id
+            }
+            break
+        }
+    }
+}
+
+priv fn fuse_lineups_non_destructive(
+    base: sportsdesk.domain.MatchLineups,
+    extra: sportsdesk.domain.MatchLineups,
+) -> sportsdesk.domain.MatchLineups {
+    let out = base.clone()
+    // Never downgrade confirmed == true to false!
+    out.home_confirmed = base.home_confirmed || extra.home_confirmed
+    out.away_confirmed = base.away_confirmed || extra.away_confirmed
+    if out.home_formation.is_empty() && !extra.home_formation.is_empty() {
+        out.home_formation = extra.home_formation.clone()
+    }
+    if out.away_formation.is_empty() && !extra.away_formation.is_empty() {
+        out.away_formation = extra.away_formation.clone()
+    }
+    if out.home_coach.is_empty() && !extra.home_coach.is_empty() {
+        out.home_coach = extra.home_coach.clone()
+    }
+    if out.away_coach.is_empty() && !extra.away_coach.is_empty() {
+        out.away_coach = extra.away_coach.clone()
+    }
+    if out.home_starters.is_empty() {
+        out.home_starters = extra.home_starters.clone()
+    } else {
+        merge_lineup_players_into(mut out.home_starters, extra.home_starters.view_of())
+    }
+    if out.away_starters.is_empty() {
+        out.away_starters = extra.away_starters.clone()
+    } else {
+        merge_lineup_players_into(mut out.away_starters, extra.away_starters.view_of())
+    }
+    if out.home_subs.is_empty() {
+        out.home_subs = extra.home_subs.clone()
+    } else {
+        merge_lineup_players_into(mut out.home_subs, extra.home_subs.view_of())
+    }
+    if out.away_subs.is_empty() {
+        out.away_subs = extra.away_subs.clone()
+    } else {
+        merge_lineup_players_into(mut out.away_subs, extra.away_subs.view_of())
+    }
+    out
+}
+
+priv fn fuse_match_detail(
+    mut base: sportsdesk.domain.MatchDetailBundle,
+    extra: sportsdesk.domain.MatchDetailBundle,
+) {
+    // Non-destructive fixture merge: never downgrade .Finished with valid scores.
+    let base_ph = match_phase_of(base.fixture)
+    let ext_ph = match_phase_of(extra.fixture)
+    let base_locked_fin = (base_ph is .Finished)
+        && base.fixture.score_home.is_some()
+        && base.fixture.score_away.is_some()
+    if !base_locked_fin {
+        if (ext_ph is .Finished) || ((ext_ph is .Live) && !(base_ph is .Finished)) {
+            base.fixture.phase = ext_ph
+            if !extra.fixture.status.is_empty() { base.fixture.status = extra.fixture.status.clone() }
+            if !extra.fixture.status_text.is_empty() { base.fixture.status_text = extra.fixture.status_text.clone() }
+            if ext_ph is .Finished {
+                base.fixture.minute = ""
+            } else if !extra.fixture.minute.is_empty() {
+                base.fixture.minute = extra.fixture.minute.clone()
+            }
+            if extra.fixture.score_home.is_some() && extra.fixture.score_away.is_some() {
+                base.fixture.score_home = extra.fixture.score_home
+                base.fixture.score_away = extra.fixture.score_away
+            }
+        }
+    }
+    if match_phase_of(base.fixture) is .Finished {
+        base.fixture.minute = ""
+    }
+    if base.fixture.pen_home.is_none() && extra.fixture.pen_home.is_some() {
+        base.fixture.pen_home = extra.fixture.pen_home
+    }
+    if base.fixture.pen_away.is_none() && extra.fixture.pen_away.is_some() {
+        base.fixture.pen_away = extra.fixture.pen_away
+    }
+    if base.fixture.winner_team_id.is_empty() && !extra.fixture.winner_team_id.is_empty() {
+        base.fixture.winner_team_id = extra.fixture.winner_team_id.clone()
+    }
+    if base.fixture.stadium.is_empty() && !extra.fixture.stadium.is_empty() {
+        base.fixture.stadium = extra.fixture.stadium.clone()
+    }
+    if base.fixture.referee.is_empty() && !extra.fixture.referee.is_empty() {
+        base.fixture.referee = extra.fixture.referee.clone()
+    }
+    if base.fixture.home.logo_url.is_empty() && !extra.fixture.home.logo_url.is_empty() {
+        base.fixture.home.logo_url = extra.fixture.home.logo_url.clone()
+    }
+    if base.fixture.away.logo_url.is_empty() && !extra.fixture.away.logo_url.is_empty() {
+        base.fixture.away.logo_url = extra.fixture.away.logo_url.clone()
+    }
+    if base.fixture.time_utc.is_empty() && !extra.fixture.time_utc.is_empty() {
+        base.fixture.time_utc = extra.fixture.time_utc.clone()
+        if extra.fixture.kickoff_ms > 0 {
+            base.fixture.kickoff_ms = extra.fixture.kickoff_ms
+        }
+    }
+
+    if base.events.is_empty() && !extra.events.is_empty() {
+        let evs = extra.events.clone()
+        remap_livescore_events_team_ids(mut evs, base.fixture.home.id, base.fixture.away.id)
+        base.events = evs.clone()
+        base.fixture.events = evs
+    }
+
+    merge_stats_non_destructive(mut base.stats, extra.stats.view_of())
+
+    if extra.lineups is .Some(ext_lu) {
+        let taken = std.mem.replace(mut base.lineups, .None)
+        base.lineups = match move taken {
+            .Some(cur_lu) => .Some(fuse_lineups_non_destructive(cur_lu, ext_lu))
+            .None => .Some(ext_lu.clone())
+        }
+    }
+
+    if base.shots.is_empty() && !extra.shots.is_empty() {
+        base.shots = extra.shots.clone()
+    }
+    if base.momentum.is_empty() && !extra.momentum.is_empty() {
+        base.momentum = extra.momentum.clone()
+    }
+}
+
+priv fn lineup_needs_ls_enrichment(lu_opt: Option<sportsdesk.domain.MatchLineups>) -> bool {
+    let .Some(lu) = lu_opt else { return true }
+    if !lu.home_confirmed || !lu.away_confirmed { return true }
+    if lu.home_starters.is_empty() || lu.away_starters.is_empty() { return true }
+    let missing_rating = for p in lu.home_starters {
+        if p.rating > 0.0 { break false }
+    } else {
+        true
+    }
+    if missing_rating { return true }
+    let missing_coords = for p in lu.home_starters {
+        if p.pitch_x > 0.0 || p.pitch_y > 0.0 { break false }
+    } else {
+        true
+    }
+    missing_coords
+}
+
 priv fn enrich_livescore_detail(
     mut bridge: ApiBridge,
     mut cache: CacheDb,
@@ -882,40 +1397,94 @@ priv fn enrich_livescore_detail(
     std.sys.Fs,
     std.sys.Clock,
 } {
+    let sub_net_errs: u32 = 0
     if bundle.events.is_empty() {
-        if (try bridge.fetch(mut cache, .LiveScore, "incidents/soccer/$eid", force, now_ms)) is .Ok(r) {
-            let evs = sportsdesk.domain.parse_livescore_incidents(r.payload)
-            if !evs.is_empty() {
-                for i in 0u64..evs.len() {
-                    if evs[i].team_id == "home" && !bundle.fixture.home.id.is_empty() {
-                        evs[i].team_id = bundle.fixture.home.id.clone()
-                    } else if evs[i].team_id == "away" && !bundle.fixture.away.id.is_empty() {
-                        evs[i].team_id = bundle.fixture.away.id.clone()
-                    }
+        match try bridge.fetch(mut cache, .LiveScore, "incidents/soccer/$eid", force, now_ms) {
+            .Ok(r) => {
+                let evs = sportsdesk.domain.parse_livescore_incidents(r.payload)
+                if !evs.is_empty() {
+                    remap_livescore_events_team_ids(mut evs, bundle.fixture.home.id, bundle.fixture.away.id)
+                    bundle.events = evs.clone()
+                    bundle.fixture.events = evs
                 }
-                bundle.events = evs.clone()
-                bundle.fixture.events = evs
+            }
+            .Err(f) => {
+                if f.kind is .Network | .Timeout { sub_net_errs += 1 }
             }
         }
     }
-    if bundle.stats.is_empty() {
-        if (try bridge.fetch(mut cache, .LiveScore, "statistics/soccer/$eid", force, now_ms)) is .Ok(r) {
-            let sts = sportsdesk.domain.parse_livescore_statistics(r.payload)
-            if !sts.is_empty() {
-                bundle.stats = sts
+    if sub_net_errs < 2 {
+        match try bridge.fetch(mut cache, .LiveScore, "statistics/soccer/$eid", force, now_ms) {
+            .Ok(r) => {
+                let sts = sportsdesk.domain.parse_livescore_statistics(r.payload)
+                merge_stats_non_destructive(mut bundle.stats, sts.view_of())
+            }
+            .Err(f) => {
+                if f.kind is .Network | .Timeout { sub_net_errs += 1 }
             }
         }
     }
-    if bundle.lineups.is_none() {
+    if sub_net_errs < 2 && lineup_needs_ls_enrichment(bundle.lineups) {
         if (try bridge.fetch(mut cache, .LiveScore, "lineups/soccer/$eid", force, now_ms)) is .Ok(r) {
             if sportsdesk.domain.parse_livescore_lineups(r.payload, match_id) is .Some(lu) {
-                bundle.lineups = .Some(lu)
+                let taken = std.mem.replace(mut bundle.lineups, .None)
+                bundle.lineups = match move taken {
+                    .Some(cur_lu) => .Some(fuse_lineups_non_destructive(cur_lu, lu))
+                    .None => .Some(lu)
+                }
             }
         }
     }
 }
 
-priv fn find_livescore_eid_for_fixture(
+priv fn enrich_espn_summary_detail(
+    mut bridge: ApiBridge,
+    mut cache: CacheDb,
+    espn_eid: str,
+    match_id: str,
+    force: bool,
+    now_ms: i64,
+    mut bundle: sportsdesk.domain.MatchDetailBundle,
+) needs {
+    sportsdesk.win32.NetClient,
+    sportsdesk.win32.SecretStore,
+    std.sys.Fs,
+    std.sys.Clock,
+} {
+    let clean_eid = espn_eid.trim()
+    if clean_eid.is_empty() { return }
+    if (try bridge.fetch(mut cache, .Espn, "all/summary?event=$clean_eid", force, now_ms)) is .Ok(r) {
+        if sportsdesk.domain.parse_espn_summary(r.payload, match_id) is .Some(espn_bundle) {
+            fuse_match_detail(mut bundle, espn_bundle)
+        }
+    }
+}
+
+priv fn lookup_linked_ids(
+    mut cache: CacheDb,
+    match_id: str,
+    fixture_opt: Option<sportsdesk.domain.Match>,
+    now_ms: i64,
+) -> Option<FixtureLink> needs { std.sys.Fs, std.sys.Clock } {
+    if (try cache.lookup_fixture_link_by_any_id(match_id, now_ms)).ok() is .Some(opt_l) {
+        if opt_l.is_some() {
+            return opt_l
+        }
+    }
+    if fixture_opt is .Some(f) {
+        let ckey = build_fixture_canonical_key(f)
+        if !ckey.is_empty() {
+            if (try cache.lookup_fixture_link_by_canonical(ckey, now_ms)).ok() is .Some(opt_c) {
+                if opt_c.is_some() {
+                    return opt_c
+                }
+            }
+        }
+    }
+    .None
+}
+
+priv fn find_livescore_eid_cached_or_live(
     mut bridge: ApiBridge,
     mut cache: CacheDb,
     home_name: str,
@@ -923,6 +1492,7 @@ priv fn find_livescore_eid_for_fixture(
     kickoff_ms: i64,
     time_utc: str,
     date: str,
+    allow_network: bool,
     now_ms: i64,
 ) -> Option<str> needs {
     sportsdesk.win32.NetClient,
@@ -933,8 +1503,16 @@ priv fn find_livescore_eid_for_fixture(
     if home_name.trim().is_empty() || away_name.trim().is_empty() {
         return .None
     }
-    let live = load_live_feed(mut bridge, mut cache, "livescore", now_ms)
-    for lm in live {
+    // Check already-cached live feed first (zero extra network calls).
+    let cached_ls: Option<CacheEntry> = (try cache.get_cache("livescore", "live/soccer/0?MD=1", now_ms)).ok() ?? .None
+    let candidates: Vec<sportsdesk.domain.Match> = if cached_ls is .Some(entry) {
+        sportsdesk.domain.parse_livescore_live(entry.payload, 0)
+    } else if allow_network {
+        load_live_feed(mut bridge, mut cache, "livescore", now_ms)
+    } else {
+        []
+    }
+    for lm in candidates {
         if !lm.id.starts_with("livescore:") { continue }
         if matches_same_fixture_relaxed(
             home_name,
@@ -958,15 +1536,71 @@ priv fn find_livescore_eid_for_fixture(
     .None
 }
 
-/// Loads full match detail (`MatchDetailBundle`) from PitchAPI (including `/events`, `/lineups`,
-/// `/players`, `/stats`, `/shots`, `/momentum`) or LiveScore/ESPN, backfilling player photos onto
-/// lineups and merging LiveScore incidents/statistics/lineups whenever PitchAPI data is absent or partial.
-pub fn load_match_detail(
+/// Loads head-to-head matches for `match_id`, combining local `HistoryDb` records with a
+/// one-time cached PitchAPI `matches/{id}/h2h` fetch when a PitchAPI key is configured.
+pub fn load_match_h2h(
+    mut bridge: ApiBridge,
+    mut cache: CacheDb,
+    mut history: HistoryDb,
+    match_id: str,
+    home_id: str,
+    away_id: str,
+    force: bool,
+    now_ms: i64,
+) -> Vec<sportsdesk.domain.Match> needs {
+    sportsdesk.win32.NetClient,
+    sportsdesk.win32.SecretStore,
+    std.sys.Fs,
+    std.sys.Clock,
+} {
+    let out: Vec<sportsdesk.domain.Match> = if !home_id.is_empty() && !away_id.is_empty() {
+        (try history.head_to_head(home_id, away_id)).ok() ?? []
+    } else {
+        []
+    }
+    if has_usable_secret("pitchapi") && is_canonical_match_id(match_id) {
+        if (try bridge.fetch(mut cache, .Pitch, "matches/$match_id/h2h", force, now_ms)) is .Ok(r) {
+            let api_h2h = sportsdesk.domain.parse_pitch_matches(r.payload)
+            let seen: Set<str> = Set.new()
+            for existing in out {
+                if !existing.id.is_empty() { let _ = seen.insert(existing.id.clone()) }
+            }
+            for m in api_h2h {
+                if !m.id.is_empty() && seen.insert(m.id.clone()) {
+                    out.push(m.clone())
+                }
+            }
+            out.sort_by { a, b =>
+                if a.kickoff_ms > b.kickoff_ms {
+                    .Less
+                } else if a.kickoff_ms < b.kickoff_ms {
+                    .Greater
+                } else {
+                    sportsdesk.domain.cmp_str(b.date, a.date)
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Loads full match detail (`MatchDetailBundle`) with real-time options:
+/// - `spoiler_hidden == true`: skips heavy detail/analysis fetches completely.
+/// - Resolves cross-provider IDs in O(1) via `cache.lookup_fixture_link_by_any_id(...)`.
+/// - Cross-fuses ESPN `all/summary` + LiveScore `incidents`/`statistics`/`lineups` (`Fp`, `Rate`, `Xg`)
+///   non-destructively (never downgrading `confirmed == true` to `false`).
+/// - With PitchAPI key: probes `matches/{id}/live` once (Pro/Legacy uses `/live`; Free latches 403
+///   and routes live watch to ESPN+LiveScore); fetches `matches/{id}/shots` ONLY post-match
+///   (`is_finished || is_settle`) when `is_analysis_tab && !spoiler_hidden` (zero live `/shots` polls!).
+pub fn load_match_detail_opts(
     mut bridge: ApiBridge,
     mut cache: CacheDb,
     mut history: HistoryDb,
     match_id: str,
     force: bool,
+    is_analysis_tab: bool,
+    spoiler_hidden: bool,
+    is_settle: bool,
     now_ms: i64,
 ) -> sportsdesk.domain.MatchDetailBundle needs {
     sportsdesk.win32.NetClient,
@@ -974,6 +1608,42 @@ pub fn load_match_detail(
     std.sys.Fs,
     std.sys.Clock,
 } fails { ApiFailure } {
+    // Under SpoilerGate, skip all heavy detail/analysis fetches!
+    if spoiler_hidden {
+        let hist_opt = (try history.find_match_by_id(match_id)).ok() ?? .None
+        if hist_opt is .Some(hm) {
+            return sportsdesk.domain.MatchDetailBundle { fixture: hm }
+        }
+        if match_id.starts_with("livescore:") {
+            let eid_v: view str = match_id[10..]
+            let eid = eid_v.to_owned()
+            let reply = bridge.fetch(mut cache, .LiveScore, "scoreboard/soccer/$eid", force, now_ms)?
+            let .Some(parsed) = sportsdesk.domain.parse_livescore_scoreboard(reply.payload, match_id) else {
+                fail make_failure(.LiveScore, .ParseError, 200)
+            }
+            return sportsdesk.domain.MatchDetailBundle { fixture: parsed.fixture }
+        }
+        if match_id.starts_with("espn:") {
+            let eid_v: view str = match_id[5..]
+            let eid = eid_v.to_owned()
+            let reply = bridge.fetch(mut cache, .Espn, "all/summary?event=$eid", force, now_ms)?
+            let .Some(parsed) = sportsdesk.domain.parse_espn_summary(reply.payload, match_id) else {
+                fail make_failure(.Espn, .ParseError, 200)
+            }
+            return sportsdesk.domain.MatchDetailBundle { fixture: parsed.fixture }
+        }
+        if has_usable_secret("pitchapi") {
+            let reply = bridge.fetch(mut cache, .Pitch, "matches/$match_id", force, now_ms)?
+            let .Some(parsed) = sportsdesk.domain.parse_pitch_match_detail(reply.payload) else {
+                fail make_failure(.Pitch, .ParseError, 200)
+            }
+            return sportsdesk.domain.MatchDetailBundle { fixture: parsed.fixture }
+        }
+        fail make_failure(.Pitch, .MissingKey, 0)
+    }
+
+    let link_opt = lookup_linked_ids(mut cache, match_id, .None, now_ms)
+
     if match_id.starts_with("livescore:") {
         let eid_v: view str = match_id[10..]
         let eid = eid_v.to_owned()
@@ -982,7 +1652,16 @@ pub fn load_match_detail(
             fail make_failure(.LiveScore, .ParseError, 200)
         }
         let bundle = parsed
+        upsert_fixture_link_from_match(mut cache, bundle.fixture, now_ms)
         enrich_livescore_detail(mut bridge, mut cache, eid, match_id, force, now_ms, mut bundle)
+        let eff_link = if link_opt.is_some() {
+            link_opt
+        } else {
+            lookup_linked_ids(mut cache, match_id, .Some(bundle.fixture.clone()), now_ms)
+        }
+        if eff_link is .Some(lk) && !lk.espn_eid.is_empty() {
+            enrich_espn_summary_detail(mut bridge, mut cache, lk.espn_eid, match_id, force, now_ms, mut bundle)
+        }
         return bundle
     }
 
@@ -990,8 +1669,18 @@ pub fn load_match_detail(
         let eid_v: view str = match_id[5..]
         let eid = eid_v.to_owned()
         let reply = bridge.fetch(mut cache, .Espn, "all/summary?event=$eid", force, now_ms)?
-        let .Some(bundle) = sportsdesk.domain.parse_espn_summary(reply.payload, match_id) else {
+        let .Some(parsed) = sportsdesk.domain.parse_espn_summary(reply.payload, match_id) else {
             fail make_failure(.Espn, .ParseError, 200)
+        }
+        let bundle = parsed
+        upsert_fixture_link_from_match(mut cache, bundle.fixture, now_ms)
+        let eff_link = if link_opt.is_some() {
+            link_opt
+        } else {
+            lookup_linked_ids(mut cache, match_id, .Some(bundle.fixture.clone()), now_ms)
+        }
+        if eff_link is .Some(lk) && !lk.livescore_eid.is_empty() {
+            enrich_livescore_detail(mut bridge, mut cache, lk.livescore_eid, match_id, force, now_ms, mut bundle)
         }
         return bundle
     }
@@ -1003,62 +1692,153 @@ pub fn load_match_detail(
             .Ok(reply) => {
                 if sportsdesk.domain.parse_pitch_match_detail(reply.payload) is .Some(parsed) {
                     let bundle = parsed
-                    let events_payload = ""
-                    if (try bridge.fetch(mut cache, .Pitch, "matches/$match_id/events", force, now_ms)) is .Ok(r) {
-                        events_payload = r.payload.clone()
-                        let evs = sportsdesk.domain.parse_pitch_events(r.payload)
-                        if !evs.is_empty() {
-                            bundle.events = evs.clone()
-                            bundle.fixture.events = evs
+                    upsert_fixture_link_from_match(mut cache, bundle.fixture, now_ms)
+                    let eff_link = if link_opt.is_some() {
+                        link_opt
+                    } else {
+                        lookup_linked_ids(mut cache, match_id, .Some(bundle.fixture.clone()), now_ms)
+                    }
+                    let ph = match_phase_of(bundle.fixture)
+                    let is_live = ph is .Live
+                    let is_finished = ph is .Finished
+
+                    // Probe PitchAPI `/live` once when match is live (Pro/Legacy gets single-call live;
+                    // Free latches 403 and routes live watch to ESPN+LiveScore without 403 loops!).
+                    let pitch_live_ok = false
+                    if is_live && !is_settle && !bridge.pitch_live_unsupported {
+                        if (try bridge.fetch(mut cache, .Pitch, "matches/$match_id/live", force, now_ms)) is .Ok(lr) {
+                            if sportsdesk.domain.parse_pitch_match_detail(lr.payload) is .Some(live_parsed) {
+                                fuse_match_detail(mut bundle, live_parsed)
+                                pitch_live_ok = true
+                            }
                         }
                     }
-                    if (try bridge.fetch(mut cache, .Pitch, "matches/$match_id/lineups", force, now_ms)) is .Ok(r) {
-                        if sportsdesk.domain.parse_pitch_lineups(r.payload, match_id) is .Some(lu) {
-                            bundle.lineups = .Some(lu)
+
+                    let events_payload = ""
+                    let sub_net_errs: u32 = 0
+                    if !pitch_live_ok || bundle.events.is_empty() {
+                        match try bridge.fetch(mut cache, .Pitch, "matches/$match_id/events", force, now_ms) {
+                            .Ok(r) => {
+                                events_payload = r.payload.clone()
+                                let evs = sportsdesk.domain.parse_pitch_events(r.payload)
+                                if !evs.is_empty() {
+                                    bundle.events = evs.clone()
+                                    bundle.fixture.events = evs
+                                }
+                            }
+                            .Err(f) => {
+                                if f.kind is .Network | .Timeout { sub_net_errs += 1 }
+                            }
+                        }
+                    }
+                    if sub_net_errs < 2 && (!pitch_live_ok || bundle.lineups.is_none()) {
+                        match try bridge.fetch(mut cache, .Pitch, "matches/$match_id/lineups", force, now_ms) {
+                            .Ok(r) => {
+                                if sportsdesk.domain.parse_pitch_lineups(r.payload, match_id) is .Some(lu) {
+                                    let taken = std.mem.replace(mut bundle.lineups, .None)
+                                    bundle.lineups = match move taken {
+                                        .Some(cur_lu) => .Some(fuse_lineups_non_destructive(cur_lu, lu))
+                                        .None => .Some(lu)
+                                    }
+                                }
+                            }
+                            .Err(f) => {
+                                if f.kind is .Network | .Timeout { sub_net_errs += 1 }
+                            }
                         }
                     }
                     let photo_by_id: Map<str, str> = Map.new()
                     let photo_by_name: Map<str, str> = Map.new()
-                    if (try bridge.fetch(mut cache, .Pitch, "matches/$match_id/players", force, now_ms)) is .Ok(r) {
-                        let mplayers = sportsdesk.domain.parse_pitch_match_players(r.payload)
-                        for mp in mplayers {
-                            record_player_photo(mut photo_by_id, mut photo_by_name, mp.player_id, mp.name, mp.photo_url)
+                    if sub_net_errs < 2 {
+                        match try bridge.fetch(mut cache, .Pitch, "matches/$match_id/players", force, now_ms) {
+                            .Ok(r) => {
+                                let mplayers = sportsdesk.domain.parse_pitch_match_players(r.payload)
+                                for mp in mplayers {
+                                    record_player_photo(mut photo_by_id, mut photo_by_name, mp.player_id, mp.name, mp.photo_url)
+                                }
+                            }
+                            .Err(f) => {
+                                if f.kind is .Network | .Timeout { sub_net_errs += 1 }
+                            }
                         }
                     }
                     if !events_payload.is_empty() {
                         collect_pitch_event_photos(events_payload, mut photo_by_id, mut photo_by_name)
                     }
-                    if (try bridge.fetch(mut cache, .Pitch, "matches/$match_id/stats", force, now_ms)) is .Ok(r) {
-                        let sts = sportsdesk.domain.parse_pitch_stats(r.payload)
-                        if !sts.is_empty() {
-                            bundle.stats = sts
+                    if sub_net_errs < 2 && (!pitch_live_ok || bundle.stats.is_empty()) {
+                        match try bridge.fetch(mut cache, .Pitch, "matches/$match_id/stats", force, now_ms) {
+                            .Ok(r) => {
+                                let sts = sportsdesk.domain.parse_pitch_stats(r.payload)
+                                merge_stats_non_destructive(mut bundle.stats, sts.view_of())
+                            }
+                            .Err(f) => {
+                                if f.kind is .Network | .Timeout { sub_net_errs += 1 }
+                            }
                         }
                     }
-                    if (try bridge.fetch(mut cache, .Pitch, "matches/$match_id/shots", force, now_ms)) is .Ok(r) {
-                        let shs = sportsdesk.domain.parse_pitch_shots(r.payload)
-                        if !shs.is_empty() {
-                            bundle.shots = shs
+                    // Post-match ONLY `/shots` fetch (ZERO live `/shots` polls per PitchAPI openapi.json!).
+                    if sub_net_errs < 2 && (is_finished || is_settle) && is_analysis_tab {
+                        match try bridge.fetch(mut cache, .Pitch, "matches/$match_id/shots", force, now_ms) {
+                            .Ok(r) => {
+                                let shs = sportsdesk.domain.parse_pitch_shots(r.payload)
+                                if !shs.is_empty() {
+                                    bundle.shots = shs
+                                }
+                            }
+                            .Err(f) => {
+                                if f.kind is .Network | .Timeout { sub_net_errs += 1 }
+                            }
                         }
                     }
-                    if (try bridge.fetch(mut cache, .Pitch, "matches/$match_id/momentum", force, now_ms)) is .Ok(r) {
-                        let mom = sportsdesk.domain.parse_pitch_momentum(r.payload)
-                        if !mom.is_empty() {
-                            bundle.momentum = mom
+                    if sub_net_errs < 2 && is_analysis_tab {
+                        match try bridge.fetch(mut cache, .Pitch, "matches/$match_id/momentum", force, now_ms) {
+                            .Ok(r) => {
+                                let mom = sportsdesk.domain.parse_pitch_momentum(r.payload)
+                                if !mom.is_empty() {
+                                    bundle.momentum = mom
+                                }
+                            }
+                            .Err(_) => ()
                         }
                     }
 
-                    // Enrich any still-missing events/stats/lineups from LiveScore if match is in live feed.
-                    if bundle.events.is_empty() || bundle.stats.is_empty() || bundle.lineups.is_none() {
-                        if find_livescore_eid_for_fixture(
-                            mut bridge,
-                            mut cache,
-                            bundle.fixture.home.name,
-                            bundle.fixture.away.name,
-                            bundle.fixture.kickoff_ms,
-                            bundle.fixture.time_utc,
-                            bundle.fixture.date,
-                            now_ms,
-                        ) is .Some(ls_eid) {
+                    // Cross-fuse linked ESPN summary (especially when live on Free PitchAPI key).
+                    if eff_link is .Some(lk) && !lk.espn_eid.is_empty() {
+                        if (is_live && bridge.pitch_live_unsupported)
+                            || bundle.events.is_empty()
+                            || bundle.stats.is_empty()
+                            || bundle.lineups.is_none()
+                        {
+                            enrich_espn_summary_detail(
+                                mut bridge,
+                                mut cache,
+                                lk.espn_eid,
+                                match_id,
+                                force,
+                                now_ms,
+                                mut bundle,
+                            )
+                        }
+                    }
+
+                    // Enrich events/stats/lineups from LiveScore via O(1) fixture_links (no live/soccer re-poll!).
+                    if bundle.events.is_empty() || bundle.stats.is_empty() || lineup_needs_ls_enrichment(bundle.lineups) {
+                        let ls_eid_opt: Option<str> = if eff_link is .Some(lk) && !lk.livescore_eid.is_empty() {
+                            .Some(lk.livescore_eid.clone())
+                        } else {
+                            find_livescore_eid_cached_or_live(
+                                mut bridge,
+                                mut cache,
+                                bundle.fixture.home.name,
+                                bundle.fixture.away.name,
+                                bundle.fixture.kickoff_ms,
+                                bundle.fixture.time_utc,
+                                bundle.fixture.date,
+                                false,
+                                now_ms,
+                            )
+                        }
+                        if ls_eid_opt is .Some(ls_eid) {
                             enrich_livescore_detail(mut bridge, mut cache, ls_eid, match_id, force, now_ms, mut bundle)
                         }
                     }
@@ -1089,10 +1869,50 @@ pub fn load_match_detail(
         pitch_err = .Some(make_failure(.Pitch, .MissingKey, 0))
     }
 
-    // Fallback: LiveScore detail when PitchAPI is absent or returned empty.
+    // Fallback when PitchAPI is absent or failed: resolve via O(1) fixture_links FIRST!
     let hist_opt = (try history.find_match_by_id(match_id)).ok() ?? .None
+    let eff_link = if link_opt.is_some() {
+        link_opt
+    } else {
+        lookup_linked_ids(mut cache, match_id, hist_opt, now_ms)
+    }
+
+    if eff_link is .Some(lk) {
+        if !lk.espn_eid.is_empty() {
+            if (try bridge.fetch(mut cache, .Espn, "all/summary?event=${lk.espn_eid}", force, now_ms)) is .Ok(r) {
+                if sportsdesk.domain.parse_espn_summary(r.payload, match_id) is .Some(espn_b) {
+                    let bundle = espn_b
+                    if !lk.livescore_eid.is_empty() {
+                        enrich_livescore_detail(mut bridge, mut cache, lk.livescore_eid, match_id, force, now_ms, mut bundle)
+                    }
+                    return bundle
+                }
+            }
+        }
+        if !lk.livescore_eid.is_empty() {
+            let bundle_opt: Option<sportsdesk.domain.MatchDetailBundle> =
+                if (try bridge.fetch(mut cache, .LiveScore, "scoreboard/soccer/${lk.livescore_eid}", force, now_ms)) is .Ok(r) {
+                    sportsdesk.domain.parse_livescore_scoreboard(r.payload, match_id)
+                } else {
+                    .None
+                }
+            let base_opt: Option<sportsdesk.domain.MatchDetailBundle> = if bundle_opt.is_some() {
+                bundle_opt
+            } else if hist_opt is .Some(hm) {
+                .Some(sportsdesk.domain.MatchDetailBundle { fixture: hm.clone() })
+            } else {
+                .None
+            }
+            if base_opt is .Some(base_b) {
+                let bundle = base_b
+                enrich_livescore_detail(mut bridge, mut cache, lk.livescore_eid, match_id, force, now_ms, mut bundle)
+                return bundle
+            }
+        }
+    }
+
     if hist_opt is .Some(hm) {
-        if find_livescore_eid_for_fixture(
+        if find_livescore_eid_cached_or_live(
             mut bridge,
             mut cache,
             hm.home.name,
@@ -1100,6 +1920,7 @@ pub fn load_match_detail(
             hm.kickoff_ms,
             hm.time_utc,
             hm.date,
+            true,
             now_ms,
         ) is .Some(ls_eid) {
             let bundle = if (try bridge.fetch(mut cache, .LiveScore, "scoreboard/soccer/$ls_eid", force, now_ms)) is .Ok(r) {
@@ -1127,10 +1948,47 @@ pub fn load_match_detail(
     fail err
 }
 
+/// Backward-compatible wrapper calling `load_match_detail_opts` with `is_analysis_tab: true,
+/// spoiler_hidden: false, is_settle: false`.
+pub fn load_match_detail(
+    mut bridge: ApiBridge,
+    mut cache: CacheDb,
+    mut history: HistoryDb,
+    match_id: str,
+    force: bool,
+    now_ms: i64,
+) -> sportsdesk.domain.MatchDetailBundle needs {
+    sportsdesk.win32.NetClient,
+    sportsdesk.win32.SecretStore,
+    std.sys.Fs,
+    std.sys.Clock,
+} fails { ApiFailure } {
+    load_match_detail_opts(mut bridge, mut cache, mut history, match_id, force, true, false, false, now_ms)?
+}
+
 priv struct PlayerFormSample {
     player_key: str
-    name_key: str
+    name_club_key: str
     point: sportsdesk.domain.PlayerFormPoint
+}
+
+priv fn is_unused_bench_player_row(mp: sportsdesk.domain.PlayerSeasonStat) -> bool {
+    mp.appearances == 0
+        && mp.minutes == 0
+        && mp.rating_avg == 0.0
+        && mp.goals == 0
+        && mp.assists == 0
+        && mp.yellow_cards == 0
+        && mp.red_cards == 0
+}
+
+priv fn player_name_club_key(name: str, team_name: str, team_id: str) -> str {
+    let nk = sportsdesk.domain.fold_text(name)
+    if nk.is_empty() { return "" }
+    let ck = sportsdesk.domain.normalize_club_key(team_name)
+    let club = if !ck.is_empty() { ck } else { team_id.trim() }
+    if club.is_empty() { return "" }
+    "$nk|$club"
 }
 
 priv fn resolve_player_opponent_name(
@@ -1146,18 +2004,17 @@ priv fn resolve_player_opponent_name(
         }
     }
     if !mp.team_name.trim().is_empty() {
-        if sportsdesk.domain.team_matches_favorite(mp.team_name, m.home.name) {
+        let pk = sportsdesk.domain.normalize_club_key(mp.team_name)
+        let hk = sportsdesk.domain.normalize_club_key(m.home.name)
+        let ak = sportsdesk.domain.normalize_club_key(m.away.name)
+        if (!pk.is_empty() && pk == hk) || sportsdesk.domain.team_matches_favorite(mp.team_name, m.home.name) {
             return m.away.name.clone()
         }
-        if sportsdesk.domain.team_matches_favorite(mp.team_name, m.away.name) {
+        if (!pk.is_empty() && pk == ak) || sportsdesk.domain.team_matches_favorite(mp.team_name, m.away.name) {
             return m.home.name.clone()
         }
     }
-    if !mp.team_name.is_empty() {
-        mp.team_name.clone()
-    } else {
-        mp.name.clone()
-    }
+    "—"
 }
 
 priv fn make_player_form_sample(
@@ -1182,14 +2039,11 @@ priv fn make_player_form_sample(
             }
             (d, resolve_player_opponent_name(mp, m))
         }
-        .None => {
-            let opp = if !mp.team_name.is_empty() { mp.team_name.clone() } else { mp.name.clone() }
-            ("", opp)
-        }
+        .None => ("", "—")
     }
     PlayerFormSample {
         player_key
-        name_key: sportsdesk.domain.fold_text(mp.name)
+        name_club_key: player_name_club_key(mp.name, mp.team_name, mp.team_id)
         point: sportsdesk.domain.PlayerFormPoint {
             player_id: pid
             match_id: match_id.clone()
@@ -1209,13 +2063,15 @@ priv fn player_stat_key(p: sportsdesk.domain.PlayerSeasonStat) -> str {
     if !pid.is_empty() {
         pid
     } else {
-        sportsdesk.domain.fold_text(p.name)
+        let nck = player_name_club_key(p.name, p.team_name, p.team_id)
+        if !nck.is_empty() { nck } else { sportsdesk.domain.fold_text(p.name) }
     }
 }
 
-/// Loads real player analytics for `comp_id` from SportScore `topscorers` and/or up to 5 recent
-/// finished matches' PitchAPI `matches/{id}/players`, aggregating goals/assists/minutes/ratings
-/// and returning per-player form points (resolving opponent & date from `matches_ctx`).
+/// Loads real player analytics for `comp_id` from SportScore `topscorers` and/or up to 10 unique
+/// recent finished matches' PitchAPI `matches/{id}/players`, ignoring unused bench rows, aggregating
+/// goals/assists/minutes/ratings with club-scoped name fallback, and returning up to 10 form points
+/// per player across ALL players.
 pub fn load_players_analytics(
     mut bridge: ApiBridge,
     mut cache: CacheDb,
@@ -1231,7 +2087,7 @@ pub fn load_players_analytics(
 } {
     let players: Vec<sportsdesk.domain.PlayerSeasonStat> = []
     let key_to_idx: Map<str, u64> = Map.new()
-    let name_to_idx: Map<str, u64> = Map.new()
+    let name_club_to_idx: Map<str, u64> = Map.new()
     let match_by_id: Map<str, u64> = Map.new()
     for i in 0u64..matches_ctx.len() {
         let mid = matches_ctx[i].id.trim()
@@ -1263,15 +2119,15 @@ pub fn load_players_analytics(
                     }
                     let idx = players.len()
                     key_to_idx.insert(k, idx)
-                    let nk = sportsdesk.domain.fold_text(p.name)
-                    if !nk.is_empty() { name_to_idx.insert(nk, idx) }
+                    let nck = player_name_club_key(p.name, p.team_name, p.team_id)
+                    if !nck.is_empty() { name_club_to_idx.insert(nck, idx) }
                     players.push(p.clone())
                 }
             }
         }
     }
 
-    // 2. PitchAPI per-match player stats for up to 5 recent finished matches.
+    // 2. PitchAPI per-match player stats for up to 10 unique recent finished matches.
     let agg: Vec<sportsdesk.domain.PlayerSeasonStat> = []
     let agg_idx: Map<str, u64> = Map.new()
     let rating_sum: Vec<f64> = []
@@ -1280,10 +2136,14 @@ pub fn load_players_analytics(
 
     if has_usable_secret("pitchapi") && !recent_match_ids.is_empty() {
         let fetched_matches: u64 = 0
+        let seen_match_ids: Set<str> = Set.new()
         for mid in recent_match_ids {
-            if fetched_matches >= 5 { break }
+            if fetched_matches >= 10 { break }
             let trimmed = mid.trim()
             if trimmed.is_empty() || trimmed.starts_with("espn:") || trimmed.starts_with("livescore:") {
+                continue
+            }
+            if !seen_match_ids.insert(trimmed.clone()) {
                 continue
             }
             fetched_matches += 1
@@ -1296,6 +2156,7 @@ pub fn load_players_analytics(
             if res is .Ok(reply) {
                 let mplayers = sportsdesk.domain.parse_pitch_match_players(reply.payload)
                 for mp in mplayers {
+                    if is_unused_bench_player_row(mp) { continue }
                     let k = player_stat_key(mp)
                     if k.is_empty() { continue }
                     let apps = if mp.appearances > 0 { mp.appearances } else { 1 }
@@ -1339,11 +2200,11 @@ pub fn load_players_analytics(
         }
         let p = agg[i].clone()
         let k = player_stat_key(p)
-        let nk = sportsdesk.domain.fold_text(p.name)
+        let nck = player_name_club_key(p.name, p.team_name, p.team_id)
         let existing_opt: Option<u64> = if key_to_idx.lookup(k) is .Some(idx) {
             .Some(idx)
-        } else if !nk.is_empty() {
-            name_to_idx.lookup(nk)
+        } else if !nck.is_empty() {
+            name_club_to_idx.lookup(nck)
         } else {
             .None
         }
@@ -1378,7 +2239,7 @@ pub fn load_players_analytics(
         } else {
             let idx = players.len()
             key_to_idx.insert(k, idx)
-            if !nk.is_empty() { name_to_idx.insert(nk, idx) }
+            if !nck.is_empty() { name_club_to_idx.insert(nck, idx) }
             players.push(move p)
         }
     }
@@ -1403,11 +2264,10 @@ pub fn load_players_analytics(
 
     let form: Vec<sportsdesk.domain.PlayerFormPoint> = []
     if !samples.is_empty() {
-        let limit = if players.len() < 30 { players.len() } else { 30 }
-        for pi in 0u64..limit {
+        for pi in 0u64..players.len() {
             let p = players[pi].clone()
             let pk = player_stat_key(p)
-            let nk = sportsdesk.domain.fold_text(p.name)
+            let nck = player_name_club_key(p.name, p.team_name, p.team_id)
             let pid = if !p.player_id.trim().is_empty() {
                 p.player_id.trim()
             } else {
@@ -1415,9 +2275,9 @@ pub fn load_players_analytics(
             }
             let per_player: u64 = 0
             for sm in samples {
-                if per_player >= 5 { break }
+                if per_player >= 10 { break }
                 if (!pk.is_empty() && sm.player_key == pk)
-                    || (!nk.is_empty() && sm.name_key == nk)
+                    || (!nck.is_empty() && sm.name_club_key == nck)
                 {
                     let pt = sm.point.clone()
                     pt.player_id = pid.clone()
@@ -1428,14 +2288,9 @@ pub fn load_players_analytics(
         }
         if form.is_empty() {
             let counts: Map<str, u64> = Map.new()
-            let unique_players: u64 = 0
             for sm in samples {
                 let cur_n = counts.lookup(sm.player_key) ?? 0
-                if cur_n == 0 {
-                    if unique_players >= 30 { continue }
-                    unique_players += 1
-                }
-                if cur_n >= 5 { continue }
+                if cur_n >= 10 { continue }
                 counts.insert(sm.player_key.clone(), cur_n + 1)
                 form.push(sm.point.clone())
             }
@@ -1563,7 +2418,7 @@ priv fn load_f1_season_with_stop(
             mut cache,
             clean_year,
             "results.json",
-            600,
+            1200,
             force,
             now_ms,
             stop_flag,
@@ -1576,7 +2431,7 @@ priv fn load_f1_season_with_stop(
             mut cache,
             clean_year,
             "sprint.json",
-            200,
+            300,
             force,
             now_ms,
             stop_flag,
@@ -1587,8 +2442,17 @@ priv fn load_f1_season_with_stop(
     }
     let compare_points = sportsdesk.domain.accumulate_f1_compare_points(raw_compare.view_of())
 
+    let resolved_season = if (clean_year == "current" || clean_year.is_empty())
+        && !calendar.is_empty()
+        && !calendar[0].season.trim().is_empty()
+    {
+        calendar[0].season.trim()
+    } else {
+        clean_year.clone()
+    }
+
     F1SeasonBundle {
-        season: clean_year
+        season: resolved_season
         calendar
         drivers
         constructors
@@ -1706,6 +2570,34 @@ priv fn pace_openf1(
     if cached is .Some(entry) && !entry.stale {
         return now_ms
     }
+
+    let mono_start = std.sys.Clock.now()
+    if mono_start > 0u64 || bridge.last_openf1_mono_ns > 0u64 {
+        loop {
+            if is_stopped(stop_flag) { break }
+            let cur_mono = std.sys.Clock.now()
+            let wait_ns = bridge.openf1_wait_ns(cur_mono)
+            if wait_ns == 0u64 { break }
+            let wait_ms = ((wait_ns + 999_999u64) / 1_000_000u64).to_i64()
+            let step: i64 = if wait_ms > 50 { 50 } else if wait_ms < 1 { 1 } else { wait_ms }
+            std.sys.Clock.sleep(std.time.millis(step))
+            // Safety break if clock is completely frozen despite non-zero last_openf1_mono_ns.
+            if std.sys.Clock.now() == cur_mono { break }
+        }
+        let real_wall = wall_now_ms()
+        if real_wall > 1_000_000_000_000 {
+            return real_wall
+        }
+        let mono_end = std.sys.Clock.now()
+        let elapsed_ms = if mono_end > mono_start {
+            ((mono_end - mono_start) / 1_000_000u64).to_i64()
+        } else {
+            0
+        }
+        return now_ms + elapsed_ms
+    }
+
+    // Stateless Clock.Fixed fallback (`Clock.now() == 0`).
     let wait = bridge.openf1_wait_ms(now_ms)
     if wait > 0 {
         let slept: i64 = 0
@@ -1729,11 +2621,31 @@ priv struct OpenF1SessionRef {
     session_key: u64
 }
 
-priv fn resolve_openf1_session_key(
+priv fn race_ymd_for_round(
+    calendar: [sportsdesk.domain.F1RaceWeekend],
+    round: u64,
+) -> str {
+    for wk in calendar {
+        if wk.round == round {
+            for sess in wk.sessions {
+                if sportsdesk.domain.ascii_lower(sess.id.trim()) == "race" && sess.start_ms > 0 {
+                    return utc_ymd_from_ms(sess.start_ms)
+                }
+            }
+            if !wk.date.trim().is_empty() {
+                return wk.date.trim()
+            }
+        }
+    }
+    ""
+}
+
+priv fn resolve_openf1_session_key_with_calendar(
     mut bridge: ApiBridge,
     mut cache: CacheDb,
     year: str,
     session_key: str,
+    calendar: [sportsdesk.domain.F1RaceWeekend],
     now_ms: i64,
     stop_flag: std.sync.Shared<std.sync.Mutex<bool>>,
 ) -> (Option<str>, i64) needs {
@@ -1747,8 +2659,9 @@ priv fn resolve_openf1_session_key(
     let want_latest = trimmed.is_empty() || lower == "latest"
     let round: u64 = 0
     if !want_latest {
+        // Strictly reject non-numeric session_key strings!
         let .Some(r) = (try std.num.parse_u64(trimmed)).ok() else {
-            return (.Some(trimmed), now_ms)
+            return (.None, now_ms)
         }
         if r == 0 {
             want_latest = true
@@ -1815,12 +2728,50 @@ priv fn resolve_openf1_session_key(
         let picked = sessions[0].session_key
         for s in sessions {
             if sportsdesk.domain.parse_utc_ms(s.date_start) is .Some(st_ms) {
-                if st_ms <= now_ms {
+                if st_ms <= eff_now {
                     picked = s.session_key
                 }
             }
         }
         return (.Some("$picked"), eff_now)
+    }
+
+    // Match OpenF1 Race session_key against Jolpica calendar race date when available (prevents shift after cancelled GPs).
+    let expected_ymd = race_ymd_for_round(calendar, round)
+    if expected_ymd.is_empty() {
+        let sched_cached: Option<CacheEntry> = (try cache.get_cache("jolpica", "$clean_year.json?limit=100", eff_now)).ok() ?? .None
+        if sched_cached is .Some(sc) {
+            let cached_cal = sportsdesk.domain.parse_jolpica_schedule(sc.payload)
+            expected_ymd = race_ymd_for_round(cached_cal.view_of(), round)
+        }
+    }
+    if !expected_ymd.is_empty() {
+        // Exact UTC YYYY-MM-DD match first, then closest within ±36h for timezone-boundary races.
+        for s in sessions {
+            if s.date_start.len() >= 10 && s.date_start.is_char_boundary(10) {
+                let sv: view str = s.date_start[0..10]
+                if sv.to_owned() == expected_ymd {
+                    return (.Some("${s.session_key}"), eff_now)
+                }
+            }
+        }
+        if sportsdesk.domain.parse_date_midnight_ms(expected_ymd) is .Some(exp_ms) {
+            let best_sk: Option<u64> = .None
+            let best_diff: i64 = 36 * sportsdesk.domain.MS_PER_HOUR + 1
+            for s in sessions {
+                if sportsdesk.domain.parse_utc_ms(s.date_start) is .Some(st_ms) {
+                    let diff = if st_ms >= exp_ms { st_ms - exp_ms } else { exp_ms - st_ms }
+                    if diff < best_diff {
+                        best_diff = diff
+                        best_sk = .Some(s.session_key)
+                    }
+                }
+            }
+            if best_sk is .Some(sk) {
+                return (.Some("$sk"), eff_now)
+            }
+            return (.None, eff_now)
+        }
     }
 
     if round > sessions.len() {
@@ -1838,13 +2789,15 @@ priv fn driver_num_allowed(driver_nums: [u64], num: u64) -> bool {
     false
 }
 
-/// Cooperative-shutdown variant of `load_f1_openf1_session`.
-pub fn load_f1_openf1_session_with_stop(
+/// Calendar-aware cooperative-shutdown OpenF1 session loader that matches round numbers
+/// against Jolpica calendar race dates and backfills open tyre stint end laps.
+pub fn load_f1_openf1_session_with_calendar(
     mut bridge: ApiBridge,
     mut cache: CacheDb,
     year: str,
     session_key: str,
     driver_nums: [u64],
+    calendar: [sportsdesk.domain.F1RaceWeekend],
     now_ms: i64,
     stop_flag: std.sync.Shared<std.sync.Mutex<bool>>,
 ) -> F1SessionAnalysis needs {
@@ -1856,7 +2809,15 @@ pub fn load_f1_openf1_session_with_stop(
     if is_stopped(stop_flag) {
         fail make_failure(.OpenF1, .Network, 0)
     }
-    let (resolved_opt, start_now) = resolve_openf1_session_key(mut bridge, mut cache, year, session_key, now_ms, stop_flag)
+    let (resolved_opt, start_now) = resolve_openf1_session_key_with_calendar(
+        mut bridge,
+        mut cache,
+        year,
+        session_key,
+        calendar,
+        now_ms,
+        stop_flag,
+    )
     let .Some(resolved_key) = resolved_opt else {
         fail make_failure(.OpenF1, .Upstream, 404)
     }
@@ -1895,6 +2856,7 @@ pub fn load_f1_openf1_session_with_stop(
             }
         }
     }
+    sportsdesk.domain.backfill_open_stint_ends(mut stints, raw_laps.view_of())
 
     let pits: Vec<sportsdesk.domain.F1PitStop> = []
     if !is_stopped(stop_flag) {
@@ -1949,6 +2911,34 @@ pub fn load_f1_openf1_session_with_stop(
         fetched_at_ms: laps_reply.fetched_at_ms
         stale
     }
+}
+
+/// Cooperative-shutdown variant of `load_f1_openf1_session`.
+pub fn load_f1_openf1_session_with_stop(
+    mut bridge: ApiBridge,
+    mut cache: CacheDb,
+    year: str,
+    session_key: str,
+    driver_nums: [u64],
+    now_ms: i64,
+    stop_flag: std.sync.Shared<std.sync.Mutex<bool>>,
+) -> F1SessionAnalysis needs {
+    sportsdesk.win32.NetClient,
+    sportsdesk.win32.SecretStore,
+    std.sys.Fs,
+    std.sys.Clock,
+} fails { ApiFailure } {
+    let empty_cal: Vec<sportsdesk.domain.F1RaceWeekend> = []
+    load_f1_openf1_session_with_calendar(
+        mut bridge,
+        mut cache,
+        year,
+        session_key,
+        driver_nums,
+        empty_cal.view_of(),
+        now_ms,
+        stop_flag,
+    )?
 }
 
 /// Loads OpenF1 laps, tyre stints, pit stops, and driver metadata for a session, filtering to
@@ -2318,12 +3308,12 @@ pub fn kino_poll_device_auth(
     let text = (try std.text.from_utf8(resp.body)).ok() ?? ""
 
     let cur = std.json.Cursor.new(text)
-    let err_code = if cj_is_object(cur) { cj_str_field(cur, "error").trim() } else { "" }
+    let err_code = if cj_is_object(cur) { sportsdesk.domain.ascii_lower(cj_str_field(cur, "error").trim()) } else { "" }
     if !err_code.is_empty() {
         return match err_code {
-            "authorization_pending" | "slow_down" => .Pending
+            "authorization_pending" | "pending" | "slow_down" => .Pending
             "access_denied" => .Denied
-            "expired_token" => .Expired
+            "expired_token" | "code_expired" | "bad_verification_code" | "invalid_grant" => .Expired
             _ => fail .PollFailed
         }
     }
@@ -2437,6 +3427,35 @@ priv fn is_sport_channel_title(title: str, slug: str) -> bool {
         || hay.contains("f1")
 }
 
+priv fn extract_kino_stream_url(item: std.json.Cursor) -> str {
+    if cj_field(item, "stream") is .Some(sc) {
+        if cj_str(sc) is .Some(s) && !s.trim().is_empty() {
+            return sanitize_http_url(s)
+        }
+        if cj_is_object(sc) {
+            let obj_url = cj_str_3(sc, "url", "hls", "src")
+            if !obj_url.trim().is_empty() {
+                return sanitize_http_url(obj_url)
+            }
+        }
+    }
+    if cj_field(item, "streams") is .Some(arr_c) && cj_is_array(arr_c) {
+        let arr = arr_c
+        while cj_next_elem(mut arr) is .Some(el) {
+            if cj_str(el) is .Some(s) && !s.trim().is_empty() {
+                let clean = sanitize_http_url(s)
+                if !clean.is_empty() { return clean }
+            }
+            if cj_is_object(el) {
+                let obj_url = cj_str_3(el, "url", "hls", "src")
+                let clean = sanitize_http_url(obj_url)
+                if !clean.is_empty() { return clean }
+            }
+        }
+    }
+    sanitize_http_url(cj_str_2(item, "url", "hls"))
+}
+
 priv fn parse_kino_channels_array(arr_c: std.json.Cursor) -> Vec<sportsdesk.domain.KinoChannel> {
     let out: Vec<sportsdesk.domain.KinoChannel> = []
     if !cj_is_array(arr_c) { return out }
@@ -2446,23 +3465,23 @@ priv fn parse_kino_channels_array(arr_c: std.json.Cursor) -> Vec<sportsdesk.doma
         let .Some(id) = cj_u64_field(item, "id") else { continue }
         if id == 0 { continue }
         let raw_title = cj_str_field(item, "title")
+        let raw_name = cj_str_field(item, "name")
         let title = if !raw_title.is_empty() {
             raw_title
+        } else if !raw_name.is_empty() {
+            raw_name.clone()
         } else {
-            let n = cj_str_field(item, "name")
-            if !n.is_empty() { n } else { "Канал $id" }
+            "Канал $id"
         }
-        let slug = cj_str_field(item, "slug")
+        let raw_slug = cj_str_field(item, "slug")
+        let slug = if !raw_slug.is_empty() { raw_slug } else { raw_name }
         let logo_raw = if cj_field(item, "logos") is .Some(lc) && cj_is_object(lc) {
             let m = cj_str_field(lc, "m")
             if !m.is_empty() { m } else { cj_str_field(lc, "s") }
         } else {
             cj_str_field(item, "logo")
         }
-        let stream_raw = cj_str_field(item, "stream")
-        let stream_url = sanitize_http_url(
-            if !stream_raw.is_empty() { stream_raw } else { cj_str_field(item, "url") },
-        )
+        let stream_url = extract_kino_stream_url(item)
         let is_sport = is_sport_channel_title(title, slug)
         out.push(sportsdesk.domain.KinoChannel {
             id
